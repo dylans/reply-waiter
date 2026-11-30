@@ -1,0 +1,261 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  firstReply,
+  linearReplies,
+  notionReplies,
+  postedComment,
+  readAgentComments,
+  rememberAgentComment,
+  waitForReply,
+  wakeMessage,
+} from '../reply-waiter.mjs';
+
+const hookPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../reply-waiter.mjs',
+);
+
+const linearPost = (comment, args = { issueId: 'ENG-42', body: 'Which?' }) => ({
+  session_id: 's1',
+  tool_name: 'mcp__claude_ai_Linear__save_comment',
+  tool_input: args,
+  tool_response: [{ type: 'text', text: JSON.stringify(comment) }],
+});
+
+const jsonResponse = (body, status = 200) => ({
+  ok: status < 400,
+  status,
+  json: async () => body,
+});
+
+test('finds the comment an agent posted on a Linear issue and its thread', () => {
+  assert.deepEqual(
+    postedComment(
+      linearPost({
+        id: 'c-1',
+        body: 'Which supplier?',
+        createdAt: '2026-11-30T10:00:00.000Z',
+      }),
+    ),
+    {
+      service: 'linear',
+      commentId: 'c-1',
+      threadId: 'c-1',
+      postedAt: '2026-11-30T10:00:00.000Z',
+      where: 'ENG-42',
+    },
+  );
+});
+
+test('watches the parent thread when the agent replied, and skips edits', () => {
+  const reply = postedComment(
+    linearPost(
+      { id: 'c-2', body: 'Following up', createdAt: '2026-11-30T10:00:00Z' },
+      { parentId: 'root-1', body: 'Following up' },
+    ),
+  );
+  assert.equal(reply.threadId, 'root-1');
+  assert.equal(
+    postedComment(linearPost({ id: 'c-3', body: 'x' }, { id: 'c-3', body: 'x' })),
+    null,
+  );
+});
+
+test('finds the Notion discussion from a discussion URL in the result', () => {
+  const thread = postedComment({
+    session_id: 's1',
+    tool_name: 'mcp__plugin_Notion_notion__notion-create-comment',
+    tool_input: { page_id: 'page-1', markdown: 'Which venue?' },
+    tool_response: [
+      {
+        type: 'text',
+        text: 'Created comment in discussion://1f2a3b4c5d6e7f8091a2b3c4d5e6f708/2f2a3b4c5d6e7f8091a2b3c4d5e6f708/3f2a3b4c5d6e7f8091a2b3c4d5e6f708',
+      },
+    ],
+  });
+  assert.equal(thread.service, 'notion');
+  assert.equal(thread.threadId, '3f2a3b4c5d6e7f8091a2b3c4d5e6f708');
+  assert.equal(thread.blockId, '2f2a3b4c5d6e7f8091a2b3c4d5e6f708');
+});
+
+test('ignores other tools', () => {
+  assert.equal(
+    postedComment({ tool_name: 'mcp__claude_ai_Linear__list_comments' }),
+    null,
+  );
+});
+
+test("takes the earliest newer reply that isn't the agent's or an app's", () => {
+  const thread = { postedAt: '2026-11-30T10:00:00Z' };
+  const replies = [
+    { id: 'root', createdAt: '2026-11-30T09:00:00Z', byApp: false },
+    { id: 'agent-2', createdAt: '2026-11-30T10:01:00Z', byApp: false },
+    { id: 'bot', createdAt: '2026-11-30T10:02:00Z', byApp: true },
+    { id: 'person-late', createdAt: '2026-11-30T10:09:00Z', byApp: false },
+    { id: 'person', createdAt: '2026-11-30T10:05:00Z', byApp: false },
+  ];
+  assert.equal(firstReply(replies, thread, ['agent-2']).id, 'person');
+  assert.equal(firstReply(replies.slice(0, 3), thread, ['agent-2']), null);
+});
+
+test('reads a Linear thread with the API key and maps authors', async () => {
+  const calls = [];
+  const replies = await linearReplies({ threadId: 'root-1' }, 'lin_key', async (url, init) => {
+    calls.push({ url, init });
+    return jsonResponse({
+      data: {
+        comment: {
+          id: 'root-1',
+          body: 'Which?',
+          createdAt: '2026-11-30T10:00:00Z',
+          user: { name: 'Agent Person' },
+          children: {
+            nodes: [
+              {
+                id: 'r1',
+                body: 'Go with Acme',
+                createdAt: '2026-11-30T10:05:00Z',
+                user: { name: 'Dana' },
+              },
+            ],
+          },
+        },
+      },
+    });
+  });
+  assert.equal(calls[0].init.headers.authorization, 'lin_key');
+  assert.deepEqual(JSON.parse(calls[0].init.body).variables, { id: 'root-1' });
+  assert.deepEqual(replies[1], {
+    id: 'r1',
+    body: 'Go with Acme',
+    createdAt: '2026-11-30T10:05:00Z',
+    author: 'Dana',
+    byApp: false,
+  });
+});
+
+test('pages through Notion comments and keeps the one discussion', async () => {
+  const pages = [
+    {
+      results: [
+        {
+          id: 'n1',
+          discussion_id: '3f2a3b4c-5d6e-7f80-91a2-b3c4d5e6f708',
+          created_time: '2026-11-30T10:05:00.000Z',
+          rich_text: [{ plain_text: 'The ' }, { plain_text: 'barn' }],
+        },
+      ],
+      has_more: true,
+      next_cursor: 'next',
+    },
+    {
+      results: [
+        {
+          id: 'n2',
+          discussion_id: 'other',
+          created_time: '2026-11-30T10:06:00.000Z',
+          rich_text: [],
+        },
+      ],
+      has_more: false,
+    },
+  ];
+  const urls = [];
+  const replies = await notionReplies(
+    { blockId: 'block-1', threadId: '3f2a3b4c5d6e7f8091a2b3c4d5e6f708' },
+    'secret_token',
+    async url => {
+      urls.push(url);
+      return jsonResponse(pages.shift());
+    },
+  );
+  assert.equal(urls.length, 2);
+  assert.match(urls[1], /start_cursor=next/);
+  assert.deepEqual(
+    replies.map(({ id, body }) => ({ id, body })),
+    [{ id: 'n1', body: 'The barn' }],
+  );
+});
+
+test('keeps polling through errors and stops on a lost token', async () => {
+  const thread = { postedAt: '2026-11-30T10:00:00Z' };
+  const answers = [
+    () => {
+      throw new Error('Linear answered 500');
+    },
+    () => [],
+    () => [{ id: 'r1', createdAt: '2026-11-30T10:05:00Z', byApp: false }],
+  ];
+  const reply = await waitForReply({
+    thread,
+    fetchReplies: async () => answers.shift()(),
+    agentCommentIds: () => [],
+    giveUpAt: Date.now() + 60_000,
+    pause: async () => {},
+  });
+  assert.equal(reply.id, 'r1');
+
+  const stopped = await waitForReply({
+    thread,
+    fetchReplies: async () => {
+      throw new Error('Linear answered 401');
+    },
+    agentCommentIds: () => [],
+    giveUpAt: Date.now() + 60_000,
+    pause: async () => {},
+  });
+  assert.equal(stopped, null);
+});
+
+test('says who replied, where, and what they said', () => {
+  assert.equal(
+    wakeMessage(
+      { service: 'linear', where: 'ENG-42' },
+      { author: 'Dana', body: ' Go with Acme ' },
+    ),
+    'Linear: Dana replied to your comment on ENG-42:\nGo with Acme\nCarry on with the work that was waiting on this reply.',
+  );
+});
+
+test('remembers the comments the agent posted in a session', () => {
+  process.env.REPLY_WAITER_STATE_DIR = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'reply-waiter-'),
+  );
+  rememberAgentComment('s1', 'c-1');
+  rememberAgentComment('s1', 'c-1');
+  rememberAgentComment('s1', 'c-2');
+  assert.deepEqual(readAgentComments('s1'), ['c-1', 'c-2']);
+  assert.deepEqual(readAgentComments('s2'), []);
+});
+
+test('the hook records the comment and exits quietly without a key', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-'));
+  const code = await new Promise(resolve => {
+    const child = execFile(
+      'node',
+      [hookPath],
+      {
+        env: {
+          ...process.env,
+          LINEAR_API_KEY: '',
+          REPLY_WAITER_STATE_DIR: stateDir,
+        },
+      },
+      error => resolve(error ? error.code : 0),
+    );
+    child.stdin.end(
+      JSON.stringify(
+        linearPost({ id: 'c-9', body: 'Which?', createdAt: '2026-11-30T10:00:00Z' }),
+      ),
+    );
+  });
+  assert.equal(code, 0);
+  process.env.REPLY_WAITER_STATE_DIR = stateDir;
+  assert.deepEqual(readAgentComments('s1'), ['c-9']);
+});

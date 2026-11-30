@@ -1,0 +1,13 @@
+{
+  "name": "reply-waiter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Claude Code hook that wakes a session when someone replies to a comment it posted in Linear or Notion",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
