@@ -7,6 +7,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   accessToken,
+  changeMessage,
+  pollWait,
+  watchedWait,
   missingKeyNotice,
   missingWakeSignInNotice,
   waitThroughWake,
@@ -357,4 +360,32 @@ test('stops waiting through Wake when sign-in lapses or the wait expires', async
 
 test('the Wake sign-in notice names the command', () => {
   assert.match(missingWakeSignInNotice('https://wake.example.com'), /cloudflared access login https:\/\/wake\.example\.com/);
+});
+
+test("finds the wait an agent started with Wake's watch tool", () => {
+  const input = {
+    tool_name: 'mcp__wake__watch',
+    tool_response: [{ type: 'text', text: JSON.stringify({ wait_id: 'w9', status: 'waiting', targets: ['github:o/r#1'] }) }],
+  };
+  assert.deepEqual(watchedWait(input), { waitId: 'w9', targets: ['github:o/r#1'] });
+  assert.equal(watchedWait({ tool_name: 'mcp__wake__check', tool_response: [] }), null);
+});
+
+test('polls a watched wait until it fires and says what changed', async () => {
+  const answers = [
+    { ok: true, status: 200, json: async () => ({ status: 'waiting' }) },
+    { ok: true, status: 200, json: async () => ({ status: 'fired', change: { source: 'github', kind: 'review.submitted', actor: 'basit-gs', keys: ['github:o/r#1'], summary: 'Looks good.', url: 'https://github.com/o/r/pull/1' } }) },
+  ];
+  const change = await pollWait({
+    wakeUrl: 'https://wake.example.com',
+    token: 'tok',
+    waitId: 'w9',
+    giveUpAt: Date.now() + 60 * 1000,
+    fetchImpl: async () => answers.shift(),
+    pause: async () => {},
+  });
+  assert.equal(
+    changeMessage(change),
+    'GitHub: review.submitted by basit-gs on github:o/r#1 (https://github.com/o/r/pull/1):\nLooks good.\nCarry on with the work that was waiting on this.',
+  );
 });
