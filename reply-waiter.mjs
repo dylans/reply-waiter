@@ -252,6 +252,21 @@ export async function waitForReply({
 
 const serviceName = { linear: 'Linear', notion: 'Notion' };
 
+const keyHelp = {
+  linear:
+    'LINEAR_API_KEY is not set. Make a personal API key in Linear (Settings → Security & access)',
+  notion:
+    'NOTION_TOKEN is not set. Make an internal integration with "Read comments" at notion.so/my-integrations and add it to the page',
+};
+
+export function missingKeyNotice(service) {
+  return [
+    `reply-waiter: replies to your ${serviceName[service]} comments won't wake this session.`,
+    `${keyHelp[service]}, put it in your shell profile or Claude Code settings, and start a new session.`,
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+}
+
 export function wakeMessage(thread, reply) {
   const where = thread.where ? ` on ${thread.where}` : '';
   return [
@@ -316,6 +331,19 @@ const claim = lock => {
   }
 };
 
+const noticeFile = (sessionId, service) =>
+  path.join(stateDir(), `notice-${safe(sessionId)}-${service}`);
+
+const claimOnce = file => {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, new Date().toISOString(), { flag: 'wx' });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 const readStdin = () => parsed(fs.readFileSync(0, 'utf8') || '{}') ?? {};
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -334,6 +362,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       ? process.env.LINEAR_API_KEY
       : process.env.NOTION_TOKEN;
   if (!credential) {
+    if (claimOnce(noticeFile(sessionId, thread.service))) {
+      process.stderr.write(missingKeyNotice(thread.service));
+      process.exit(2);
+    }
     process.exit(0);
   }
   const lock = path.join(

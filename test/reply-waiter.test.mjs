@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  missingKeyNotice,
   firstReply,
   linearReplies,
   notionReplies,
@@ -234,7 +235,7 @@ test('remembers the comments the agent posted in a session', () => {
   assert.deepEqual(readAgentComments('s2'), []);
 });
 
-test('the hook records the comment and exits quietly without a key', async () => {
+test('the hook records the comment and says once that the key is missing', async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-'));
   const code = await new Promise(resolve => {
     const child = execFile(
@@ -255,7 +256,33 @@ test('the hook records the comment and exits quietly without a key', async () =>
       ),
     );
   });
-  assert.equal(code, 0);
+  assert.equal(code, 2);
   process.env.REPLY_WAITER_STATE_DIR = stateDir;
   assert.deepEqual(readAgentComments('s1'), ['c-9']);
+
+  const secondCode = await new Promise(resolve => {
+    const child = execFile(
+      'node',
+      [hookPath],
+      {
+        env: {
+          ...process.env,
+          LINEAR_API_KEY: '',
+          REPLY_WAITER_STATE_DIR: stateDir,
+        },
+      },
+      error => resolve(error ? error.code : 0),
+    );
+    child.stdin.end(
+      JSON.stringify(
+        linearPost({ id: 'c-10', body: 'And?', createdAt: '2026-11-30T10:05:00Z' }),
+      ),
+    );
+  });
+  assert.equal(secondCode, 0);
+});
+
+test('the missing-key notice says what to set', () => {
+  assert.match(missingKeyNotice('linear'), /LINEAR_API_KEY is not set/);
+  assert.match(missingKeyNotice('notion'), /NOTION_TOKEN is not set/);
 });
