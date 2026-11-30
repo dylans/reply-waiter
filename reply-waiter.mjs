@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,8 @@ const giveUpAfterMs = 24 * 60 * 60 * 1000;
 const linearUrl = 'https://api.linear.app/graphql';
 const notionUrl = 'https://api.notion.com/v1/comments';
 const notionVersion = '2022-06-28';
+const wakeLongPollSeconds = 25;
+const wakeRetryMs = 5 * 1000;
 
 const parsed = text => {
   try {
@@ -250,6 +253,92 @@ export async function waitForReply({
   return null;
 }
 
+export function wakeTargets(thread) {
+  return thread.service === 'linear'
+    ? [`linear:comment:${thread.threadId}`]
+    : [`notion:discussion:${thread.threadId.replace(/-/g, '').toLowerCase()}`];
+}
+
+export function accessToken(wakeUrl, run = execFileSync) {
+  try {
+    const token = run('cloudflared', ['access', 'token', `-app=${wakeUrl}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 10 * 1000,
+    }).trim();
+    return token && !/\s/.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function waitThroughWake({
+  thread,
+  wakeUrl,
+  token,
+  agentCommentIds,
+  giveUpAt,
+  fetchImpl = fetch,
+  pause = pauseFor,
+}) {
+  const headers = { 'cf-access-token': token, 'content-type': 'application/json' };
+  const register = async () => {
+    const response = await fetchImpl(`${wakeUrl}/api/waits`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        targets: wakeTargets(thread),
+        ttl_hours: Math.max((giveUpAt - Date.now()) / 3600000, 0.01),
+      }),
+      signal: AbortSignal.timeout(30 * 1000),
+    });
+    if (!response.ok) {
+      throw new Error(`Wake answered ${response.status}`);
+    }
+    return (await response.json()).wait_id;
+  };
+  let waitId = await register();
+  while (Date.now() < giveUpAt) {
+    let response;
+    try {
+      response = await fetchImpl(
+        `${wakeUrl}/api/waits/${waitId}?timeout=${wakeLongPollSeconds}`,
+        { headers, signal: AbortSignal.timeout((wakeLongPollSeconds + 10) * 1000) },
+      );
+    } catch {
+      await pause(wakeRetryMs);
+      continue;
+    }
+    if ([401, 403, 404].includes(response.status)) {
+      return null;
+    }
+    if (!response.ok) {
+      await pause(wakeRetryMs);
+      continue;
+    }
+    const wait = await response.json();
+    if (wait.status === 'expired') {
+      return null;
+    }
+    if (wait.status !== 'fired') {
+      continue;
+    }
+    const change = wait.change ?? {};
+    if (change.item && agentCommentIds().some(id => sameId(id, change.item))) {
+      waitId = await register();
+      continue;
+    }
+    return {
+      id: change.item ?? null,
+      body: change.summary ?? '',
+      createdAt: change.at,
+      author: 'Someone',
+      byApp: false,
+    };
+  }
+  return null;
+}
+
 const serviceName = { linear: 'Linear', notion: 'Notion' };
 
 const keyHelp = {
@@ -258,6 +347,14 @@ const keyHelp = {
   notion:
     'NOTION_TOKEN is not set. Make an internal integration with "Read comments" at notion.so/my-integrations and add it to the page',
 };
+
+export function missingWakeSignInNotice(wakeUrl) {
+  return [
+    "reply-waiter: replies to your comments won't wake this session.",
+    `Sign in to Wake once with \`cloudflared access login ${wakeUrl}\`, then start a new session.`,
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+}
 
 export function missingKeyNotice(service) {
   return [
@@ -357,6 +454,37 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   rememberAgentComment(sessionId, thread.commentId);
+  const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
+  if (wakeUrl) {
+    const token = accessToken(wakeUrl);
+    if (!token) {
+      if (claimOnce(noticeFile(sessionId, 'wake'))) {
+        process.stderr.write(missingWakeSignInNotice(wakeUrl));
+        process.exit(2);
+      }
+      process.exit(0);
+    }
+    const lock = path.join(
+      stateDir(),
+      `wait-${safe(sessionId)}-${thread.service}-${safe(thread.threadId)}.lock`,
+    );
+    if (!claim(lock)) {
+      process.exit(0);
+    }
+    const reply = await waitThroughWake({
+      thread,
+      wakeUrl,
+      token,
+      agentCommentIds: () => readAgentComments(sessionId),
+      giveUpAt: Date.now() + giveUpAfterMs,
+    }).catch(() => null);
+    fs.rmSync(lock, { force: true });
+    if (reply) {
+      process.stderr.write(`${wakeMessage(thread, reply)}\n`);
+      process.exit(2);
+    }
+    process.exit(0);
+  }
   const credential =
     thread.service === 'linear'
       ? process.env.LINEAR_API_KEY

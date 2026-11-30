@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  accessToken,
   missingKeyNotice,
+  missingWakeSignInNotice,
+  waitThroughWake,
+  wakeTargets,
   firstReply,
   linearReplies,
   notionReplies,
@@ -285,4 +289,72 @@ test('the hook records the comment and says once that the key is missing', async
 test('the missing-key notice says what to set', () => {
   assert.match(missingKeyNotice('linear'), /LINEAR_API_KEY is not set/);
   assert.match(missingKeyNotice('notion'), /NOTION_TOKEN is not set/);
+});
+
+test('asks Wake to watch the Linear parent comment or the Notion discussion', () => {
+  assert.deepEqual(wakeTargets({ service: 'linear', threadId: 'c1' }), ['linear:comment:c1']);
+  assert.deepEqual(wakeTargets({ service: 'notion', threadId: 'AB-cd-12' }), ['notion:discussion:abcd12']);
+});
+
+test('reads the Wake token from cloudflared and gives nothing when it fails', () => {
+  const calls = [];
+  const token = accessToken('https://wake.example.com', (command, args) => {
+    calls.push([command, ...args]);
+    return 'eyJ.token.sig\n';
+  });
+  assert.equal(token, 'eyJ.token.sig');
+  assert.deepEqual(calls, [['cloudflared', 'access', 'token', '-app=https://wake.example.com']]);
+  assert.equal(accessToken('https://wake.example.com', () => { throw new Error('not signed in'); }), null);
+  assert.equal(accessToken('https://wake.example.com', () => 'Please login first\n'), null);
+});
+
+const wakeResponse = (status, body) => ({ ok: status < 300, status, json: async () => body });
+
+test("wakes on Wake's change, re-registering past the agent's own reply", async () => {
+  const requests = [];
+  const answers = [
+    wakeResponse(201, { wait_id: 'w1' }),
+    wakeResponse(200, { status: 'waiting' }),
+    wakeResponse(200, { status: 'fired', change: { item: 'mine', summary: 'my own' } }),
+    wakeResponse(201, { wait_id: 'w2' }),
+    wakeResponse(200, { status: 'fired', change: { item: 'theirs', summary: 'Use the second one.', at: '2026-11-30T20:00:00Z' } }),
+  ];
+  const reply = await waitThroughWake({
+    thread: { service: 'linear', threadId: 'c1' },
+    wakeUrl: 'https://wake.example.com',
+    token: 'tok',
+    agentCommentIds: () => ['mine'],
+    giveUpAt: Date.now() + 60 * 1000,
+    fetchImpl: async (url, init = {}) => {
+      requests.push([init.method ?? 'GET', url, init.headers['cf-access-token']]);
+      return answers.shift();
+    },
+    pause: async () => {},
+  });
+  assert.equal(reply.body, 'Use the second one.');
+  assert.deepEqual(
+    requests.map(([method, url]) => `${method} ${url.replace('https://wake.example.com', '')}`),
+    ['POST /api/waits', 'GET /api/waits/w1?timeout=25', 'GET /api/waits/w1?timeout=25', 'POST /api/waits', 'GET /api/waits/w2?timeout=25'],
+  );
+  assert.ok(requests.every(([, , token]) => token === 'tok'));
+});
+
+test('stops waiting through Wake when sign-in lapses or the wait expires', async () => {
+  for (const ending of [wakeResponse(401, {}), wakeResponse(200, { status: 'expired' })]) {
+    const answers = [wakeResponse(201, { wait_id: 'w1' }), ending];
+    const reply = await waitThroughWake({
+      thread: { service: 'notion', threadId: 'd1' },
+      wakeUrl: 'https://wake.example.com',
+      token: 'tok',
+      agentCommentIds: () => [],
+      giveUpAt: Date.now() + 60 * 1000,
+      fetchImpl: async () => answers.shift(),
+      pause: async () => {},
+    });
+    assert.equal(reply, null);
+  }
+});
+
+test('the Wake sign-in notice names the command', () => {
+  assert.match(missingWakeSignInNotice('https://wake.example.com'), /cloudflared access login https:\/\/wake\.example\.com/);
 });
