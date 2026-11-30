@@ -339,6 +339,63 @@ export async function waitThroughWake({
   return null;
 }
 
+export function watchedWait(input) {
+  const tool = input.tool_name ?? '';
+  if (!/wake/i.test(tool) || !/__watch$/.test(tool)) {
+    return null;
+  }
+  let found = null;
+  visitAll(input.tool_response, node => {
+    if (!found && typeof node === 'object' && typeof node.wait_id === 'string') {
+      found = { waitId: node.wait_id, targets: node.targets ?? [] };
+    }
+  });
+  return found;
+}
+
+export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = fetch, pause = pauseFor }) {
+  const headers = { 'cf-access-token': token };
+  while (Date.now() < giveUpAt) {
+    let response;
+    try {
+      response = await fetchImpl(
+        `${wakeUrl}/api/waits/${waitId}?timeout=${wakeLongPollSeconds}`,
+        { headers, signal: AbortSignal.timeout((wakeLongPollSeconds + 10) * 1000) },
+      );
+    } catch {
+      await pause(wakeRetryMs);
+      continue;
+    }
+    if ([401, 403, 404].includes(response.status)) {
+      return null;
+    }
+    if (!response.ok) {
+      await pause(wakeRetryMs);
+      continue;
+    }
+    const wait = await response.json();
+    if (wait.status === 'expired') {
+      return null;
+    }
+    if (wait.status === 'fired') {
+      return wait.change ?? {};
+    }
+  }
+  return null;
+}
+
+const sourceName = { github: 'GitHub', linear: 'Linear', notion: 'Notion' };
+
+export function changeMessage(change) {
+  const who = change.actor ? ` by ${change.actor}` : '';
+  const where = (change.keys ?? []).join(', ');
+  return [
+    `${sourceName[change.source] ?? 'Wake'}: ${change.kind ?? 'a change'}${who} on ${where}${change.url ? ` (${change.url})` : ''}:`,
+    (change.summary ?? '').trim(),
+    'Carry on with the work that was waiting on this.',
+  ].filter(Boolean).join('\n');
+}
+
 const serviceName = { linear: 'Linear', notion: 'Notion' };
 
 const keyHelp = {
@@ -450,6 +507,29 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   const thread = postedComment(input);
   const sessionId = input.session_id ?? 'session';
+  const watched = thread ? null : watchedWait(input);
+  const wakeAt = process.env.WAKE_URL?.replace(/\/+$/, '');
+  if (watched && wakeAt) {
+    const token = accessToken(wakeAt);
+    if (!token) {
+      if (claimOnce(noticeFile(sessionId, 'wake'))) {
+        process.stderr.write(missingWakeSignInNotice(wakeAt));
+        process.exit(2);
+      }
+      process.exit(0);
+    }
+    const change = await pollWait({
+      wakeUrl: wakeAt,
+      token,
+      waitId: watched.waitId,
+      giveUpAt: Date.now() + giveUpAfterMs,
+    }).catch(() => null);
+    if (change) {
+      process.stderr.write(`${changeMessage(change)}\n`);
+      process.exit(2);
+    }
+    process.exit(0);
+  }
   if (!thread) {
     process.exit(0);
   }
