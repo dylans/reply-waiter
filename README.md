@@ -18,7 +18,10 @@ An agent asks something in a Linear issue or on a Notion page, then ends its tur
 ```bash
 mkdir -p ~/.claude/hooks
 cp reply-waiter.mjs ~/.claude/hooks/
+cp livingspec-*.mjs ~/.claude/hooks/
 ```
+
+The `livingspec-*` files are only needed if you use Living Spec; see below.
 
 Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code.
 
@@ -50,6 +53,21 @@ v=$(security find-generic-password -s reply-waiter-linear -w); echo "length ${#v
 Without a token for a service, the hook notes the comment, says once that the token is missing, and does nothing else.
 
 To revoke, delete the token where you made it, then `security delete-generic-password -s reply-waiter-linear` (or `-notion`).
+
+## Living Spec waiters
+
+Two more hooks wake the session for [Living Spec](https://livingspec.com), using the same `asyncRewake` mechanism:
+
+| Hook | Runs after | Wakes the session when |
+|---|---|---|
+| `livingspec-answer-waiter.mjs` | `mcp__livingspec__AskQuestion` | the person answers the question the agent asked |
+| `livingspec-assignment-waiter.mjs` | every turn ends (`Stop`) | a person assigns the agent a task |
+
+Both check every 30 seconds and give up after 24 hours. `livingspec-connection.mjs` is shared by both.
+
+They need no separate token. They reuse the Living Spec MCP server's own sign-in: the `Authorization` header of the `livingspec` server in `~/.claude.json`, the project's `.mcp.json`, `~/.cursor/mcp.json` or `~/.gemini/settings.json`, whichever comes first. Set `LIVINGSPEC_TOKEN` (and `LIVINGSPEC_API_URL` for a non-production server) to override it.
+
+The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 
 ## Checking it
 
