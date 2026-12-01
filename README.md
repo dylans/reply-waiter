@@ -54,6 +54,24 @@ Without a token for a service, the hook notes the comment, says once that the to
 
 To revoke, delete the token where you made it, then `security delete-generic-password -s reply-waiter-linear` (or `-notion`).
 
+## Codex
+
+Codex hooks can't wake an idle session, so the Codex version waits at the end of the turn instead:
+
+- After a Linear or Notion comment (`PostToolUse`), `codex-reply-waiter.mjs post` notes the thread.
+- When the turn ends (`Stop`), `codex-reply-waiter.mjs stop` checks those threads every 30 seconds. On a reply, it returns `{"decision": "block", "reason": …}`, which makes Codex continue the turn with the reply as its next prompt.
+- While it waits, the session looks busy. Interrupt it to type something else; the next turn's end waits again.
+- It waits up to 55 minutes per turn end (`REPLY_WAITER_CODEX_WAIT_SECONDS`, default 3300), under the hook's 3600-second timeout. A thread is dropped a day after the comment.
+
+Install it next to `reply-waiter.mjs`, which it imports:
+
+```bash
+mkdir -p ~/.codex/hooks
+cp reply-waiter.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+```
+
+Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` in Codex to review and trust them; Codex skips hooks it hasn't trusted. Tokens are the same Keychain items as above.
+
 ## Living Spec waiters
 
 Two more hooks wake the session for [Living Spec](https://livingspec.com), using the same `asyncRewake` mechanism:
@@ -71,13 +89,14 @@ The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 
 ## Checking it
 
-- `npm test` runs the unit tests. They use a fake API and no network.
+- `npm test` runs the unit tests for both the Claude Code and Codex hooks. They use a fake API and no network.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
 
 ## Not checked yet
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
+- The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
 
 ## License
 

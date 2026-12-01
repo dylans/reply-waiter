@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*[Ll]inear.*__save_comment|mcp__.*[Nn]otion.*__notion-create-comment",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.codex/hooks/codex-reply-waiter.mjs\" post",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.codex/hooks/codex-reply-waiter.mjs\" stop",
+            "timeout": 3600
+          }
+        ]
+      }
+    ]
+  }
+}
