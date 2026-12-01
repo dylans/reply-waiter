@@ -398,11 +398,32 @@ export function changeMessage(change) {
 
 const serviceName = { linear: 'Linear', notion: 'Notion' };
 
+const credentialSource = {
+  linear: { env: 'LINEAR_API_KEY', keychain: 'reply-waiter-linear' },
+  notion: { env: 'NOTION_TOKEN', keychain: 'reply-waiter-notion' },
+};
+
+export function keychainSecret(service, run = execFileSync) {
+  try {
+    return run('security', ['find-generic-password', '-s', service, '-w'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function serviceCredential(service, env = process.env, readKeychain = keychainSecret) {
+  const source = credentialSource[service];
+  return env[source.env] || readKeychain(source.keychain);
+}
+
 const keyHelp = {
   linear:
-    'LINEAR_API_KEY is not set. Make a personal API key in Linear (Settings → Security & access)',
+    'No Linear key: set LINEAR_API_KEY or save a personal API key in Keychain as reply-waiter-linear',
   notion:
-    'NOTION_TOKEN is not set. Make an internal integration with "Read comments" at notion.so/my-integrations and add it to the page',
+    'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -565,10 +586,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     process.exit(0);
   }
-  const credential =
-    thread.service === 'linear'
-      ? process.env.LINEAR_API_KEY
-      : process.env.NOTION_TOKEN;
+  const credential = serviceCredential(thread.service);
   if (!credential) {
     if (claimOnce(noticeFile(sessionId, thread.service))) {
       process.stderr.write(missingKeyNotice(thread.service));

@@ -11,6 +11,8 @@ import {
   pollWait,
   watchedWait,
   missingKeyNotice,
+  keychainSecret,
+  serviceCredential,
   missingWakeSignInNotice,
   waitThroughWake,
   wakeTargets,
@@ -246,11 +248,12 @@ test('the hook records the comment and says once that the key is missing', async
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-'));
   const code = await new Promise(resolve => {
     const child = execFile(
-      'node',
+      process.execPath,
       [hookPath],
       {
         env: {
           ...process.env,
+          PATH: path.dirname(process.execPath),
           LINEAR_API_KEY: '',
           REPLY_WAITER_STATE_DIR: stateDir,
         },
@@ -269,11 +272,12 @@ test('the hook records the comment and says once that the key is missing', async
 
   const secondCode = await new Promise(resolve => {
     const child = execFile(
-      'node',
+      process.execPath,
       [hookPath],
       {
         env: {
           ...process.env,
+          PATH: path.dirname(process.execPath),
           LINEAR_API_KEY: '',
           REPLY_WAITER_STATE_DIR: stateDir,
         },
@@ -290,8 +294,8 @@ test('the hook records the comment and says once that the key is missing', async
 });
 
 test('the missing-key notice says what to set', () => {
-  assert.match(missingKeyNotice('linear'), /LINEAR_API_KEY is not set/);
-  assert.match(missingKeyNotice('notion'), /NOTION_TOKEN is not set/);
+  assert.match(missingKeyNotice('linear'), /LINEAR_API_KEY or save .* reply-waiter-linear/);
+  assert.match(missingKeyNotice('notion'), /NOTION_TOKEN or save .* reply-waiter-notion/);
 });
 
 test('asks Wake to watch the Linear parent comment or the Notion discussion', () => {
@@ -388,4 +392,18 @@ test('polls a watched wait until it fires and says what changed', async () => {
     changeMessage(change),
     'GitHub: review.submitted by basit-gs on github:o/r#1 (https://github.com/o/r/pull/1):\nLooks good.\nCarry on with the work that was waiting on this.',
   );
+});
+
+test('a credential comes from the environment first, then Keychain', () => {
+  const keychain = name => ({ 'reply-waiter-linear': 'lin_from_keychain' })[name];
+  assert.equal(serviceCredential('linear', { LINEAR_API_KEY: 'lin_from_env' }, keychain), 'lin_from_env');
+  assert.equal(serviceCredential('linear', {}, keychain), 'lin_from_keychain');
+  assert.equal(serviceCredential('notion', {}, keychain), undefined);
+});
+
+test('a missing Keychain item reads as no secret', () => {
+  const missing = () => {
+    throw new Error('The specified item could not be found in the keychain.');
+  };
+  assert.equal(keychainSecret('reply-waiter-linear', missing), undefined);
 });
