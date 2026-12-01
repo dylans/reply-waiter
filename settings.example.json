@@ -11,6 +11,29 @@
             "timeout": 86400
           }
         ]
+      },
+      {
+        "matcher": "mcp__livingspec__AskQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/livingspec-answer-waiter.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/livingspec-assignment-waiter.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
+          }
+        ]
       }
     ]
   }
