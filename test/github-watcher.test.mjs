@@ -4,7 +4,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { check, feedbackSince, needsReview, readConfig, summarizeFeedback, wakeMessage } from '../github-watcher.mjs';
+import {
+  check,
+  feedbackSince,
+  needsReview,
+  readConfig,
+  repoSlugOf,
+  reposForSession,
+  sessionRepo,
+  summarizeFeedback,
+  wakeMessage,
+} from '../github-watcher.mjs';
 
 const config = {
   repos: ['acme/app'],
@@ -124,4 +134,30 @@ test('the first check still reports pull requests opened or pushed in the last d
   const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-01T11:00:00Z' });
   assert.deepEqual(first.toReview.map(({ pull: { number } }) => number), [4]);
   assert.equal(first.state.announcedHeads['acme/app#5'], 'o1');
+});
+
+test('the repository comes from the origin remote, whatever the host or SSH alias', () => {
+  assert.equal(repoSlugOf('git@github.com:acme/app.git'), 'acme/app');
+  assert.equal(repoSlugOf('git@github-work:acme/app.git'), 'acme/app');
+  assert.equal(repoSlugOf('https://github.com/acme/app'), 'acme/app');
+  assert.equal(repoSlugOf('https://github.com/acme/app.git/'), 'acme/app');
+  assert.equal(repoSlugOf(''), null);
+});
+
+test('a session watches only its own repository, and nothing outside the list', () => {
+  const repos = ['acme/app', 'acme/site'];
+  assert.deepEqual(reposForSession(repos, 'Acme/App'), ['acme/app']);
+  assert.deepEqual(reposForSession(repos, 'other/project'), []);
+  assert.deepEqual(reposForSession(repos, null), []);
+});
+
+test('a directory without a git remote matches no repository', () => {
+  const failing = () => {
+    throw new Error('not a git repository');
+  };
+  assert.equal(sessionRepo('/tmp', failing), null);
+  assert.equal(
+    sessionRepo('/work/app', () => 'git@github.com:acme/app.git\n'),
+    'acme/app',
+  );
 });
