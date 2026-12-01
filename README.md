@@ -98,9 +98,10 @@ The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 `github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
 - someone reviews or comments on one of your open pull requests, summed up per person ("sam: approved, 2 inline, 1 comment");
+- one of your open pull requests conflicts with its base branch or has a failing check. Each head is reported once, and again only if a later push still needs attention;
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). Drafts and the authors you list are skipped, and each head is reported once.
 
-The first check reports only pull requests opened or pushed in the last 24 hours (`firstRunLookbackHours`) and notes the rest as seen, so an old backlog doesn't wake you.
+The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
@@ -113,7 +114,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `ignoreAuthors` | Pull request authors whose PRs you don't review. |
 | `ignoreCommenters` | Accounts whose comments on your PRs shouldn't wake you. |
 | `pollSeconds` | Seconds between checks (default 300). |
-| `firstRunLookbackHours` | On the very first check, how far back new or pushed pull requests still count (default 24). |
+| `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 
 Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
 

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  attentionFor,
   check,
   feedbackSince,
   needsReview,
@@ -160,4 +161,50 @@ test('a directory without a git remote matches no repository', () => {
     sessionRepo('/work/app', () => 'git@github.com:acme/app.git\n'),
     'acme/app',
   );
+});
+
+test('a pull request needs attention for a merge conflict or a failing check, not for a pending or passing one', () => {
+  const runs = [
+    { name: 'lint', conclusion: 'success' },
+    { name: 'unit', conclusion: 'failure' },
+    { name: 'e2e', conclusion: null },
+    { name: 'unit', conclusion: 'failure' },
+  ];
+  assert.deepEqual(attentionFor({ mergeable_state: 'dirty' }, runs), ['merge conflict with the base branch', 'failing checks: unit']);
+  assert.deepEqual(attentionFor({ mergeable_state: 'clean' }, [{ name: 'lint', conclusion: 'success' }]), []);
+  assert.deepEqual(attentionFor(undefined, []), []);
+});
+
+test('my conflicted pull request is reported once per head, and again after a push that still conflicts', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [pull(7, 'me', 'h1')],
+    'repos/acme/app/pulls/7': [{ mergeable_state: 'dirty' }],
+    'repos/acme/app/commits/h1/check-runs': [{ check_runs: [{ name: 'unit', conclusion: 'success' }] }],
+  };
+  const start = { feedbackSeen: {}, announcedHeads: {} };
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: start, now: () => '2026-12-01T11:00:00Z' });
+  assert.deepEqual(first.attention.map(({ pull: { number }, reasons }) => [number, reasons]), [[7, ['merge conflict with the base branch']]]);
+  const again = await check({ config, gh: fakeGh(routes), me: 'me', state: first.state });
+  assert.deepEqual(again.attention, []);
+  routes['repos/acme/app/pulls?'] = [pull(7, 'me', 'h2')];
+  routes['repos/acme/app/commits/h2/check-runs'] = [{ check_runs: [{ name: 'unit', conclusion: 'failure' }] }];
+  const pushed = await check({ config, gh: fakeGh(routes), me: 'me', state: again.state });
+  assert.deepEqual(pushed.attention[0].reasons, ['merge conflict with the base branch', 'failing checks: unit']);
+});
+
+test('the first check reports feedback on my pull requests from the day before the watcher started', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [pull(8, 'me', 'm8')],
+    'repos/acme/app/pulls/8/reviews': [
+      { user: { login: 'jo' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T08:00:00Z' },
+      { user: { login: 'old' }, state: 'COMMENTED', submitted_at: '2026-11-28T08:00:00Z' },
+    ],
+  };
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-01T11:00:00Z' });
+  assert.deepEqual(first.feedback[0].items.map(item => item.user.login), ['jo']);
+});
+
+test('the wake message puts what needs attention first', () => {
+  const message = wakeMessage({ feedback: [], toReview: [], attention: [{ repo: 'acme/app', pull: pull(7, 'me', 'h1'), reasons: ['merge conflict with the base branch'] }] });
+  assert.match(message, /^GitHub: your pull requests that need attention:\n- #7 PR 7 \(https:\/\/github.com\/acme\/app\/pull\/7\/changes\): merge conflict/);
 });
