@@ -100,7 +100,9 @@ The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 - someone reviews or comments on one of your open pull requests, summed up per person ("sam: approved, 2 inline, 1 comment");
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). Drafts and the authors you list are skipped, and each head is reported once.
 
-The first check reports only pull requests opened or pushed in the last 24 hours (`firstRunLookbackHours`) and notes the rest as seen, so an old backlog doesn't wake you. One watcher runs at a time across sessions; it wakes whichever session started it.
+The first check reports only pull requests opened or pushed in the last 24 hours (`firstRunLookbackHours`) and notes the rest as seen, so an old backlog doesn't wake you.
+
+A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
 Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 

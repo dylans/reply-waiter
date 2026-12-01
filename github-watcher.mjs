@@ -93,7 +93,35 @@ export function needsReview(pull, { me, ignore, myLastReviewedHead, announcedHea
   return myLastReviewedHead ? 'new commits since your review' : 'new';
 }
 
-const stateFile = () => path.join(stateDir(), 'github-watcher.json');
+export const repoSlugOf = url => {
+  const match = /[:/]([^/:\s]+\/[^/:\s]+?)(?:\.git)?\/?$/.exec(String(url ?? '').trim());
+  return match ? match[1] : null;
+};
+
+export const sessionRepo = (cwd, run = execFileSync) => {
+  try {
+    return repoSlugOf(run('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }));
+  } catch {
+    return null;
+  }
+};
+
+export const reposForSession = (repos, slug) =>
+  slug ? repos.filter(repo => repo.toLowerCase() === slug.toLowerCase()) : [];
+
+const repoKey = slug => slug.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+const readHookInput = () => {
+  try {
+    return parsed(fs.readFileSync(0, 'utf8')) ?? {};
+  } catch {
+    return {};
+  }
+};
+
+let stateName = 'github-watcher';
+
+const stateFile = () => path.join(stateDir(), `${stateName}.json`);
 
 export function readState(file = stateFile()) {
   return (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? { feedbackSeen: {}, announcedHeads: {} };
@@ -208,11 +236,19 @@ const claim = lock => {
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const config = readConfig();
-  if (!config) {
+  const found = readConfig();
+  if (!found) {
     process.exit(0);
   }
-  const lock = path.join(stateDir(), 'github-watcher.lock');
+  const input = readHookInput();
+  const slug = sessionRepo(input.cwd ?? process.cwd());
+  const repos = reposForSession(found.repos, slug);
+  if (repos.length === 0) {
+    process.exit(0);
+  }
+  const config = { ...found, repos };
+  stateName = `github-watcher-${repoKey(slug)}`;
+  const lock = path.join(stateDir(), `${stateName}.lock`);
   if (!claim(lock)) {
     process.exit(0);
   }
