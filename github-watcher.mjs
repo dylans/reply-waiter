@@ -1,0 +1,234 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const defaultPollSeconds = 300;
+const giveUpAfterMs = 24 * 60 * 60 * 1000;
+
+const parsed = text => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const stateDir = () =>
+  process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
+
+const configPath = () =>
+  process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json');
+
+export function readConfig(file = configPath()) {
+  const config = fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null;
+  if (!config || !Array.isArray(config.repos) || config.repos.length === 0) {
+    return null;
+  }
+  return {
+    repos: config.repos,
+    ghUser: config.ghUser ?? null,
+    ignoreAuthors: config.ignoreAuthors ?? [],
+    ignoreCommenters: config.ignoreCommenters ?? [],
+    pollSeconds: config.pollSeconds ?? defaultPollSeconds,
+    watchOwnPullRequests: config.watchOwnPullRequests ?? true,
+    watchReviewQueue: config.watchReviewQueue ?? true,
+  };
+}
+
+export function makeGh(config, run = execFileSync) {
+  const env = { ...process.env };
+  if (config.ghUser) {
+    delete env.GH_TOKEN;
+    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env }).trim();
+  }
+  return apiPath =>
+    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 }))?.flat() ?? [];
+}
+
+const login = item => item.user?.login ?? '';
+const timeOf = item => item.submitted_at ?? item.created_at ?? '';
+
+export function feedbackSince(items, { me, since, ignore }) {
+  return items
+    .filter(item => login(item) !== me && !ignore.includes(login(item)) && timeOf(item) > since)
+    .sort((a, b) => timeOf(a).localeCompare(timeOf(b)));
+}
+
+export function summarizeFeedback(items) {
+  const byPerson = new Map();
+  for (const item of items) {
+    const person = byPerson.get(login(item)) ?? { verdicts: [], inline: 0, comments: 0 };
+    if (item.state && item.state !== 'COMMENTED') {
+      person.verdicts.push(item.state.toLowerCase().replace('_', ' '));
+    } else if (item.path) {
+      person.inline += 1;
+    } else {
+      person.comments += 1;
+    }
+    byPerson.set(login(item), person);
+  }
+  return [...byPerson]
+    .map(([name, { verdicts, inline, comments }]) => {
+      const parts = [
+        ...new Set(verdicts),
+        ...(inline ? [`${inline} inline`] : []),
+        ...(comments ? [`${comments} ${comments === 1 ? 'comment' : 'comments'}`] : []),
+      ];
+      return `${name}: ${parts.join(', ')}`;
+    })
+    .join('; ');
+}
+
+export function needsReview(pull, { me, ignore, myLastReviewedHead, announcedHead }) {
+  if (pull.draft || login(pull) === me || ignore.includes(login(pull))) {
+    return null;
+  }
+  const head = pull.head?.sha;
+  if (!head || head === myLastReviewedHead || head === announcedHead) {
+    return null;
+  }
+  return myLastReviewedHead ? 'new commits since your review' : 'new';
+}
+
+const stateFile = () => path.join(stateDir(), 'github-watcher.json');
+
+export function readState(file = stateFile()) {
+  return (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? { feedbackSeen: {}, announcedHeads: {} };
+}
+
+const writeState = (state, file = stateFile()) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(state, null, 2));
+};
+
+export async function check({ config, gh, me, state, now = () => new Date().toISOString() }) {
+  const feedback = [];
+  const toReview = [];
+  const firstRun = !state.started;
+  const nextState = {
+    started: state.started ?? now(),
+    feedbackSeen: { ...state.feedbackSeen },
+    announcedHeads: { ...state.announcedHeads },
+  };
+  for (const repo of config.repos) {
+    const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
+    for (const pull of pulls) {
+      const key = `${repo}#${pull.number}`;
+      if (config.watchOwnPullRequests && login(pull) === me) {
+        const since = nextState.feedbackSeen[key] ?? nextState.started;
+        const items = [
+          ...gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`),
+          ...gh(`repos/${repo}/pulls/${pull.number}/comments?per_page=100`),
+          ...gh(`repos/${repo}/issues/${pull.number}/comments?per_page=100`),
+        ];
+        const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
+        if (fresh.length > 0) {
+          nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
+          feedback.push({ repo, pull, items: fresh });
+        }
+        continue;
+      }
+      if (!config.watchReviewQueue) {
+        continue;
+      }
+      const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`).filter(
+        review => login(review) === me && review.state !== 'PENDING',
+      );
+      const reason = needsReview(pull, {
+        me,
+        ignore: config.ignoreAuthors,
+        myLastReviewedHead: reviews.at(-1)?.commit_id,
+        announcedHead: nextState.announcedHeads[key],
+      });
+      if (reason) {
+        nextState.announcedHeads[key] = pull.head.sha;
+        if (!firstRun) {
+          toReview.push({ repo, pull, reason });
+        }
+      }
+    }
+  }
+  return { feedback, toReview, state: nextState };
+}
+
+const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
+
+export function wakeMessage({ feedback, toReview }) {
+  const lines = [];
+  if (feedback.length > 0) {
+    lines.push('GitHub: new feedback on your pull requests:');
+    for (const { repo, pull, items } of feedback) {
+      lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${summarizeFeedback(items)}`);
+    }
+  }
+  if (toReview.length > 0) {
+    lines.push('GitHub: pull requests to review:');
+    for (const { repo, pull, reason } of toReview) {
+      lines.push(`- #${pull.number} ${pull.title} by ${login(pull)}, ${reason} (${pullUrl(repo, pull)})`);
+    }
+  }
+  if (lines.length === 0) {
+    return null;
+  }
+  lines.push('Answer the feedback on your pull requests and review the new ones, as your instructions say.');
+  return lines.join('\n');
+}
+
+const isRunning = pid => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
+
+const claim = lock => {
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  try {
+    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
+    return true;
+  } catch {
+    const holder = Number(fs.readFileSync(lock, 'utf8'));
+    if (holder && holder !== process.pid && isRunning(holder)) {
+      return false;
+    }
+    fs.writeFileSync(lock, String(process.pid));
+    return true;
+  }
+};
+
+const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const config = readConfig();
+  if (!config) {
+    process.exit(0);
+  }
+  const lock = path.join(stateDir(), 'github-watcher.lock');
+  if (!claim(lock)) {
+    process.exit(0);
+  }
+  try {
+    const gh = makeGh(config);
+    const me = gh('user')[0]?.login;
+    const giveUpAt = Date.now() + giveUpAfterMs;
+    while (me && Date.now() < giveUpAt) {
+      const result = await check({ config, gh, me, state: readState() }).catch(() => null);
+      if (result) {
+        writeState(result.state);
+        const message = wakeMessage(result);
+        if (message) {
+          fs.rmSync(lock, { force: true });
+          process.stderr.write(`${message}\n`);
+          process.exit(2);
+        }
+      }
+      await pauseFor(config.pollSeconds * 1000);
+    }
+  } finally {
+    fs.rmSync(lock, { force: true });
+  }
+}

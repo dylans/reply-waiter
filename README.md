@@ -93,6 +93,27 @@ They need no separate token. They reuse the Living Spec MCP server's own sign-in
 
 The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 
+## GitHub: feedback on your PRs and PRs to review
+
+`github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
+
+- someone reviews or comments on one of your open pull requests, summed up per person ("sam: approved, 2 inline, 1 comment");
+- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). Drafts and the authors you list are skipped, and each head is reported once.
+
+The first check only notes what is open, so the backlog you already know about doesn't wake you. One watcher runs at a time across sessions; it wakes whichever session started it.
+
+Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
+
+| Field | What it does |
+|---|---|
+| `repos` | Repositories to watch, as `owner/name`. Without it the watcher does nothing. |
+| `ghUser` | Which `gh` account to use when you have several. |
+| `ignoreAuthors` | Pull request authors whose PRs you don't review. |
+| `ignoreCommenters` | Accounts whose comments on your PRs shouldn't wake you. |
+| `pollSeconds` | Seconds between checks (default 300). |
+
+Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
+
 ## Optional: a Wake server
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
