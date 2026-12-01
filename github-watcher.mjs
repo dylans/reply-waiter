@@ -108,6 +108,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const toReview = [];
   const firstRun = !state.started;
   const nextState = {
+    lastMessage: state.lastMessage ?? null,
     started: state.started ?? now(),
     feedbackSeen: { ...state.feedbackSeen },
     announcedHeads: { ...state.announcedHeads },
@@ -218,9 +219,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     while (me && Date.now() < giveUpAt) {
       const result = await check({ config, gh, me, state: readState() }).catch(() => null);
       if (result) {
-        writeState(result.state);
         const message = wakeMessage(result);
-        if (message) {
+        const repeated = message !== null && message === result.state.lastMessage;
+        writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
+        if (message && !repeated) {
           fs.rmSync(lock, { force: true });
           process.stderr.write(`${message}\n`);
           process.exit(2);
