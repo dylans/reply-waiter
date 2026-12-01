@@ -34,6 +34,7 @@ export function readConfig(file = configPath()) {
     pollSeconds: config.pollSeconds ?? defaultPollSeconds,
     firstRunLookbackHours: config.firstRunLookbackHours ?? 24,
     remindMinutes: config.remindMinutes ?? 30,
+    remindWithinDays: config.remindWithinDays ?? 7,
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     watchReviewQueue: config.watchReviewQueue ?? true,
@@ -44,10 +45,10 @@ export function makeGh(config, run = execFileSync) {
   const env = { ...process.env };
   if (config.ghUser) {
     delete env.GH_TOKEN;
-    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env }).trim();
+    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   }
   return apiPath =>
-    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024 }))?.flat() ?? [];
+    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
 }
 
 const login = item => item.user?.login ?? '';
@@ -118,7 +119,7 @@ export const repoSlugOf = url => {
 
 export const sessionRepo = (cwd, run = execFileSync) => {
   try {
-    return repoSlugOf(run('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }));
+    return repoSlugOf(run('git', ['-C', cwd, 'remote', 'get-url', 'origin'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   } catch {
     return null;
   }
@@ -147,6 +148,17 @@ const readHookInput = () => {
 
 let stateName = 'github-watcher';
 
+const handledFile = () => path.join(stateDir(), 'github-handled.json');
+
+export function readHandled(file = handledFile()) {
+  return (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? {};
+}
+
+export function markHandled(key, sha, file = handledFile()) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...readHandled(file), [key]: sha }, null, 2));
+}
+
 const stateFile = () => path.join(stateDir(), `${stateName}.json`);
 
 export function readState(file = stateFile()) {
@@ -158,7 +170,7 @@ const writeState = (state, file = stateFile()) => {
   fs.writeFileSync(file, JSON.stringify(state, null, 2));
 };
 
-export async function check({ config, gh, me, state, now = () => new Date().toISOString() }) {
+export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {} }) {
   const feedback = [];
   const toReview = [];
   const attention = [];
@@ -213,10 +225,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         me,
         ignore: config.ignoreAuthors,
         myLastReviewedHead: reviews.at(-1)?.commit_id,
-        announcedHead: announcedRecently(key) ? nextState.announcedHeads[key] : undefined,
+        announcedHead:
+          handled[key] === pull.head?.sha || announcedRecently(key) ? nextState.announcedHeads[key] ?? pull.head?.sha : undefined,
       });
       if (reason) {
         const reminder = nextState.announcedHeads[key] === pull.head.sha;
+        if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
+          continue;
+        }
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
         if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
@@ -286,6 +302,16 @@ const claim = lock => {
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'handled') {
+  const [, , , key, sha] = process.argv;
+  if (!key || !sha) {
+    process.stderr.write('usage: github-watcher.mjs handled owner/repo#123 <head sha>\n');
+    process.exit(1);
+  }
+  markHandled(key, sha);
+  process.exit(0);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const found = readConfig();
   if (!found) {
@@ -309,7 +335,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const me = gh('user')[0]?.login;
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (me && Date.now() < giveUpAt) {
-      const result = await check({ config, gh, me, state: readState() }).catch(() => null);
+      const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(() => null);
       if (result) {
         const message = wakeMessage(result);
         const repeated = message !== null && message === result.state.lastMessage;

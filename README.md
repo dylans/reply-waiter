@@ -116,6 +116,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `pollSeconds` | Seconds between checks (default 300). |
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
+| `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
 Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
@@ -138,3 +139,9 @@ If you run a Wake server, which receives Linear, Notion and GitHub webhooks and 
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+When the agent has checked a pull request and has nothing to post, it can mark that head handled so reminders stop until the next push:
+
+```sh
+node github-watcher.mjs handled acme/app#123 <head sha>
+```
