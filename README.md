@@ -60,3 +60,7 @@ To revoke, delete the token where you made it, then `security delete-generic-pas
 ## Not checked yet
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
