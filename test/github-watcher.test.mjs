@@ -211,7 +211,7 @@ test('the wake message puts what needs attention first', () => {
 });
 
 test('an unreviewed pull request is reported again once the reminder window passes', async () => {
-  const routes = { 'repos/acme/app/pulls?': [pull(9, 'sam', 'h9')], 'repos/acme/app/pulls/9/reviews': [] };
+  const routes = { 'repos/acme/app/pulls?': [pull(9, 'sam', 'h9', { updated_at: '2026-12-01T09:30:00Z' })], 'repos/acme/app/pulls/9/reviews': [] };
   const start = { started: '2026-12-01T09:00:00Z', feedbackSeen: {}, announcedHeads: {} };
   const first = await check({ config: { ...config, remindMinutes: 30 }, gh: fakeGh(routes), me: 'me', state: start, now: () => '2026-12-01T10:00:00Z' });
   assert.deepEqual(first.toReview.map(({ reason }) => reason), ['new']);
@@ -230,4 +230,22 @@ test('a folder that is not a checkout maps to its repository, the longest match 
   assert.equal(folderRepo('/work/gs/notes', folders), 'acme/app');
   assert.equal(folderRepo('/work/gs/other/x', folders), 'acme/other');
   assert.equal(folderRepo('/work/gsx', folders), null);
+});
+
+test('a pull request marked handled at its head is not reported, and is again after a new push', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(11, 'sam', 'k1', { updated_at: '2026-12-01T10:00:00Z' })], 'repos/acme/app/pulls/11/reviews': [] };
+  const state = { started: '2026-12-01T09:00:00Z', feedbackSeen: {}, announcedHeads: {} };
+  const handled = { 'acme/app#11': 'k1' };
+  const quiet = await check({ config, gh: fakeGh(routes), me: 'me', state, handled, now: () => '2026-12-01T11:00:00Z' });
+  assert.deepEqual(quiet.toReview, []);
+  routes['repos/acme/app/pulls?'] = [pull(11, 'sam', 'k2', { updated_at: '2026-12-01T11:30:00Z' })];
+  const pushed = await check({ config, gh: fakeGh(routes), me: 'me', state: quiet.state, handled, now: () => '2026-12-01T12:00:00Z' });
+  assert.deepEqual(pushed.toReview.map(({ pull: { number } }) => number), [11]);
+});
+
+test('reminders skip pull requests nobody has touched for a week', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(12, 'sam', 'o1', { updated_at: '2026-11-01T10:00:00Z' })], 'repos/acme/app/pulls/12/reviews': [] };
+  const state = { started: '2026-11-01T09:00:00Z', feedbackSeen: {}, announcedHeads: { 'acme/app#12': 'o1' }, announcedAt: { 'acme/app#12': '2026-11-01T11:00:00Z' } };
+  const result = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-01T12:00:00Z' });
+  assert.deepEqual(result.toReview, []);
 });
