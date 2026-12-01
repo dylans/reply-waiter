@@ -22,14 +22,34 @@ cp reply-waiter.mjs ~/.claude/hooks/
 
 Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code.
 
-Set the keys in the environment Claude Code starts from:
+## Tokens
 
-| Variable | Where it comes from |
-|---|---|
-| `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys |
-| `NOTION_TOKEN` | An internal integration at notion.so/profile/integrations with **Read comments** turned on, added to each page through the page's Connections menu |
+Each service needs one read-only token. Keep them in macOS Keychain, not in a dotfile or `.env`: the hook reads Keychain when the environment has no value, so nothing is written to disk in plain text.
 
-Without a key, the hook only notes the comment and does nothing else.
+| Service | Keychain item (`-s`) | Environment override | Where to make it |
+|---|---|---|---|
+| Linear | `reply-waiter-linear` | `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys. Name it `Claude reply waiter (<your machine>)` and pick read-only access if offered. |
+| Notion | `reply-waiter-notion` | `NOTION_TOKEN` | notion.so/profile/integrations → new internal integration with **Read content** and **Read comments**. Name it `Claude reply waiter (<your machine>)`. If a page's replies never arrive, add the integration to that page through ••• → Connections. |
+| GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
+
+Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
+
+```bash
+security add-generic-password -U -a "$USER" -s reply-waiter-linear -l "LINEAR_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-notion -l "NOTION_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+```
+
+`security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
+
+Check a token without printing it:
+
+```bash
+v=$(security find-generic-password -s reply-waiter-linear -w); echo "length ${#v}"; unset v
+```
+
+Without a token for a service, the hook notes the comment, says once that the token is missing, and does nothing else.
+
+To revoke, delete the token where you made it, then `security delete-generic-password -s reply-waiter-linear` (or `-notion`).
 
 ## Checking it
 
@@ -39,5 +59,4 @@ Without a key, the hook only notes the comment and does nothing else.
 
 ## Not checked yet
 
-- The Linear and Notion MCP results it parses were written from their tool descriptions, not real calls. The first real call with `REPLY_WAITER_LOG` set will show whether the comment and thread are found.
-- The Linear query (`comment(id) { children }`) follows the public schema, but hasn't been run against a real key yet.
+- A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
