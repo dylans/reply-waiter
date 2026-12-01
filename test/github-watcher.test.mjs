@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   attentionFor,
+  folderRepo,
   check,
   feedbackSince,
   needsReview,
@@ -207,4 +208,26 @@ test('the first check reports feedback on my pull requests from the day before t
 test('the wake message puts what needs attention first', () => {
   const message = wakeMessage({ feedback: [], toReview: [], attention: [{ repo: 'acme/app', pull: pull(7, 'me', 'h1'), reasons: ['merge conflict with the base branch'] }] });
   assert.match(message, /^GitHub: your pull requests that need attention:\n- #7 PR 7 \(https:\/\/github.com\/acme\/app\/pull\/7\/changes\): merge conflict/);
+});
+
+test('an unreviewed pull request is reported again once the reminder window passes', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(9, 'sam', 'h9')], 'repos/acme/app/pulls/9/reviews': [] };
+  const start = { started: '2026-12-01T09:00:00Z', feedbackSeen: {}, announcedHeads: {} };
+  const first = await check({ config: { ...config, remindMinutes: 30 }, gh: fakeGh(routes), me: 'me', state: start, now: () => '2026-12-01T10:00:00Z' });
+  assert.deepEqual(first.toReview.map(({ reason }) => reason), ['new']);
+  const soon = await check({ config: { ...config, remindMinutes: 30 }, gh: fakeGh(routes), me: 'me', state: first.state, now: () => '2026-12-01T10:20:00Z' });
+  assert.deepEqual(soon.toReview, []);
+  const later = await check({ config: { ...config, remindMinutes: 30 }, gh: fakeGh(routes), me: 'me', state: soon.state, now: () => '2026-12-01T10:31:00Z' });
+  assert.deepEqual(later.toReview.map(({ reason }) => reason), ['new, still not reviewed']);
+  routes['repos/acme/app/pulls/9/reviews'] = [{ user: { login: 'me' }, state: 'COMMENTED', commit_id: 'h9' }];
+  const reviewed = await check({ config: { ...config, remindMinutes: 30 }, gh: fakeGh(routes), me: 'me', state: later.state, now: () => '2026-12-01T12:00:00Z' });
+  assert.deepEqual(reviewed.toReview, []);
+});
+
+test('a folder that is not a checkout maps to its repository, the longest match winning', () => {
+  const folders = { '/work/gs': 'acme/app', '/work/gs/other': 'acme/other' };
+  assert.equal(folderRepo('/work/gs', folders), 'acme/app');
+  assert.equal(folderRepo('/work/gs/notes', folders), 'acme/app');
+  assert.equal(folderRepo('/work/gs/other/x', folders), 'acme/other');
+  assert.equal(folderRepo('/work/gsx', folders), null);
 });

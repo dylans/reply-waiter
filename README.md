@@ -115,6 +115,8 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `ignoreCommenters` | Accounts whose comments on your PRs shouldn't wake you. |
 | `pollSeconds` | Seconds between checks (default 300). |
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
+| `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
+| `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
 Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
 
