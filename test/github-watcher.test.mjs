@@ -1,0 +1,115 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { check, feedbackSince, needsReview, readConfig, summarizeFeedback, wakeMessage } from '../github-watcher.mjs';
+
+const config = {
+  repos: ['acme/app'],
+  ignoreAuthors: ['bot-author'],
+  ignoreCommenters: ['noisy-bot'],
+  pollSeconds: 300,
+  watchOwnPullRequests: true,
+  watchReviewQueue: true,
+};
+
+const pull = (number, author, sha, extra = {}) => ({
+  number,
+  title: `PR ${number}`,
+  user: { login: author },
+  head: { sha },
+  draft: false,
+  ...extra,
+});
+
+const fakeGh = routes => apiPath => {
+  const route = Object.keys(routes).find(prefix => apiPath.startsWith(prefix));
+  return route ? routes[route] : [];
+};
+
+test('a config without repos turns the watcher off', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-watch-'));
+  const file = path.join(dir, 'github.json');
+  assert.equal(readConfig(file), null);
+  fs.writeFileSync(file, JSON.stringify({ repos: [] }));
+  assert.equal(readConfig(file), null);
+  fs.writeFileSync(file, JSON.stringify({ repos: ['acme/app'] }));
+  assert.equal(readConfig(file).pollSeconds, 300);
+});
+
+test('feedback counts other people after the last seen time, oldest first', () => {
+  const items = [
+    { user: { login: 'me' }, created_at: '2026-12-01T10:05:00Z' },
+    { user: { login: 'sam' }, submitted_at: '2026-12-01T10:07:00Z', state: 'APPROVED' },
+    { user: { login: 'noisy-bot' }, created_at: '2026-12-01T10:08:00Z' },
+    { user: { login: 'ana' }, created_at: '2026-12-01T10:06:00Z', path: 'a.ts' },
+    { user: { login: 'ana' }, created_at: '2026-12-01T09:00:00Z' },
+  ];
+  assert.deepEqual(
+    feedbackSince(items, { me: 'me', since: '2026-12-01T10:00:00Z', ignore: ['noisy-bot'] }).map(item => item.user.login),
+    ['ana', 'sam'],
+  );
+});
+
+test('a pull request needs review when it is new or has moved since my review, once per head', () => {
+  const base = { me: 'me', ignore: ['bot-author'], myLastReviewedHead: undefined, announcedHead: undefined };
+  assert.equal(needsReview(pull(1, 'sam', 'a1'), base), 'new');
+  assert.equal(needsReview(pull(1, 'sam', 'a2'), { ...base, myLastReviewedHead: 'a1' }), 'new commits since your review');
+  assert.equal(needsReview(pull(1, 'sam', 'a1'), { ...base, myLastReviewedHead: 'a1' }), null);
+  assert.equal(needsReview(pull(1, 'sam', 'a1'), { ...base, announcedHead: 'a1' }), null);
+  assert.equal(needsReview(pull(1, 'sam', 'a1', { draft: true }), base), null);
+  assert.equal(needsReview(pull(1, 'bot-author', 'a1'), base), null);
+  assert.equal(needsReview(pull(1, 'me', 'a1'), base), null);
+});
+
+test('the first check sets a baseline and reports nothing; later checks report what changed', async () => {
+  const pulls = [pull(1, 'me', 'm1'), pull(2, 'sam', 's1')];
+  const routes = {
+    'repos/acme/app/pulls?': pulls,
+    'repos/acme/app/pulls/1/reviews': [{ user: { login: 'sam' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T12:00:00Z' }],
+    'repos/acme/app/pulls/2/reviews': [],
+  };
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-01T11:00:00Z' });
+  assert.deepEqual(first.toReview, []);
+  assert.equal(first.feedback.length, 1);
+  assert.equal(first.state.announcedHeads['acme/app#2'], 's1');
+
+  const quiet = await check({ config, gh: fakeGh(routes), me: 'me', state: first.state });
+  assert.deepEqual([quiet.feedback.length, quiet.toReview.length], [0, 0]);
+
+  routes['repos/acme/app/pulls?'] = [pull(1, 'me', 'm1'), pull(2, 'sam', 's2'), pull(3, 'ana', 'n1')];
+  routes['repos/acme/app/pulls/3/reviews'] = [];
+  const moved = await check({ config, gh: fakeGh(routes), me: 'me', state: quiet.state });
+  assert.deepEqual(
+    moved.toReview.map(({ pull: { number }, reason }) => [number, reason]),
+    [
+      [2, 'new'],
+      [3, 'new'],
+    ],
+  );
+});
+
+test('the wake message lists feedback and pull requests to review, or nothing', () => {
+  assert.equal(wakeMessage({ feedback: [], toReview: [] }), null);
+  const message = wakeMessage({
+    feedback: [{ repo: 'acme/app', pull: pull(1, 'me', 'm1'), items: [{ user: { login: 'sam' }, state: 'APPROVED' }] }],
+    toReview: [{ repo: 'acme/app', pull: pull(2, 'ana', 'n1'), reason: 'new' }],
+  });
+  assert.match(message, /#1 PR 1 \(https:\/\/github.com\/acme\/app\/pull\/1\/changes\): sam: approved/);
+  assert.match(message, /#2 PR 2 by ana, new/);
+});
+
+test('feedback is summed up once per person', () => {
+  assert.equal(
+    summarizeFeedback([
+      { user: { login: 'sam' }, state: 'APPROVED' },
+      { user: { login: 'sam' }, state: 'COMMENTED' },
+      { user: { login: 'sam' }, path: 'a.ts' },
+      { user: { login: 'sam' }, path: 'b.ts' },
+      { user: { login: 'bot' } },
+    ]),
+    'sam: approved, 2 inline, 1 comment; bot: 1 comment',
+  );
+});

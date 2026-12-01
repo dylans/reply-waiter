@@ -32,6 +32,12 @@
             "command": "node \"$HOME/.claude/hooks/livingspec-assignment-waiter.mjs\"",
             "asyncRewake": true,
             "timeout": 86400
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/github-watcher.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
           }
         ]
       }

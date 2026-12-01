@@ -1,0 +1,11 @@
+{
+  "repos": [
+    "your-org/your-repo"
+  ],
+  "ghUser": "your-github-login",
+  "ignoreAuthors": [
+    "dependabot[bot]"
+  ],
+  "ignoreCommenters": [],
+  "pollSeconds": 300
+}
