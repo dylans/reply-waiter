@@ -1,8 +1,14 @@
 # reply-waiter
 
-A Claude Code hook that wakes a session when someone replies to a comment the agent posted in Linear or Notion.
+Hooks that bring a coding agent back when a person answers it:
 
-An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, the hook waits in the background. When a person replies in that thread, Claude Code starts a new turn with the reply in it. The session has to stay open.
+- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear or Notion.
+- **Codex:** waits at the end of the turn for that reply, then continues with it.
+- **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
+
+An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
+
+Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
 
 ## How it works
 
@@ -13,7 +19,7 @@ An agent asks something in a Linear issue or on a Notion page, then ends its tur
 - It gives up after 24 hours, or when the key stops working.
 - One wait per thread per session.
 
-## Install
+## Install for Claude Code
 
 ```bash
 mkdir -p ~/.claude/hooks
@@ -23,7 +29,7 @@ cp livingspec-*.mjs ~/.claude/hooks/
 
 The `livingspec-*` files are only needed if you use Living Spec; see below.
 
-Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code.
+Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code. For Codex, see [Codex](#codex).
 
 ## Tokens
 
@@ -74,7 +80,7 @@ Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` i
 
 ## Living Spec waiters
 
-Two more hooks wake the session for [Living Spec](https://livingspec.com), using the same `asyncRewake` mechanism:
+Two more hooks wake a Claude Code session for [Living Spec](https://livingspec.com), using the same `asyncRewake` mechanism. There is no Codex version of these yet.
 
 | Hook | Runs after | Wakes the session when |
 |---|---|---|
@@ -86,6 +92,10 @@ Both check every 30 seconds and give up after 24 hours. `livingspec-connection.m
 They need no separate token. They reuse the Living Spec MCP server's own sign-in: the `Authorization` header of the `livingspec` server in `~/.claude.json`, the project's `.mcp.json`, `~/.cursor/mcp.json` or `~/.gemini/settings.json`, whichever comes first. Set `LIVINGSPEC_TOKEN` (and `LIVINGSPEC_API_URL` for a non-production server) to override it.
 
 The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
+
+## Optional: a Wake server
+
+If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
 
 ## Checking it
 
