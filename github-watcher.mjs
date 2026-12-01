@@ -33,6 +33,8 @@ export function readConfig(file = configPath()) {
     ignoreCommenters: config.ignoreCommenters ?? [],
     pollSeconds: config.pollSeconds ?? defaultPollSeconds,
     firstRunLookbackHours: config.firstRunLookbackHours ?? 24,
+    remindMinutes: config.remindMinutes ?? 30,
+    folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     watchReviewQueue: config.watchReviewQueue ?? true,
   };
@@ -122,6 +124,14 @@ export const sessionRepo = (cwd, run = execFileSync) => {
   }
 };
 
+export const folderRepo = (cwd, folders) => {
+  const resolved = path.resolve(cwd);
+  const match = Object.keys(folders)
+    .filter(folder => resolved === path.resolve(folder) || resolved.startsWith(`${path.resolve(folder)}${path.sep}`))
+    .sort((a, b) => b.length - a.length)[0];
+  return match ? folders[match] : null;
+};
+
 export const reposForSession = (repos, slug) =>
   slug ? repos.filter(repo => repo.toLowerCase() === slug.toLowerCase()) : [];
 
@@ -158,8 +168,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     started: state.started ?? now(),
     feedbackSeen: { ...state.feedbackSeen },
     announcedHeads: { ...state.announcedHeads },
+    announcedAt: { ...state.announcedAt },
     attentionSeen: { ...state.attentionSeen },
   };
+  const remindAfterMs = (config.remindMinutes ?? 30) * 60 * 1000;
+  const announcedRecently = key =>
+    Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
   for (const repo of config.repos) {
     const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
@@ -199,12 +213,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         me,
         ignore: config.ignoreAuthors,
         myLastReviewedHead: reviews.at(-1)?.commit_id,
-        announcedHead: nextState.announcedHeads[key],
+        announcedHead: announcedRecently(key) ? nextState.announcedHeads[key] : undefined,
       });
       if (reason) {
+        const reminder = nextState.announcedHeads[key] === pull.head.sha;
         nextState.announcedHeads[key] = pull.head.sha;
+        nextState.announcedAt[key] = now();
         if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
-          toReview.push({ repo, pull, reason });
+          toReview.push({ repo, pull, reason: reminder ? `${reason}, still not reviewed` : reason });
         }
       }
     }
@@ -276,7 +292,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   const input = readHookInput();
-  const slug = sessionRepo(input.cwd ?? process.cwd());
+  const cwd = input.cwd ?? process.cwd();
+  const slug = sessionRepo(cwd) ?? folderRepo(cwd, found.folders);
   const repos = reposForSession(found.repos, slug);
   if (repos.length === 0) {
     process.exit(0);
