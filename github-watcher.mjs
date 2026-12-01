@@ -32,6 +32,7 @@ export function readConfig(file = configPath()) {
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
     pollSeconds: config.pollSeconds ?? defaultPollSeconds,
+    firstRunLookbackHours: config.firstRunLookbackHours ?? 24,
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     watchReviewQueue: config.watchReviewQueue ?? true,
   };
@@ -145,7 +146,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
       if (reason) {
         nextState.announcedHeads[key] = pull.head.sha;
-        if (!firstRun) {
+        if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
           toReview.push({ repo, pull, reason });
         }
       }
@@ -153,6 +154,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   }
   return { feedback, toReview, state: nextState };
 }
+
+export const isRecent = (pull, nowIso, hours) =>
+  Date.parse(nowIso) - Date.parse(pull.updated_at ?? pull.created_at ?? 0) <= hours * 60 * 60 * 1000;
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 

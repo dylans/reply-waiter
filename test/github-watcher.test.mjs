@@ -68,10 +68,10 @@ test('the first check sets a baseline and reports nothing; later checks report w
   const pulls = [pull(1, 'me', 'm1'), pull(2, 'sam', 's1')];
   const routes = {
     'repos/acme/app/pulls?': pulls,
-    'repos/acme/app/pulls/1/reviews': [{ user: { login: 'sam' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T12:00:00Z' }],
+    'repos/acme/app/pulls/1/reviews': [{ user: { login: 'sam' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-03T12:00:00Z' }],
     'repos/acme/app/pulls/2/reviews': [],
   };
-  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-01T11:00:00Z' });
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-03T11:00:00Z' });
   assert.deepEqual(first.toReview, []);
   assert.equal(first.feedback.length, 1);
   assert.equal(first.state.announcedHeads['acme/app#2'], 's1');
@@ -112,4 +112,16 @@ test('feedback is summed up once per person', () => {
     ]),
     'sam: approved, 2 inline, 1 comment; bot: 1 comment',
   );
+});
+
+test('the first check still reports pull requests opened or pushed in the last day', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [
+      pull(4, 'sam', 'r1', { updated_at: '2026-12-01T10:40:00Z' }),
+      pull(5, 'ana', 'o1', { updated_at: '2026-11-20T10:00:00Z' }),
+    ],
+  };
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state: { feedbackSeen: {}, announcedHeads: {} }, now: () => '2026-12-01T11:00:00Z' });
+  assert.deepEqual(first.toReview.map(({ pull: { number } }) => number), [4]);
+  assert.equal(first.state.announcedHeads['acme/app#5'], 'o1');
 });
