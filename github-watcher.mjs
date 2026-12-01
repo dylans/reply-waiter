@@ -82,6 +82,22 @@ export function summarizeFeedback(items) {
     .join('; ');
 }
 
+const failingConclusions = ['failure', 'timed_out', 'action_required'];
+
+export function attentionFor(detail, checkRuns) {
+  const reasons = [];
+  if (detail?.mergeable_state === 'dirty') {
+    reasons.push('merge conflict with the base branch');
+  }
+  const failing = [...new Set(checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name))];
+  if (failing.length > 0) {
+    reasons.push(`failing checks: ${failing.join(', ')}`);
+  }
+  return reasons;
+}
+
+const hoursBefore = (iso, hours) => new Date(Date.parse(iso) - hours * 60 * 60 * 1000).toISOString();
+
 export function needsReview(pull, { me, ignore, myLastReviewedHead, announcedHead }) {
   if (pull.draft || login(pull) === me || ignore.includes(login(pull))) {
     return null;
@@ -135,19 +151,22 @@ const writeState = (state, file = stateFile()) => {
 export async function check({ config, gh, me, state, now = () => new Date().toISOString() }) {
   const feedback = [];
   const toReview = [];
+  const attention = [];
   const firstRun = !state.started;
   const nextState = {
     lastMessage: state.lastMessage ?? null,
     started: state.started ?? now(),
     feedbackSeen: { ...state.feedbackSeen },
     announcedHeads: { ...state.announcedHeads },
+    attentionSeen: { ...state.attentionSeen },
   };
+  const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
   for (const repo of config.repos) {
     const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
       if (config.watchOwnPullRequests && login(pull) === me) {
-        const since = nextState.feedbackSeen[key] ?? nextState.started;
+        const since = nextState.feedbackSeen[key] ?? lookbackStart;
         const items = [
           ...gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`),
           ...gh(`repos/${repo}/pulls/${pull.number}/comments?per_page=100`),
@@ -157,6 +176,16 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (fresh.length > 0) {
           nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
           feedback.push({ repo, pull, items: fresh });
+        }
+        if (!pull.draft) {
+          const detail = gh(`repos/${repo}/pulls/${pull.number}`)[0];
+          const runs = gh(`repos/${repo}/commits/${pull.head.sha}/check-runs?per_page=100`).flatMap(page => page.check_runs ?? [page]);
+          const reasons = attentionFor(detail, runs);
+          const signature = `${pull.head.sha} ${reasons.join('; ')}`;
+          if (reasons.length > 0 && nextState.attentionSeen[key] !== signature) {
+            attention.push({ repo, pull, reasons });
+          }
+          nextState.attentionSeen[key] = reasons.length > 0 ? signature : undefined;
         }
         continue;
       }
@@ -180,7 +209,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       }
     }
   }
-  return { feedback, toReview, state: nextState };
+  return { feedback, toReview, attention, state: nextState };
 }
 
 export const isRecent = (pull, nowIso, hours) =>
@@ -188,8 +217,14 @@ export const isRecent = (pull, nowIso, hours) =>
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 
-export function wakeMessage({ feedback, toReview }) {
+export function wakeMessage({ feedback, toReview, attention = [] }) {
   const lines = [];
+  if (attention.length > 0) {
+    lines.push('GitHub: your pull requests that need attention:');
+    for (const { repo, pull, reasons } of attention) {
+      lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${reasons.join('; ')}`);
+    }
+  }
   if (feedback.length > 0) {
     lines.push('GitHub: new feedback on your pull requests:');
     for (const { repo, pull, items } of feedback) {
@@ -205,7 +240,7 @@ export function wakeMessage({ feedback, toReview }) {
   if (lines.length === 0) {
     return null;
   }
-  lines.push('Answer the feedback on your pull requests and review the new ones, as your instructions say.');
+  lines.push('Fix what needs attention, answer the feedback on your pull requests and review the new ones, as your instructions say.');
   return lines.join('\n');
 }
 
