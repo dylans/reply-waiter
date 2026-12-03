@@ -60,10 +60,24 @@ export function feedbackSince(items, { me, since, ignore }) {
     .sort((a, b) => timeOf(a).localeCompare(timeOf(b)));
 }
 
+const headlineLimit = 100;
+
+export function headlineOf(body) {
+  const lines = String(body ?? '')
+    .split('\n')
+    .map(line => line.replace(/<!--.*?-->/g, '').replace(/[`*_]/g, '').trim())
+    .filter(line => line && !line.startsWith('#') && !line.startsWith('<') && !line.startsWith('|'));
+  const line = lines.find(text => /\d+\s+blocking/i.test(text)) ?? lines[0];
+  if (!line) {
+    return null;
+  }
+  return line.length > headlineLimit ? `${line.slice(0, headlineLimit - 1)}…` : line;
+}
+
 export function summarizeFeedback(items) {
   const byPerson = new Map();
   for (const item of items) {
-    const person = byPerson.get(login(item)) ?? { verdicts: [], inline: 0, comments: 0 };
+    const person = byPerson.get(login(item)) ?? { verdicts: [], inline: 0, comments: 0, head: null, headline: null };
     if (item.state && item.state !== 'COMMENTED') {
       person.verdicts.push(item.state.toLowerCase().replace('_', ' '));
     } else if (item.path) {
@@ -71,18 +85,58 @@ export function summarizeFeedback(items) {
     } else {
       person.comments += 1;
     }
+    if (item.commit_id && !item.path) {
+      person.head = item.commit_id.slice(0, 10);
+    }
+    if (!item.path && item.body) {
+      person.headline = headlineOf(item.body) ?? person.headline;
+    }
     byPerson.set(login(item), person);
   }
   return [...byPerson]
-    .map(([name, { verdicts, inline, comments }]) => {
+    .map(([name, { verdicts, inline, comments, head, headline }]) => {
       const parts = [
         ...new Set(verdicts),
         ...(inline ? [`${inline} inline`] : []),
         ...(comments ? [`${comments} ${comments === 1 ? 'comment' : 'comments'}`] : []),
       ];
-      return `${name}: ${parts.join(', ')}`;
+      const at = head ? ` at ${head}` : '';
+      const said = headline ? ` ("${headline}")` : '';
+      return `${name}: ${parts.join(', ')}${at}${said}`;
     })
     .join('; ');
+}
+
+const eventReason = event => {
+  if (event.event === 'review_dismissed') {
+    const message = headlineOf(event.dismissed_review?.dismissal_message);
+    const what = event.dismissed_review?.state === 'APPROVED' ? 'an approval' : 'a review';
+    return `${what} was dismissed${message ? ` (${message})` : ''}`;
+  }
+  if (event.event === 'removed_from_merge_queue') {
+    return 'removed from the merge queue';
+  }
+  return null;
+};
+
+export function timelineReasons(events, since) {
+  return events
+    .filter(event => (event.created_at ?? '') > since)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))
+    .map(event => ({ at: event.created_at, reason: eventReason(event) }))
+    .filter(entry => entry.reason);
+}
+
+export function newCommitsReason(rangeCommits, ownCommits, base) {
+  const own = new Set(ownCommits.map(commit => commit.sha));
+  const mine = rangeCommits.filter(commit => own.has(commit.sha));
+  const changes = mine.filter(commit => (commit.parents?.length ?? 1) < 2);
+  if (changes.length === 0) {
+    return `new commits since your review: only a merge from ${base}`;
+  }
+  const count = `${changes.length} new ${changes.length === 1 ? 'commit' : 'commits'}`;
+  const merged = mine.length > changes.length ? ` and a merge from ${base}` : '';
+  return `${count}${merged} since your review`;
 }
 
 const failingConclusions = ['failure', 'timed_out', 'action_required'];
@@ -182,7 +236,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     announcedHeads: { ...state.announcedHeads },
     announcedAt: { ...state.announcedAt },
     attentionSeen: { ...state.attentionSeen },
+    eventsSeen: { ...state.eventsSeen },
+    ownOpen: { ...state.ownOpen },
   };
+  const closed = [];
+  const openNow = new Set();
   const remindAfterMs = (config.remindMinutes ?? 30) * 60 * 1000;
   const announcedRecently = key =>
     Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
@@ -192,6 +250,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
       if (config.watchOwnPullRequests && login(pull) === me) {
+        openNow.add(key);
+        nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
         const items = [
           ...gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`),
@@ -202,6 +262,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (fresh.length > 0) {
           nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
           feedback.push({ repo, pull, items: fresh });
+        }
+        const events = timelineReasons(
+          gh(`repos/${repo}/issues/${pull.number}/timeline?per_page=100`),
+          nextState.eventsSeen[key] ?? lookbackStart,
+        );
+        if (events.length > 0) {
+          nextState.eventsSeen[key] = events.at(-1).at;
+          attention.push({ repo, pull, reasons: events.map(entry => entry.reason) });
         }
         if (!pull.draft) {
           const detail = gh(`repos/${repo}/pulls/${pull.number}`)[0];
@@ -230,18 +298,37 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
       if (reason) {
         const reminder = nextState.announcedHeads[key] === pull.head.sha;
+        const lastReviewed = reviews.at(-1)?.commit_id;
+        const described =
+          lastReviewed && !reminder
+            ? newCommitsReason(
+                gh(`repos/${repo}/compare/${lastReviewed}...${pull.head.sha}`)[0]?.commits ?? [],
+                gh(`repos/${repo}/compare/${pull.base?.ref ?? 'main'}...${pull.head.sha}`)[0]?.commits ?? [],
+                pull.base?.ref ?? 'main',
+              )
+            : reason;
         if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
           continue;
         }
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
         if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
-          toReview.push({ repo, pull, reason: reminder ? `${reason}, still not reviewed` : reason });
+          toReview.push({ repo, pull, reason: reminder ? `${reason}, still not reviewed` : described });
         }
       }
     }
   }
-  return { feedback, toReview, attention, state: nextState };
+  for (const [key, own] of Object.entries(state.ownOpen ?? {})) {
+    if (openNow.has(key) || !config.repos.includes(own.repo)) {
+      continue;
+    }
+    delete nextState.ownOpen[key];
+    const detail = gh(`repos/${own.repo}/pulls/${own.number}`)[0];
+    if (detail?.state === 'closed') {
+      closed.push({ repo: own.repo, pull: { number: own.number, title: own.title }, merged: Boolean(detail.merged_at) });
+    }
+  }
+  return { feedback, toReview, attention, closed, state: nextState };
 }
 
 export const isRecent = (pull, nowIso, hours) =>
@@ -249,8 +336,14 @@ export const isRecent = (pull, nowIso, hours) =>
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 
-export function wakeMessage({ feedback, toReview, attention = [] }) {
+export function wakeMessage({ feedback, toReview, attention = [], closed = [] }) {
   const lines = [];
+  if (closed.length > 0) {
+    lines.push('GitHub: your pull requests that closed:');
+    for (const { repo, pull, merged } of closed) {
+      lines.push(`- #${pull.number} ${pull.title} (https://github.com/${repo}/pull/${pull.number}): ${merged ? 'merged' : 'closed without merging'}`);
+    }
+  }
   if (attention.length > 0) {
     lines.push('GitHub: your pull requests that need attention:');
     for (const { repo, pull, reasons } of attention) {
@@ -272,7 +365,7 @@ export function wakeMessage({ feedback, toReview, attention = [] }) {
   if (lines.length === 0) {
     return null;
   }
-  lines.push('Fix what needs attention, answer the feedback on your pull requests and review the new ones, as your instructions say.');
+  lines.push('Fix what needs attention, answer the feedback on your pull requests, review the new ones and update the state of anything that closed, as your instructions say.');
   return lines.join('\n');
 }
 
