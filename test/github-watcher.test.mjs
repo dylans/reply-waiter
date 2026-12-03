@@ -9,7 +9,9 @@ import {
   folderRepo,
   check,
   feedbackSince,
+  headlineOf,
   needsReview,
+  newCommitsReason,
   readConfig,
   repoSlugOf,
   reposForSession,
@@ -248,4 +250,82 @@ test('reminders skip pull requests nobody has touched for a week', async () => {
   const state = { started: '2026-11-01T09:00:00Z', feedbackSeen: {}, announcedHeads: { 'acme/app#12': 'o1' }, announcedAt: { 'acme/app#12': '2026-11-01T11:00:00Z' } };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-01T12:00:00Z' });
   assert.deepEqual(result.toReview, []);
+});
+
+test('a review line names the head it reviewed and its summary line', () => {
+  const summary = summarizeFeedback([
+    {
+      user: { login: 'claude-gs' },
+      state: 'COMMENTED',
+      commit_id: 'd982fc89d2aa',
+      body: '## Round 12\n\n### Advisory review\nText first.\n\n`🔴 0 blocking · ⚠️ 2 suggestions · ❓ 0 questions`',
+    },
+    { user: { login: 'claude-gs' }, path: 'a.md', commit_id: 'd982fc89d2aa', body: 'inline' },
+  ]);
+  assert.equal(summary, 'claude-gs: 1 inline, 1 comment at d982fc89d2 ("🔴 0 blocking · ⚠️ 2 suggestions · ❓ 0 questions")');
+});
+
+test('a headline skips headings, HTML comments and tables, and is cut at 100 characters', () => {
+  assert.equal(headlineOf('<!-- x -->\n## Title\n| a | b |\nFirst plain line.'), 'First plain line.');
+  assert.equal(headlineOf(''), null);
+  assert.equal(headlineOf('x'.repeat(150)).length, 100);
+});
+
+test('new commits since my review are described as a merge only, or counted', () => {
+  const merge = { sha: 'm', parents: [{}, {}] };
+  const fromMain = { sha: 'b', parents: [{}] };
+  const change = { sha: 'c', parents: [{}] };
+  assert.equal(newCommitsReason([fromMain, merge], [merge], 'main'), 'new commits since your review: only a merge from main');
+  assert.equal(newCommitsReason([fromMain, merge, change], [merge, change], 'main'), '1 new commit and a merge from main since your review');
+  assert.equal(newCommitsReason([change, { sha: 'd', parents: [{}] }], [change, { sha: 'd' }], 'main'), '2 new commits since your review');
+});
+
+test('a dismissed approval and a merge-queue removal on my pull request need attention, once each', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'me', 'm1')],
+    'repos/acme/app/issues/1/timeline': [
+      { event: 'review_dismissed', created_at: '2026-12-03T14:07:28Z', dismissed_review: { state: 'APPROVED', dismissal_message: 'The head moved past this approval.' } },
+      { event: 'removed_from_merge_queue', created_at: '2026-12-03T15:00:00Z' },
+      { event: 'committed', created_at: '2026-12-03T15:01:00Z' },
+    ],
+  };
+  const state = { started: '2026-12-03T10:00:00Z', feedbackSeen: {}, announcedHeads: {} };
+  const first = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-03T16:00:00Z' });
+  assert.deepEqual(first.attention.map(entry => entry.reasons), [
+    ['an approval was dismissed (The head moved past this approval.)', 'removed from the merge queue'],
+  ]);
+  const again = await check({ config, gh: fakeGh(routes), me: 'me', state: first.state, now: () => '2026-12-03T16:05:00Z' });
+  assert.deepEqual(again.attention, []);
+});
+
+test('my pull request that leaves the open list is reported as merged or closed, once', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'me', 'm1'), pull(2, 'me', 'm2')],
+  };
+  const state = { started: '2026-12-03T10:00:00Z', feedbackSeen: {}, announcedHeads: {} };
+  const open = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-03T16:00:00Z' });
+  assert.deepEqual(open.closed, []);
+  routes['repos/acme/app/pulls?'] = [];
+  routes['repos/acme/app/pulls/1'] = [{ state: 'closed', merged_at: '2026-12-03T17:16:39Z' }];
+  routes['repos/acme/app/pulls/2'] = [{ state: 'closed', merged_at: null }];
+  const gone = await check({ config, gh: fakeGh(routes), me: 'me', state: open.state, now: () => '2026-12-03T17:20:00Z' });
+  assert.deepEqual(gone.closed.map(({ pull: { number }, merged }) => [number, merged]), [
+    [1, true],
+    [2, false],
+  ]);
+  assert.match(wakeMessage(gone), /your pull requests that closed:\n- #1 PR 1 \(https:\/\/github.com\/acme\/app\/pull\/1\): merged\n- #2 PR 2 .*closed without merging/);
+  const later = await check({ config, gh: fakeGh(routes), me: 'me', state: gone.state, now: () => '2026-12-03T17:25:00Z' });
+  assert.deepEqual(later.closed, []);
+});
+
+test('a teammate pull request that only merged main since my review says so', async () => {
+  const routes = {
+    'repos/acme/app/pulls?': [pull(2, 'sam', 's2', { base: { ref: 'main' }, updated_at: '2026-12-03T16:00:00Z' })],
+    'repos/acme/app/pulls/2/reviews': [{ user: { login: 'me' }, state: 'APPROVED', commit_id: 's1' }],
+    'repos/acme/app/compare/s1...s2': [{ commits: [{ sha: 'main1', parents: [{}] }, { sha: 's2', parents: [{}, {}] }] }],
+    'repos/acme/app/compare/main...s2': [{ commits: [{ sha: 's2', parents: [{}, {}] }] }],
+  };
+  const state = { started: '2026-12-03T10:00:00Z', feedbackSeen: {}, announcedHeads: {} };
+  const result = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-03T16:05:00Z' });
+  assert.deepEqual(result.toReview.map(({ reason }) => reason), ['new commits since your review: only a merge from main']);
 });

@@ -97,9 +97,11 @@ The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
 
 `github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
-- someone reviews or comments on one of your open pull requests, summed up per person ("sam: approved, 2 inline, 1 comment");
+- someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
 - one of your open pull requests conflicts with its base branch or has a failing check. Each head is reported once, and again only if a later push still needs attention;
-- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). Drafts and the authors you list are skipped, and each head is reported once.
+- an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
+- one of your pull requests is merged or closed without merging;
+- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). New commits are described as "only a merge from main" or counted ("2 new commits and a merge from main"). Drafts and the authors you list are skipped, and each head is reported once.
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
 
