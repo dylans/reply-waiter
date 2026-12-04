@@ -56,12 +56,13 @@ export function addPending(sessionId, thread) {
   writePending(sessionId, [...others, thread]);
 }
 
+const sameRegistration = (a, b) =>
+  a.service === b.service && a.threadId === b.threadId && a.commentId === b.commentId;
+
 export function removePending(sessionId, thread) {
   writePending(
     sessionId,
-    readPending(sessionId).filter(
-      pending => !(pending.service === thread.service && pending.threadId === thread.threadId),
-    ),
+    readPending(sessionId).filter(pending => !sameRegistration(pending, thread)),
   );
 }
 
@@ -172,14 +173,40 @@ const isRunning = pid => {
   }
 };
 
+const readHolder = file => Number(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : NaN);
+
 export function claimWorker(sessionId, pid = process.pid) {
   fs.mkdirSync(stateDir(), { recursive: true });
-  const holder = Number(fs.existsSync(lockFile(sessionId)) ? fs.readFileSync(lockFile(sessionId), 'utf8') : NaN);
-  if (holder && holder !== pid && isRunning(holder)) {
-    return false;
+  const file = lockFile(sessionId);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(file, String(pid), { flag: 'wx' });
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') {
+        throw error;
+      }
+    }
+    const holder = readHolder(file);
+    if (holder === pid) {
+      return true;
+    }
+    if (holder && isRunning(holder)) {
+      return false;
+    }
+    const stale = `${file}.stale-${pid}`;
+    try {
+      fs.renameSync(file, stale);
+    } catch {
+      continue;
+    }
+    if (readHolder(stale) !== holder) {
+      fs.renameSync(stale, file);
+      return false;
+    }
+    fs.rmSync(stale);
   }
-  fs.writeFileSync(lockFile(sessionId), String(pid));
-  return true;
+  return false;
 }
 
 const releaseWorker = sessionId => {
