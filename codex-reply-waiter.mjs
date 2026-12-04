@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,10 @@ import {
 const pollMs = 30 * 1000;
 const threadLifetimeMs = 24 * 60 * 60 * 1000;
 const defaultStopWaitSeconds = 3300;
+const workerPassMs = 5 * 60 * 1000;
+const scriptPath = new URL(import.meta.url).pathname;
+
+export const queueMode = (env = process.env) => env.REPLY_WAITER_CODEX_MODE === 'queue';
 
 const parsed = text => {
   try {
@@ -109,6 +114,109 @@ const claimOnce = file => {
   }
 };
 
+const sentFile = sessionId => path.join(stateDir(), `codex-sent-${safe(sessionId)}.json`);
+
+const readSent = sessionId =>
+  parsed(fs.existsSync(sentFile(sessionId)) ? fs.readFileSync(sentFile(sessionId), 'utf8') : '{}') ?? {};
+
+const writeSent = (sessionId, sent) => {
+  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.writeFileSync(sentFile(sessionId), JSON.stringify(sent));
+};
+
+export const queueMessage = (thread, reply) =>
+  [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
+
+export const queueArgs = (sessionId, message, env = process.env) => [
+  'queue',
+  '--thread',
+  sessionId,
+  '--message',
+  message,
+  ...(env.REPLY_WAITER_CODEX_RESUME === '1' ? ['--resume'] : []),
+];
+
+const runCodexQueue = args => {
+  const result = spawnSync(process.env.REPLY_WAITER_CODEX_BIN ?? 'codex', args, { encoding: 'utf8' });
+  return { status: result.status ?? 1, stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
+};
+
+export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueue, now = Date.now }) {
+  const key = `${thread.service}:${thread.threadId}:${reply.id}`;
+  const sent = readSent(sessionId);
+  if (sent[key]?.accepted) {
+    removePending(sessionId, thread);
+    return 'already-sent';
+  }
+  const { status, stderr } = runQueue(queueArgs(sessionId, queueMessage(thread, reply)));
+  if (status !== 0) {
+    writeSent(sessionId, { ...sent, [key]: { accepted: false, at: new Date(now()).toISOString(), error: stderr.trim() } });
+    return 'failed';
+  }
+  writeSent(sessionId, {
+    ...sent,
+    [key]: { accepted: true, at: new Date(now()).toISOString(), ...(stderr.trim() ? { warning: stderr.trim() } : {}) },
+  });
+  removePending(sessionId, thread);
+  return 'accepted';
+}
+
+const lockFile = sessionId => path.join(stateDir(), `codex-worker-${safe(sessionId)}.pid`);
+
+const isRunning = pid => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+export function claimWorker(sessionId, pid = process.pid) {
+  fs.mkdirSync(stateDir(), { recursive: true });
+  const holder = Number(fs.existsSync(lockFile(sessionId)) ? fs.readFileSync(lockFile(sessionId), 'utf8') : NaN);
+  if (holder && holder !== pid && isRunning(holder)) {
+    return false;
+  }
+  fs.writeFileSync(lockFile(sessionId), String(pid));
+  return true;
+}
+
+const releaseWorker = sessionId => {
+  if (fs.existsSync(lockFile(sessionId)) && fs.readFileSync(lockFile(sessionId), 'utf8') === String(process.pid)) {
+    fs.rmSync(lockFile(sessionId));
+  }
+};
+
+const startWorker = sessionId => {
+  spawn(process.execPath, [scriptPath, 'watch', sessionId], { detached: true, stdio: 'ignore' }).unref();
+};
+
+async function watch(sessionId) {
+  if (!claimWorker(sessionId)) {
+    return;
+  }
+  try {
+    for (;;) {
+      const threads = liveThreads(readPending(sessionId)).filter(thread => serviceCredential(thread.service));
+      if (threads.length === 0) {
+        return;
+      }
+      const found = await nextReply({
+        threads,
+        credentialFor: serviceCredential,
+        agentCommentIds: () => readAgentComments(sessionId),
+        deadline: Date.now() + workerPassMs,
+      });
+      if (found && deliverReply({ sessionId, ...found }) === 'failed') {
+        await pauseFor(pollMs);
+      }
+    }
+  } finally {
+    releaseWorker(sessionId);
+  }
+}
+
 async function onPostToolUse(input, sessionId) {
   const thread = postedComment(input);
   if (!thread) {
@@ -116,6 +224,9 @@ async function onPostToolUse(input, sessionId) {
   }
   rememberAgentComment(sessionId, thread.commentId);
   addPending(sessionId, thread);
+  if (queueMode()) {
+    startWorker(sessionId);
+  }
 }
 
 async function onStop(sessionId) {
@@ -129,6 +240,9 @@ async function onStop(sessionId) {
   const unannounced = missing.filter(service => claimOnce(noticeFile(sessionId, service)));
   if (unannounced.length > 0) {
     process.stdout.write(continueWith(unannounced.map(missingKeyNotice).join('\n')));
+    return;
+  }
+  if (queueMode()) {
     return;
   }
   const waitSeconds = Number(process.env.REPLY_WAITER_CODEX_WAIT_SECONDS) || defaultStopWaitSeconds;
@@ -145,6 +259,10 @@ async function onStop(sessionId) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  if (process.argv[2] === 'watch') {
+    await watch(process.argv[3]);
+    process.exit(0);
+  }
   const input = readStdin();
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
