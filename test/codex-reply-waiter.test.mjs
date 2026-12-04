@@ -242,3 +242,51 @@ test('in queue mode the turn end returns at once instead of waiting', async () =
   assert.equal(stopped.stdout, '');
   assert.ok(Date.now() - started < 5000);
 });
+
+test('delivering an older reply keeps a newer comment on the same thread watched', () => {
+  freshState();
+  const older = thread('c1', '2026-12-01T10:00:00Z');
+  const newer = { ...thread('c1', '2026-12-01T10:10:00Z'), commentId: 'c1-mine-2' };
+  addPending('s1', older);
+  addPending('s1', newer);
+  const queue = recordingQueue([]);
+  assert.equal(deliverReply({ sessionId: 's1', thread: older, reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue }), 'accepted');
+  assert.deepEqual(readPending('s1').map(pending => pending.commentId), ['c1-mine-2']);
+});
+
+test('a second worker cannot claim a chat whose lock appeared after its first look', () => {
+  const dir = freshState();
+  fs.writeFileSync(path.join(dir, 'codex-worker-s1.pid'), String(process.pid));
+  assert.equal(claimWorker('s1', process.pid + 1), false);
+  assert.equal(fs.readFileSync(path.join(dir, 'codex-worker-s1.pid'), 'utf8'), String(process.pid));
+});
+
+test('two claims racing for a dead worker\'s lock leave exactly one owner', () => {
+  const dir = freshState();
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(path.join(dir, 'codex-worker-s1.pid'), String(dead));
+  const first = claimWorker('s1', process.pid);
+  const second = claimWorker('s1', process.ppid);
+  assert.deepEqual([first, second], [true, false]);
+});
+
+test('eight workers started at once for one chat leave exactly one owner', async () => {
+  const dir = freshState();
+  const moduleUrl = new URL('../codex-reply-waiter.mjs', import.meta.url).href;
+  const claimer = `const { claimWorker } = await import(${JSON.stringify(moduleUrl)});
+    process.stdout.write(String(claimWorker('s1')));
+    await new Promise(resolve => setTimeout(resolve, 800));`;
+  const claims = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      new Promise(resolve =>
+        execFile(
+          process.execPath,
+          ['--input-type=module', '-e', claimer],
+          { env: { ...process.env, REPLY_WAITER_STATE_DIR: dir } },
+          (_error, stdout) => resolve(stdout),
+        ),
+      ),
+    ),
+  );
+  assert.equal(claims.filter(claim => claim === 'true').length, 1);
+});
