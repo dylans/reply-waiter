@@ -62,12 +62,24 @@ To revoke, delete the token where you made it, then `security delete-generic-pas
 
 ## Codex
 
-Codex hooks can't wake an idle session, so the Codex version waits at the end of the turn instead:
+By default the Codex version waits at the end of the turn:
 
 - After a Linear or Notion comment (`PostToolUse`), `codex-reply-waiter.mjs post` notes the thread.
 - When the turn ends (`Stop`), `codex-reply-waiter.mjs stop` checks those threads every 30 seconds. On a reply, it returns `{"decision": "block", "reason": …}`, which makes Codex continue the turn with the reply as its next prompt.
 - While it waits, the session looks busy. Interrupt it to type something else; the next turn's end waits again.
 - It waits up to 55 minutes per turn end (`REPLY_WAITER_CODEX_WAIT_SECONDS`, default 3300), under the hook's 3600-second timeout. A thread is dropped a day after the comment.
+
+### Queue mode (opt-in)
+
+Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
+
+- After a comment, `post` notes the thread and starts one background worker for that session, then returns.
+- `Stop` returns at once. The session goes idle as usual.
+- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, which starts a new turn in that exact session. The message names the service, thread and reply id.
+- Each reply is sent at most once per session. A queue that exits 0 counts as sent even if it printed a warning, so a warning is never retried. A queue that fails keeps the thread watched and is tried again.
+- `REPLY_WAITER_CODEX_RESUME=1` adds `--resume`, for sessions that aren't loaded; it needs a Codex CLI that has that flag. `REPLY_WAITER_CODEX_BIN` overrides the `codex` path.
+
+Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
 
 Install it next to `reply-waiter.mjs`, which it imports:
 

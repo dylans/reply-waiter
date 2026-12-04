@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 import {
   addPending,
+  claimWorker,
   continueWith,
+  deliverReply,
+  queueArgs,
+  queueMode,
   liveThreads,
   nextReply,
   readPending,
@@ -110,7 +114,7 @@ test('a reply continues the turn with Codex block output', () => {
   assert.deepEqual(JSON.parse(continueWith('Sam replied')), { decision: 'block', reason: 'Sam replied' });
 });
 
-const runHook = (event, input, stateDir) =>
+const runHook = (event, input, stateDir, extraEnv = {}) =>
   new Promise(resolve => {
     const child = execFile(
       process.execPath,
@@ -120,6 +124,7 @@ const runHook = (event, input, stateDir) =>
           PATH: path.dirname(process.execPath),
           REPLY_WAITER_STATE_DIR: stateDir,
           LINEAR_API_KEY: '',
+          ...extraEnv,
         },
       },
       (error, stdout) => resolve({ code: error ? error.code : 0, stdout }),
@@ -149,4 +154,91 @@ test('the hook records a posted Linear comment, then says once at stop that the 
 
   const second = await runHook('stop', { session_id: 's1', stop_hook_active: true }, stateDir);
   assert.equal(second.stdout, '');
+});
+
+const freshState = () => {
+  process.env.REPLY_WAITER_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-waiter-'));
+  return process.env.REPLY_WAITER_STATE_DIR;
+};
+
+const recordingQueue = results => {
+  const calls = [];
+  return {
+    calls,
+    runQueue: args => {
+      calls.push(args);
+      return results[calls.length - 1] ?? { status: 0, stderr: '' };
+    },
+  };
+};
+
+test('queue mode is opt-in', () => {
+  assert.equal(queueMode({}), false);
+  assert.equal(queueMode({ REPLY_WAITER_CODEX_MODE: 'queue' }), true);
+});
+
+test('the queued message targets the exact session and resumes only when asked', () => {
+  assert.deepEqual(queueArgs('s-uuid', 'hi', {}), ['queue', '--thread', 's-uuid', '--message', 'hi']);
+  assert.deepEqual(queueArgs('s-uuid', 'hi', { REPLY_WAITER_CODEX_RESUME: '1' }).at(-1), '--resume');
+});
+
+test('an accepted reply is queued once, names the reply, and stops being watched', () => {
+  freshState();
+  addPending('s1', thread('c1'));
+  const queue = recordingQueue([]);
+  assert.equal(deliverReply({ sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue }), 'accepted');
+  assert.equal(queue.calls[0][2], 's1');
+  assert.match(queue.calls[0][4], /reply r1 on thread c1/);
+  assert.deepEqual(readPending('s1'), []);
+
+  addPending('s1', thread('c1'));
+  assert.equal(deliverReply({ sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue }), 'already-sent');
+  assert.equal(queue.calls.length, 1);
+  assert.deepEqual(readPending('s1'), []);
+});
+
+test('a warning after acceptance counts as sent and is never retried', () => {
+  const dir = freshState();
+  addPending('s1', thread('c1'));
+  const queue = recordingQueue([{ status: 0, stderr: 'warning: could not resume, another writer is active' }]);
+  const delivery = { sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue };
+  assert.equal(deliverReply(delivery), 'accepted');
+  assert.equal(deliverReply(delivery), 'already-sent');
+  assert.equal(queue.calls.length, 1);
+  const sent = JSON.parse(fs.readFileSync(path.join(dir, 'codex-sent-s1.json'), 'utf8'));
+  assert.match(sent['linear:c1:r1'].warning, /another writer/);
+});
+
+test('a refused queue keeps the thread watched and is tried again', () => {
+  freshState();
+  addPending('s1', thread('c1'));
+  const queue = recordingQueue([{ status: 1, stderr: 'no such session' }, { status: 0, stderr: '' }]);
+  const delivery = { sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue };
+  assert.equal(deliverReply(delivery), 'failed');
+  assert.deepEqual(readPending('s1').map(pending => pending.threadId), ['c1']);
+  assert.equal(deliverReply(delivery), 'accepted');
+  assert.equal(queue.calls.length, 2);
+});
+
+test('one worker per session, and a dead worker\'s lock is taken over', () => {
+  freshState();
+  assert.equal(claimWorker('s1', process.pid), true);
+  assert.equal(claimWorker('s1', process.pid + 1), false);
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  freshState();
+  assert.equal(claimWorker('s2', dead), true);
+  assert.equal(claimWorker('s2', process.pid), true);
+});
+
+test('in queue mode the turn end returns at once instead of waiting', async () => {
+  const stateDir = freshState();
+  addPending('s1', thread('c1', new Date().toISOString()));
+  const started = Date.now();
+  const stopped = await runHook('stop', { session_id: 's1', stop_hook_active: false }, stateDir, {
+    LINEAR_API_KEY: 'key',
+    REPLY_WAITER_CODEX_MODE: 'queue',
+  });
+  assert.equal(stopped.code, 0);
+  assert.equal(stopped.stdout, '');
+  assert.ok(Date.now() - started < 5000);
 });
