@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claimLock, releaseLock } from './process-lock.mjs';
 import {
   firstReply,
   linearReplies,
@@ -164,56 +165,12 @@ export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueu
 
 const lockFile = sessionId => path.join(stateDir(), `codex-worker-${safe(sessionId)}.pid`);
 
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const readHolder = file => Number(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : NaN);
-
 export function claimWorker(sessionId, pid = process.pid) {
   fs.mkdirSync(stateDir(), { recursive: true });
-  const file = lockFile(sessionId);
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      fs.writeFileSync(file, String(pid), { flag: 'wx' });
-      return true;
-    } catch (error) {
-      if (error.code !== 'EEXIST') {
-        throw error;
-      }
-    }
-    const holder = readHolder(file);
-    if (holder === pid) {
-      return true;
-    }
-    if (holder && isRunning(holder)) {
-      return false;
-    }
-    const stale = `${file}.stale-${pid}`;
-    try {
-      fs.renameSync(file, stale);
-    } catch {
-      continue;
-    }
-    if (readHolder(stale) !== holder) {
-      fs.renameSync(stale, file);
-      return false;
-    }
-    fs.rmSync(stale);
-  }
-  return false;
+  return claimLock(lockFile(sessionId), pid);
 }
 
-const releaseWorker = sessionId => {
-  if (fs.existsSync(lockFile(sessionId)) && fs.readFileSync(lockFile(sessionId), 'utf8') === String(process.pid)) {
-    fs.rmSync(lockFile(sessionId));
-  }
-};
+const releaseWorker = sessionId => releaseLock(lockFile(sessionId));
 
 const startWorker = sessionId => {
   spawn(process.execPath, [scriptPath, 'watch', sessionId], { detached: true, stdio: 'ignore' }).unref();
