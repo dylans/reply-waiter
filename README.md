@@ -2,7 +2,7 @@
 
 Hooks that bring a coding agent back when a person answers it:
 
-- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear or Notion.
+- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion or GitLab.
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 
@@ -36,6 +36,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 |---|---|---|---|
 | Linear | `reply-waiter-linear` | `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys. Name it `Claude reply waiter (<your machine>)` and pick read-only access if offered. |
 | Notion | `reply-waiter-notion` | `NOTION_TOKEN` | notion.so/profile/integrations → new internal integration with **Read content** and **Read comments**. Name it `Claude reply waiter (<your machine>)`. If a page's replies never arrive, add the integration to that page through ••• → Connections. |
+| GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | gitlab.com → Preferences → Access tokens → personal access token with **read_api** only. Name it `Claude reply waiter (<your machine>)`. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -43,7 +44,12 @@ Save a token by copying it, then running this in a terminal (it reads the clipbo
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-linear -l "LINEAR_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-notion -l "NOTION_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-gitlab -l "GITLAB_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
+
+### GitLab
+
+The agent comments with `glab mr note <id> -m …` or `glab issue note <id> -m …` in its shell. The hook runs after every shell command (the `Bash` matcher in `settings.example.json`), leaves at once unless the command was a `glab … note` that printed a note link, and then watches that merge request or issue. A reply in the agent's thread wakes the session as a reply; a new comment elsewhere on the same merge request or issue wakes it as a comment, since GitLab reviewers often comment without replying in the thread. System notes, such as pushed commits, are ignored. The host comes from the note link, so a self-hosted GitLab works with a token from that instance. GitLab threads always poll; they don't go through a Wake server.
 
 `security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
 

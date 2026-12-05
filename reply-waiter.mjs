@@ -10,6 +10,9 @@ const linearUrl = 'https://api.linear.app/graphql';
 const notionUrl = 'https://api.notion.com/v1/comments';
 const notionVersion = '2022-06-28';
 const wakeLongPollSeconds = 25;
+const gitlabNoteUrl =
+  /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/;
+const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
 const wakeRetryMs = 5 * 1000;
 
 const parsed = text => {
@@ -125,8 +128,43 @@ const notionComment = input => {
   };
 };
 
+const commandOf = input => {
+  const command = argsOf(input).command ?? argsOf(input).cmd;
+  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
+};
+
+const gitlabComment = input => {
+  if (!/\bglab\b/.test(commandOf(input)) || !/\bnote\b/.test(commandOf(input))) {
+    return null;
+  }
+  let match = null;
+  visitAll(input.tool_response, node => {
+    if (!match && typeof node === 'string') {
+      match = gitlabNoteUrl.exec(node);
+    }
+  });
+  if (!match) {
+    return null;
+  }
+  const [url, host, project, kind, iid, noteId] = match;
+  return {
+    service: 'gitlab',
+    commentId: noteId,
+    threadId: noteId,
+    host,
+    project,
+    kind,
+    iid,
+    postedAt: new Date().toISOString(),
+    where: url.replace(/#note_\d+$/, ''),
+  };
+};
+
 export function postedComment(input) {
   const tool = input.tool_name ?? '';
+  if (shellTools.test(tool)) {
+    return gitlabComment(input);
+  }
   if (/linear/i.test(tool) && /__save_comment$/.test(tool)) {
     return linearComment(input);
   }
@@ -166,6 +204,38 @@ export async function linearReplies(thread, apiKey, fetchImpl = fetch) {
     return [];
   }
   return [root, ...(root.children?.nodes ?? [])].map(linearNode);
+}
+
+const gitlabNote = (note, discussionId, threadId) => ({
+  id: String(note.id),
+  body: note.body ?? '',
+  createdAt: note.created_at,
+  author: note.author?.name ?? note.author?.username ?? 'Someone',
+  byApp: Boolean(note.system) || note.author?.bot === true,
+  inThread: discussionId === threadId,
+});
+
+export async function gitlabReplies(thread, token, fetchImpl = fetch) {
+  const replies = [];
+  const base = `${thread.host}/api/v4/projects/${encodeURIComponent(thread.project)}/${thread.kind}/${thread.iid}/discussions`;
+  let page = '1';
+  while (page) {
+    const response = await fetchImpl(`${base}?per_page=100&page=${page}`, {
+      headers: { 'private-token': token },
+      signal: AbortSignal.timeout(30 * 1000),
+    });
+    if (!response.ok) {
+      throw new Error(`GitLab answered ${response.status}`);
+    }
+    const discussions = await response.json();
+    for (const discussion of discussions) {
+      const notes = discussion.notes ?? [];
+      const ours = notes.some(note => String(note.id) === thread.threadId);
+      notes.forEach(note => replies.push(gitlabNote(note, ours ? thread.threadId : null, thread.threadId)));
+    }
+    page = response.headers.get('x-next-page') || '';
+  }
+  return replies;
 }
 
 const plainText = richText =>
@@ -222,6 +292,16 @@ export function firstReply(replies, thread, agentCommentIds) {
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0] ??
     null
   );
+}
+
+export function repliesFor(thread, credential, fetchImpl = fetch) {
+  if (thread.service === 'linear') {
+    return linearReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'gitlab') {
+    return gitlabReplies(thread, credential, fetchImpl);
+  }
+  return notionReplies(thread, credential, fetchImpl);
 }
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -384,7 +464,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { github: 'GitHub', linear: 'Linear', notion: 'Notion' };
+const sourceName = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion' };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -396,11 +476,12 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { linear: 'Linear', notion: 'Notion' };
+const serviceName = { gitlab: 'GitLab', linear: 'Linear', notion: 'Notion' };
 
 const credentialSource = {
   linear: { env: 'LINEAR_API_KEY', keychain: 'reply-waiter-linear' },
   notion: { env: 'NOTION_TOKEN', keychain: 'reply-waiter-notion' },
+  gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -424,6 +505,8 @@ const keyHelp = {
     'No Linear key: set LINEAR_API_KEY or save a personal API key in Keychain as reply-waiter-linear',
   notion:
     'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
+  gitlab:
+    'No GitLab token: set GITLAB_TOKEN or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -444,8 +527,9 @@ export function missingKeyNotice(service) {
 
 export function wakeMessage(thread, reply) {
   const where = thread.where ? ` on ${thread.where}` : '';
+  const action = reply.inThread === false ? 'commented' : 'replied to your comment';
   return [
-    `${serviceName[thread.service]}: ${reply.author} replied to your comment${where}:`,
+    `${serviceName[thread.service]}: ${reply.author} ${action}${where}:`,
     reply.body.trim(),
     'Carry on with the work that was waiting on this reply.',
   ].join('\n');
@@ -556,7 +640,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   rememberAgentComment(sessionId, thread.commentId);
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
-  if (wakeUrl) {
+  if (wakeUrl && thread.service !== 'gitlab') {
     const token = accessToken(wakeUrl);
     if (!token) {
       if (claimOnce(noticeFile(sessionId, 'wake'))) {
@@ -603,10 +687,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   const reply = await waitForReply({
     thread,
-    fetchReplies: current =>
-      thread.service === 'linear'
-        ? linearReplies(current, credential)
-        : notionReplies(current, credential),
+    fetchReplies: current => repliesFor(current, credential),
     agentCommentIds: () => readAgentComments(sessionId),
     giveUpAt: Date.now() + giveUpAfterMs,
   });
