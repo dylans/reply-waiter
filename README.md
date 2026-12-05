@@ -36,7 +36,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 |---|---|---|---|
 | Linear | `reply-waiter-linear` | `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys. Name it `Claude reply waiter (<your machine>)` and pick read-only access if offered. |
 | Notion | `reply-waiter-notion` | `NOTION_TOKEN` | notion.so/profile/integrations → new internal integration with **Read content** and **Read comments**. Name it `Claude reply waiter (<your machine>)`. If a page's replies never arrive, add the integration to that page through ••• → Connections. |
-| GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | gitlab.com → Preferences → Access tokens → personal access token with **read_api** only. Name it `Claude reply waiter (<your machine>)`. |
+| GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | Usually nothing: when neither is set, the hook uses `glab`'s own sign-in (`glab auth login`). For a separate read-only token: gitlab.com → Preferences → Access tokens → personal access token with **read_api** only, named `Claude reply waiter (<your machine>)`. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):

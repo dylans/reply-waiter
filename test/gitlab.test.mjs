@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { firstReply, gitlabReplies, postedComment, wakeMessage } from '../reply-waiter.mjs';
+import { firstReply, gitlabReplies, postedComment, serviceCredential, wakeMessage } from '../reply-waiter.mjs';
 
 const noteUrl = 'https://gitlab.com/acme/widgets/-/merge_requests/12#note_501';
 
@@ -92,4 +92,13 @@ test('a reply in the thread reads as a reply, a new comment elsewhere as a comme
 
   assert.match(wakeMessage(thread, reply), /^GitLab: Sam replied to your comment on https:\/\/gitlab.com\/acme\/widgets\/-\/merge_requests\/12:/);
   assert.match(wakeMessage(thread, { ...reply, inThread: false }), /^GitLab: Sam commented on /);
+});
+
+test('the GitLab token falls back to glab\'s own sign-in after the environment and Keychain', () => {
+  const noKeychain = () => undefined;
+
+  assert.equal(serviceCredential('gitlab', { GITLAB_TOKEN: 'env' }, noKeychain, () => 'glab'), 'env');
+  assert.equal(serviceCredential('gitlab', {}, () => 'keychain', () => 'glab'), 'keychain');
+  assert.equal(serviceCredential('gitlab', {}, noKeychain, () => 'glab'), 'glab');
+  assert.equal(serviceCredential('linear', {}, noKeychain, () => 'glab'), undefined);
 });
