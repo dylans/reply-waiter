@@ -37,6 +37,8 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | Linear | `reply-waiter-linear` | `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys. Name it `Claude reply waiter (<your machine>)` and pick read-only access if offered. |
 | Notion | `reply-waiter-notion` | `NOTION_TOKEN` | notion.so/profile/integrations → new internal integration with **Read content** and **Read comments**. Name it `Claude reply waiter (<your machine>)`. If a page's replies never arrive, add the integration to that page through ••• → Connections. |
 | GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | Usually nothing: when neither is set, the hook uses `glab`'s own sign-in (`glab auth login`). For a separate read-only token: gitlab.com → Preferences → Access tokens → personal access token with **read_api** only, named `Claude reply waiter (<your machine>)`. |
+| Figma | `reply-waiter-figma` | `FIGMA_TOKEN` | figma.com → Settings → Security → Personal access tokens, with **file_comments:read** only. Name it `Claude reply waiter (<your machine>)`. |
+| Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -45,6 +47,8 @@ Save a token by copying it, then running this in a terminal (it reads the clipbo
 security add-generic-password -U -a "$USER" -s reply-waiter-linear -l "LINEAR_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-notion -l "NOTION_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-gitlab -l "GITLAB_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-figma -l "FIGMA_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-slack -l "SLACK_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
 ### GitLab
@@ -62,6 +66,14 @@ v=$(security find-generic-password -s reply-waiter-linear -w); echo "length ${#v
 Without a token for a service, the hook notes the comment, says once that the token is missing, and does nothing else.
 
 To revoke, delete the token where you made it, then `security delete-generic-password -s reply-waiter-linear` (or `-notion`).
+
+### Figma
+
+The agent comments through a Figma MCP tool whose name contains `comment` (reads such as `get_comments` are skipped), or with `curl` to `api.figma.com/v1/files/<key>/comments`. The hook watches that comment's thread: replies are comments whose `parent_id` is the thread's first comment. Figma threads always poll.
+
+### Slack
+
+The agent posts through a Slack MCP tool that sends, posts or replies (scheduled messages and drafts are skipped), or with `curl` to `chat.postMessage`. The hook takes the channel and timestamp from the response, or from a message link in it, and watches that thread with `conversations.replies`. Bot messages are ignored. Only replies in the thread wake the session; other messages in the channel never do. Slack threads always poll.
 
 ## Codex
 
