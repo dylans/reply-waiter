@@ -24,10 +24,7 @@ Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems
 ```bash
 mkdir -p ~/.claude/hooks
 cp reply-waiter.mjs ~/.claude/hooks/
-cp livingspec-*.mjs ~/.claude/hooks/
 ```
-
-The `livingspec-*` files are only needed if you use Living Spec; see below.
 
 Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code. For Codex, see [Codex](#codex).
 
@@ -92,18 +89,7 @@ Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` i
 
 ## Living Spec waiters
 
-Two more hooks wake a Claude Code session for [Living Spec](https://livingspec.com), using the same `asyncRewake` mechanism. There is no Codex version of these yet.
-
-| Hook | Runs after | Wakes the session when |
-|---|---|---|
-| `livingspec-answer-waiter.mjs` | `mcp__livingspec__AskQuestion` | the person answers the question the agent asked |
-| `livingspec-assignment-waiter.mjs` | every turn ends (`Stop`) | a person assigns the agent a task |
-
-Both check every 30 seconds and give up after 24 hours. `livingspec-connection.mjs` is shared by both.
-
-They need no separate token. They reuse the Living Spec MCP server's own sign-in: the `Authorization` header of the `livingspec` server in `~/.claude.json`, the project's `.mcp.json`, `~/.cursor/mcp.json` or `~/.gemini/settings.json`, whichever comes first. Set `LIVINGSPEC_TOKEN` (and `LIVINGSPEC_API_URL` for a non-production server) to override it.
-
-The `PostToolUse` and `Stop` entries for them are in `settings.example.json`.
+The hooks that wake a session when someone answers an agent's question or assigns it a task in [Living Spec](https://livingspec.com) live in the [Living Spec write-back kit](https://github.com/livingspec/mcp-writeback-kit), with a Codex version of the answer waiter. Install them from there with `node install.mjs answer-waiter assignment-waiter`.
 
 ## GitHub: feedback on your PRs and PRs to review
 
