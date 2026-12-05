@@ -13,6 +13,15 @@ const wakeLongPollSeconds = 25;
 const gitlabNoteUrl =
   /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/;
 const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
+const figmaUrl = 'https://api.figma.com/v1/files';
+const figmaFileKey = /figma\.com\/(?:v1\/files|design|file|board|proto|slides)\/([A-Za-z0-9]{10,})/;
+const figmaPostTool = /^mcp__.*figma.*__(?=.*comment)(?!.*(get|list|read|delete|reaction))/i;
+const figmaPostCommand = /api\.figma\.com\/v1\/files\/[A-Za-z0-9]+\/comments/;
+const slackPostTool = /^mcp__.*slack.*__(?=.*(send|post|reply))(?!.*(schedul|draft|search|read|list|get|react))/i;
+const slackPostCommand = /slack\.com\/api\/chat\.postMessage/;
+const slackPermalink =
+  /https:\/\/[\w.-]+\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?[^\s"']*?thread_ts=(\d+\.\d+))?/;
+const slackTs = /^\d{10}\.\d{6}$/;
 const wakeRetryMs = 5 * 1000;
 
 const parsed = text => {
@@ -160,10 +169,96 @@ const gitlabComment = input => {
   };
 };
 
+const firstObject = (value, matches) => {
+  let found = null;
+  visitAll(value, node => {
+    if (!found && node && typeof node === 'object' && !Array.isArray(node) && matches(node)) {
+      found = node;
+    }
+  });
+  return found;
+};
+
+const firstMatch = (values, pattern) => {
+  let match = null;
+  values.forEach(value =>
+    visitAll(value, node => {
+      if (!match && typeof node === 'string') {
+        match = pattern.exec(node);
+      }
+    }),
+  );
+  return match;
+};
+
+const figmaComment = input => {
+  const args = argsOf(input);
+  const comment = firstObject(
+    input.tool_response,
+    node => (typeof node.id === 'string' || typeof node.id === 'number') && typeof node.message === 'string',
+  );
+  if (!comment) {
+    return null;
+  }
+  const fileKey =
+    comment.file_key ??
+    args.file_key ??
+    args.fileKey ??
+    firstMatch([args, commandOf(input)], figmaFileKey)?.[1];
+  if (!fileKey) {
+    return null;
+  }
+  const commentId = String(comment.id);
+  return {
+    service: 'figma',
+    commentId,
+    threadId: String(comment.parent_id || args.comment_id || args.commentId || args.parent_id || args.parentId || commentId),
+    fileKey,
+    postedAt: new Date().toISOString(),
+    where: `https://www.figma.com/design/${fileKey}`,
+  };
+};
+
+const slackComment = input => {
+  const args = argsOf(input);
+  const posted = firstObject(
+    input.tool_response,
+    node => typeof node.channel === 'string' && slackTs.test(String(node.ts ?? '')),
+  );
+  const link = firstMatch([input.tool_response], slackPermalink);
+  const channel = posted?.channel ?? link?.[1];
+  const ts = posted?.ts ?? (link ? `${link[2]}.${link[3]}` : null);
+  if (!channel || !ts) {
+    return null;
+  }
+  const threadTs = args.thread_ts ?? args.threadTs ?? posted?.message?.thread_ts ?? link?.[4] ?? ts;
+  return {
+    service: 'slack',
+    commentId: ts,
+    threadId: String(threadTs),
+    channel,
+    postedAt: new Date(Number(ts) * 1000 - 1000).toISOString(),
+    where: link?.[0] ?? `Slack channel ${channel}`,
+  };
+};
+
 export function postedComment(input) {
   const tool = input.tool_name ?? '';
   if (shellTools.test(tool)) {
+    const command = commandOf(input);
+    if (figmaPostCommand.test(command)) {
+      return figmaComment(input);
+    }
+    if (slackPostCommand.test(command)) {
+      return slackComment(input);
+    }
     return gitlabComment(input);
+  }
+  if (figmaPostTool.test(tool)) {
+    return figmaComment(input);
+  }
+  if (slackPostTool.test(tool)) {
+    return slackComment(input);
   }
   if (/linear/i.test(tool) && /__save_comment$/.test(tool)) {
     return linearComment(input);
@@ -238,6 +333,56 @@ export async function gitlabReplies(thread, token, fetchImpl = fetch) {
   return replies;
 }
 
+export async function figmaReplies(thread, token, fetchImpl = fetch) {
+  const response = await fetchImpl(`${figmaUrl}/${thread.fileKey}/comments`, {
+    headers: { 'x-figma-token': token },
+    signal: AbortSignal.timeout(30 * 1000),
+  });
+  if (!response.ok) {
+    throw new Error(`Figma answered ${response.status}`);
+  }
+  const { comments = [] } = await response.json();
+  return comments
+    .filter(comment => String(comment.id) === thread.threadId || String(comment.parent_id) === thread.threadId)
+    .map(comment => ({
+      id: String(comment.id),
+      body: comment.message ?? '',
+      createdAt: comment.created_at,
+      author: comment.user?.handle ?? 'Someone',
+      byApp: false,
+    }));
+}
+
+const slackMessage = message => ({
+  id: message.ts,
+  body: message.text ?? '',
+  createdAt: new Date(Number(message.ts) * 1000).toISOString(),
+  author: message.user_profile?.real_name ?? (message.user ? `Slack user ${message.user}` : 'Someone'),
+  byApp: Boolean(message.bot_id) || message.subtype === 'bot_message',
+});
+
+export async function slackReplies(thread, token, fetchImpl = fetch) {
+  const replies = [];
+  let cursor = '';
+  do {
+    const query = new URLSearchParams({ channel: thread.channel, ts: thread.threadId, limit: '200' });
+    if (cursor) {
+      query.set('cursor', cursor);
+    }
+    const response = await fetchImpl(`https://slack.com/api/conversations.replies?${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30 * 1000),
+    });
+    const page = response.ok ? await response.json() : { ok: false, error: response.status };
+    if (!page.ok) {
+      throw new Error(`Slack answered ${page.error}`);
+    }
+    replies.push(...(page.messages ?? []).map(slackMessage));
+    cursor = page.response_metadata?.next_cursor ?? '';
+  } while (cursor);
+  return replies;
+}
+
 const plainText = richText =>
   (richText ?? []).map(part => part.plain_text ?? '').join('');
 
@@ -300,6 +445,12 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   }
   if (thread.service === 'gitlab') {
     return gitlabReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'figma') {
+    return figmaReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'slack') {
+    return slackReplies(thread, credential, fetchImpl);
   }
   return notionReplies(thread, credential, fetchImpl);
 }
@@ -464,7 +615,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion' };
+const sourceName = { figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -476,12 +627,15 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { gitlab: 'GitLab', linear: 'Linear', notion: 'Notion' };
+const serviceName = { figma: 'Figma', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
   linear: { env: 'LINEAR_API_KEY', keychain: 'reply-waiter-linear' },
   notion: { env: 'NOTION_TOKEN', keychain: 'reply-waiter-notion' },
   gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
+  figma: { env: 'FIGMA_TOKEN', keychain: 'reply-waiter-figma' },
+  slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -523,6 +677,10 @@ const keyHelp = {
     'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
   gitlab:
     'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+  figma:
+    'No Figma token: set FIGMA_TOKEN or save a personal access token with file_comments:read in Keychain as reply-waiter-figma',
+  slack:
+    'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -656,7 +814,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   }
   rememberAgentComment(sessionId, thread.commentId);
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
-  if (wakeUrl && thread.service !== 'gitlab') {
+  if (wakeUrl && wakeServices.has(thread.service)) {
     const token = accessToken(wakeUrl);
     if (!token) {
       if (claimOnce(noticeFile(sessionId, 'wake'))) {
