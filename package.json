@@ -2,7 +2,7 @@
   "name": "reply-waiter",
   "version": "0.1.0",
   "private": true,
-  "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear or Notion, or answers in Living Spec",
+  "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear or Notion, or on GitHub",
   "type": "module",
   "engines": {
     "node": ">=18"
