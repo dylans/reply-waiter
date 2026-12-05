@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claimLock, releaseLock } from './process-lock.mjs';
 import { livingSpecConnection } from './livingspec-connection.mjs';
 
 const pollSeconds = 30;
@@ -70,29 +71,6 @@ const fileFor = (kind, sessionId) =>
     `livingspec-assignments-${kind}-${String(sessionId).replace(/[^\w-]/g, '_')}`,
   );
 
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
-const claim = lock => {
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
-    const holder = Number(fs.readFileSync(lock, 'utf8'));
-    if (holder && holder !== process.pid && isRunning(holder)) {
-      return false;
-    }
-    fs.writeFileSync(lock, String(process.pid));
-    return true;
-  }
-};
-
 const readSince = (file, fallback) => {
   const saved = Number(
     fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
@@ -115,7 +93,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   const lock = fileFor('lock', input.session_id);
-  if (!claim(lock)) {
+  if (!claimLock(lock)) {
     process.exit(0);
   }
   const sinceFile = fileFor('since', input.session_id);
@@ -127,7 +105,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     after,
     giveUpAt: Date.now() + giveUpAfterMs,
   });
-  fs.rmSync(lock, { force: true });
+  releaseLock(lock);
   if (assignments?.length) {
     const newest = Math.max(
       ...assignments.map(assignment => Date.parse(assignment.assignedAt)),

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claimLock, releaseLock } from './process-lock.mjs';
 import {
   livingSpecConnection,
   serverNameOf,
@@ -111,29 +112,6 @@ const lockFor = (sessionId, questionId) =>
     `livingspec-answer-${`${sessionId}-${questionId}`.replace(/[^\w-]/g, '_')}`,
   );
 
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
-const claim = lock => {
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
-    const holder = Number(fs.readFileSync(lock, 'utf8'));
-    if (holder && holder !== process.pid && isRunning(holder)) {
-      return false;
-    }
-    fs.writeFileSync(lock, String(process.pid));
-    return true;
-  }
-};
-
 const readStdin = () => parsed(fs.readFileSync(0, 'utf8') || '{}') ?? {};
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -147,7 +125,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   const lock = lockFor(input.session_id ?? 'session', question.id);
-  if (!claim(lock)) {
+  if (!claimLock(lock)) {
     process.exit(0);
   }
   const settled = await waitForAnswer({
@@ -156,7 +134,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     questionId: question.id,
     giveUpAt: Date.now() + giveUpAfterMs,
   });
-  fs.rmSync(lock, { force: true });
+  releaseLock(lock);
   if (settled?.status === 'answered') {
     process.stderr.write(`${wakeMessage(settled)}\n`);
     process.exit(2);
