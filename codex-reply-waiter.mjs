@@ -6,9 +6,8 @@ import path from 'node:path';
 import { claimLock, releaseLock } from './process-lock.mjs';
 import {
   firstReply,
-  linearReplies,
   missingKeyNotice,
-  notionReplies,
+  repliesFor,
   postedComment,
   readAgentComments,
   rememberAgentComment,
@@ -72,7 +71,7 @@ export function liveThreads(threads, now = Date.now()) {
 }
 
 const fetchRepliesFor = (thread, credential) =>
-  thread.service === 'linear' ? linearReplies(thread, credential) : notionReplies(thread, credential);
+  repliesFor(thread, credential);
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
