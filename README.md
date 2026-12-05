@@ -150,6 +150,24 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 
 Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
 
+## Granola: meeting notes that match your filters
+
+`granola-watcher.mjs` is not a reply waiter: nobody replies in Granola. It runs in the background after each turn, like the GitHub watcher, and every 5 minutes reads the notes Granola updated since its last look. It wakes the session when a new note matches one of your filters:
+
+- `titles`: words in the note or calendar event title;
+- `people`: a name or email of an attendee, invitee or the organizer;
+- `keywords`: words in the title or the summary.
+
+Matching ignores case. With no filters, or no key, it does nothing. Each note wakes the session once.
+
+Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit the filters. Make a personal API key in the Granola desktop app → Settings → Connectors → API keys (Business or Enterprise plan), copy it, and save it:
+
+```bash
+security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+```
+
+Then copy `granola-watcher.mjs` and `reply-waiter.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+
 ## Optional: a Wake server
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.

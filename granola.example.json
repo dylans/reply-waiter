@@ -1,0 +1,6 @@
+{
+  "titles": ["kearney", "planning"],
+  "people": ["madhav", "brian@example.com"],
+  "keywords": ["pricing"],
+  "pollSeconds": 300
+}
