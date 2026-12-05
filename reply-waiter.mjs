@@ -22,6 +22,9 @@ const slackPostCommand = /slack\.com\/api\/chat\.postMessage/;
 const slackPermalink =
   /https:\/\/[\w.-]+\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?[^\s"']*?thread_ts=(\d+\.\d+))?/;
 const slackTs = /^\d{10}\.\d{6}$/;
+const gmailSendTool = /^mcp__.*gmail.*__(?=.*(send|reply))(?!.*(draft|search|read|get|list|label))/i;
+const calendarCreateTool = /^mcp__.*calendar.*__create_event$/i;
+const googleTokenUrl = 'https://oauth2.googleapis.com/token';
 const wakeRetryMs = 5 * 1000;
 
 const parsed = text => {
@@ -242,6 +245,43 @@ const slackComment = input => {
   };
 };
 
+const gmailMessage = input => {
+  const sent = firstObject(
+    input.tool_response,
+    node => typeof node.threadId === 'string' && typeof node.id === 'string',
+  );
+  if (!sent) {
+    return null;
+  }
+  return {
+    service: 'gmail',
+    commentId: sent.id,
+    threadId: sent.threadId,
+    postedAt: new Date(Date.now() - 1000).toISOString(),
+    where: `https://mail.google.com/mail/u/0/#all/${sent.threadId}`,
+  };
+};
+
+const calendarInvite = input => {
+  const args = argsOf(input);
+  const event = firstObject(
+    input.tool_response,
+    node => typeof node.id === 'string' && ('attendees' in node || 'htmlLink' in node || 'summary' in node),
+  );
+  const invited = (event?.attendees ?? args.attendees ?? args.attendeeEmails ?? []).length;
+  if (!event || invited === 0) {
+    return null;
+  }
+  return {
+    service: 'calendar',
+    commentId: event.id,
+    threadId: event.id,
+    calendarId: args.calendarId ?? 'primary',
+    postedAt: new Date(Date.now() - 1000).toISOString(),
+    where: event.htmlLink ?? event.summary ?? args.summary ?? 'your invite',
+  };
+};
+
 export function postedComment(input) {
   const tool = input.tool_name ?? '';
   if (shellTools.test(tool)) {
@@ -259,6 +299,12 @@ export function postedComment(input) {
   }
   if (slackPostTool.test(tool)) {
     return slackComment(input);
+  }
+  if (gmailSendTool.test(tool)) {
+    return gmailMessage(input);
+  }
+  if (calendarCreateTool.test(tool)) {
+    return calendarInvite(input);
   }
   if (/linear/i.test(tool) && /__save_comment$/.test(tool)) {
     return linearComment(input);
@@ -383,6 +429,69 @@ export async function slackReplies(thread, token, fetchImpl = fetch) {
   return replies;
 }
 
+export async function googleAccessToken(credential, fetchImpl = fetch) {
+  const { client_id, client_secret, refresh_token } = JSON.parse(credential);
+  const response = await fetchImpl(googleTokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id, client_secret, refresh_token, grant_type: 'refresh_token' }),
+    signal: AbortSignal.timeout(30 * 1000),
+  });
+  if (!response.ok) {
+    throw new Error(`Google sign-in answered ${response.status}`);
+  }
+  return (await response.json()).access_token;
+}
+
+const googleGet = async (url, credential, fetchImpl) => {
+  const token = await googleAccessToken(credential, fetchImpl);
+  const response = await fetchImpl(url, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(30 * 1000),
+  });
+  if (!response.ok) {
+    throw new Error(`Google answered ${response.status}`);
+  }
+  return response.json();
+};
+
+const headerValue = (message, name) =>
+  message.payload?.headers?.find(header => header.name.toLowerCase() === name)?.value;
+
+export async function gmailReplies(thread, credential, fetchImpl = fetch) {
+  const { messages = [] } = await googleGet(
+    `https://gmail.googleapis.com/gmail/v1/users/me/threads/${thread.threadId}?format=metadata&metadataHeaders=From`,
+    credential,
+    fetchImpl,
+  );
+  return messages.map(message => ({
+    id: message.id,
+    body: message.snippet ?? '',
+    createdAt: new Date(Number(message.internalDate)).toISOString(),
+    author: headerValue(message, 'from') ?? 'Someone',
+    byApp: false,
+  }));
+}
+
+export async function calendarReplies(thread, credential, fetchImpl = fetch) {
+  const event = await googleGet(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(thread.calendarId)}/events/${encodeURIComponent(thread.threadId)}`,
+    credential,
+    fetchImpl,
+  );
+  return (event.attendees ?? [])
+    .filter(attendee => !attendee.self && !attendee.organizer && !attendee.resource)
+    .filter(attendee => attendee.responseStatus && attendee.responseStatus !== 'needsAction')
+    .map(attendee => ({
+      id: `${attendee.email}:${attendee.responseStatus}`,
+      body: [attendee.responseStatus, attendee.comment].filter(Boolean).join(': '),
+      createdAt: event.updated ?? new Date().toISOString(),
+      author: attendee.displayName ?? attendee.email,
+      byApp: false,
+      action: 'answered your invite',
+    }));
+}
+
 const plainText = richText =>
   (richText ?? []).map(part => part.plain_text ?? '').join('');
 
@@ -451,6 +560,12 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   }
   if (thread.service === 'slack') {
     return slackReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'gmail') {
+    return gmailReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'calendar') {
+    return calendarReplies(thread, credential, fetchImpl);
   }
   return notionReplies(thread, credential, fetchImpl);
 }
@@ -615,7 +730,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const sourceName = { calendar: 'Google Calendar', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -627,7 +742,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { figma: 'Figma', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const serviceName = { calendar: 'Google Calendar', gmail: 'Gmail', figma: 'Figma', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -636,6 +751,8 @@ const credentialSource = {
   gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
   figma: { env: 'FIGMA_TOKEN', keychain: 'reply-waiter-figma' },
   slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
+  gmail: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
+  calendar: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -679,6 +796,10 @@ const keyHelp = {
     'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
   figma:
     'No Figma token: set FIGMA_TOKEN or save a personal access token with file_comments:read in Keychain as reply-waiter-figma',
+  gmail:
+    'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
+  calendar:
+    'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
   slack:
     'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
 };
@@ -701,7 +822,7 @@ export function missingKeyNotice(service) {
 
 export function wakeMessage(thread, reply) {
   const where = thread.where ? ` on ${thread.where}` : '';
-  const action = reply.inThread === false ? 'commented' : 'replied to your comment';
+  const action = reply.action ?? (reply.inThread === false ? 'commented' : 'replied to your comment');
   return [
     `${serviceName[thread.service]}: ${reply.author} ${action}${where}:`,
     reply.body.trim(),

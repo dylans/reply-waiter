@@ -39,6 +39,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | Usually nothing: when neither is set, the hook uses `glab`'s own sign-in (`glab auth login`). For a separate read-only token: gitlab.com → Preferences → Access tokens → personal access token with **read_api** only, named `Claude reply waiter (<your machine>)`. |
 | Figma | `reply-waiter-figma` | `FIGMA_TOKEN` | figma.com → Settings → Security → Personal access tokens, with **file_comments:read** only. Name it `Claude reply waiter (<your machine>)`. |
 | Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
+| Gmail and Google Calendar | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API and Google Calendar API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata and Calendar events and saves the result in Keychain. A Workspace admin may have to allow the client. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -74,6 +75,16 @@ The agent comments through a Figma MCP tool whose name contains `comment` (reads
 ### Slack
 
 The agent posts through a Slack MCP tool that sends, posts or replies (scheduled messages and drafts are skipped), or with `curl` to `chat.postMessage`. The hook takes the channel and timestamp from the response, or from a message link in it, and watches that thread with `conversations.replies`. Bot messages are ignored. Only replies in the thread wake the session; other messages in the channel never do. Slack threads always poll.
+
+### Gmail
+
+The agent sends or replies with a Gmail tool (drafts are skipped). The hook watches that email's thread and wakes the session on the first message from anyone else, with its sender. The read-only metadata scope does not include message bodies, so the wake names the sender and the agent reads the email itself. Gmail threads always poll.
+
+### Google Calendar
+
+The agent creates an event with guests through a Calendar `create_event` tool. The hook watches the guests' answers and wakes the session on the first accept, decline or maybe, with any note the guest added. The organizer and guests who haven't answered are ignored. Events without guests are not watched.
+
+The claude.ai Gmail and Calendar connectors keep their sign-in on claude.ai, where a local hook can't reach it, so the waiter needs its own Google sign-in above.
 
 ## Codex
 

@@ -2,7 +2,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "mcp__.*[Ll]inear.*__save_comment|mcp__.*[Nn]otion.*__notion-create-comment|mcp__.*[Ff]igma.*__.*[Cc]omment.*|mcp__.*[Ss]lack.*__.*|mcp__.*[Ww]ake.*__watch|Bash",
+        "matcher": "mcp__.*[Ll]inear.*__save_comment|mcp__.*[Nn]otion.*__notion-create-comment|mcp__.*[Ff]igma.*__.*[Cc]omment.*|mcp__.*[Ss]lack.*__.*|mcp__.*[Gg]mail.*__.*|mcp__.*[Cc]alendar.*__create_event|mcp__.*[Ww]ake.*__watch|Bash",
         "hooks": [
           {
             "type": "command",
