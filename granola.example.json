@@ -1,0 +1,6 @@
+{
+  "titles": ["acme", "planning"],
+  "people": ["alex", "sam@example.com"],
+  "keywords": ["pricing"],
+  "pollSeconds": 300
+}
