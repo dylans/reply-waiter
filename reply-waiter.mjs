@@ -495,9 +495,25 @@ export function keychainSecret(service, run = execFileSync) {
   }
 }
 
-export function serviceCredential(service, env = process.env, readKeychain = keychainSecret) {
+export function glabToken(host = 'gitlab.com', run = execFileSync) {
+  try {
+    return run('glab', ['config', 'get', 'token', '--host', host], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function serviceCredential(
+  service,
+  env = process.env,
+  readKeychain = keychainSecret,
+  readGlab = glabToken,
+) {
   const source = credentialSource[service];
-  return env[source.env] || readKeychain(source.keychain);
+  return env[source.env] || readKeychain(source.keychain) || (service === 'gitlab' ? readGlab() : undefined);
 }
 
 const keyHelp = {
@@ -506,7 +522,7 @@ const keyHelp = {
   notion:
     'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
   gitlab:
-    'No GitLab token: set GITLAB_TOKEN or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+    'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
