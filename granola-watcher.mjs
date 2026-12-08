@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
-import { claimLock, isMainModule, releaseLock, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, isMainModule, mailbox, releaseLock, stateFiles, unreadAfterMs, wakeSession } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
@@ -123,13 +124,56 @@ export async function check({ config, key, state, now = () => new Date().toISOSt
   };
 }
 
+export const granolaStore = dir => ({ dir, box: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}.json' }), fields: ['notes'] }) });
+
+const noteRef = ({ note, reasons }) => ({ note: { id: note.id, title: note.title ?? null, web_url: note.web_url ?? null }, reasons });
+
+export function routeMatches({ matches, profile, store, now = new Date().toISOString(), waitMs = unreadAfterMs }) {
+  const mode = modeFor(profile, 'meeting') ?? 'wake';
+  if (mode === 'off') {
+    recordOff(
+      store.dir,
+      matches.map(({ note, reasons }) => ({ kind: 'meeting', key: note.web_url ?? note.id, summary: `${note.title ?? 'Untitled'}: ${reasons.join(', ')}` })),
+      now,
+    );
+  } else if (mode === 'batch') {
+    store.box.add('batch', 'granola', { notes: matches.map(noteRef) }, now);
+  }
+  return [...(mode === 'wake' ? matches : []), ...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
+}
+
+export const takeHeldMatches = store => store.box.take('batch', 'granola')?.notes ?? [];
+
+export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/granola-watcher.mjs mute meeting.';
+
+export function wakeWithHint(matches, profile) {
+  const message = wakeMessage(matches);
+  return message && profile ? `${message}\n${muteHint}` : message;
+}
+
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
 
 if (isMainModule(import.meta.url)) {
   const config = readConfig();
   const key = process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
   if (!config || !key) {
     process.exit(0);
+  }
+  const profile = readProfile();
+  const store = granolaStore(stateDir());
+  const held = takeHeldMatches(store);
+  if (held.length > 0) {
+    wakeSession(wakeWithHint(held, profile));
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
   fs.mkdirSync(stateDir(), { recursive: true });
@@ -142,7 +186,7 @@ if (isMainModule(import.meta.url)) {
       const result = await check({ config, key, state: readState() }).catch(() => null);
       if (result) {
         writeState(result.state);
-        const message = wakeMessage(result.matches);
+        const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store }), profile);
         if (message) {
           releaseLock(lock);
           wakeSession(message);

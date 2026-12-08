@@ -203,7 +203,7 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
 - Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review` and `closed`. The other kinds are kept in the profile, but the other waiters don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, and the Granola watcher applies `meeting`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
@@ -235,13 +235,15 @@ Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and the `wak
 
 Matching ignores case. With no filters, or no key, it does nothing. Each note wakes the session once.
 
+With a profile (see [Role presets](#role-presets)), the `meeting` kind decides what a matching note does. The product preset wakes the session, with a line that says how to mute it (`node ~/.claude/hooks/granola-watcher.mjs mute meeting`). The engineer, designer and infra presets switch meeting notes off: each one goes into the digest instead of waking anyone. An override of `batch` holds the note until the end of a turn, or 30 minutes at most. Without a profile, every matching note wakes the session, as before.
+
 Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit the filters. Make a personal API key in the Granola desktop app → Settings → Connectors → API keys (Business or Enterprise plan), copy it, and save it:
 
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## Optional: a Wake server
 
