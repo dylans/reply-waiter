@@ -74,16 +74,29 @@ test('the CLI refuses an unknown command, and works when started through a symli
   assert.match(linked.stdout, /Would copy to /);
 });
 
-test("reply-waiter's npm tarball carries the engine files, and the engine's tarball is self-contained", () => {
-  const packed = cwd => JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[0].files.map(file => file.path);
+const packed = cwd => JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }))[0];
+
+test("@dylans/reply-waiter's npm tarball carries the engine files, and @dylans/agent-wake-engine's tarball is self-contained", () => {
   const replyWaiter = packed(repoDir);
-  for (const file of ['cli.mjs', 'reply-waiter.mjs', 'github-watcher.mjs', 'settings.example.json', 'wake-engine/index.mjs', 'wake-engine/lock.mjs', 'wake-engine/mailbox.mjs']) {
-    assert.ok(replyWaiter.includes(file), file);
+  assert.equal(replyWaiter.name, '@dylans/reply-waiter');
+  const files = replyWaiter.files.map(file => file.path);
+  for (const file of ['cli.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'github-watcher.mjs', 'settings.example.json']) {
+    assert.ok(files.includes(file), file);
   }
-  assert.ok(!replyWaiter.some(file => file.startsWith('test/') || file.startsWith('wake-engine/test/') || file.startsWith('scripts/') || file.startsWith('docs/')));
+  const engineSources = fs.readdirSync(path.join(repoDir, 'wake-engine')).filter(name => name.endsWith('.mjs'));
+  for (const name of engineSources) {
+    assert.ok(files.includes(`wake-engine/${name}`), `wake-engine/${name}`);
+  }
+  assert.ok(!files.some(file => file.startsWith('test/') || file.startsWith('wake-engine/test/')));
   const engine = packed(path.join(repoDir, 'wake-engine'));
-  assert.ok(engine.includes('index.mjs') && engine.includes('README.md') && engine.includes('LICENSE'));
-  assert.ok(!engine.some(file => file.startsWith('test/')));
+  assert.equal(engine.name, '@dylans/agent-wake-engine');
+  const engineFiles = engine.files.map(file => file.path);
+  assert.ok(engineSources.every(name => engineFiles.includes(name)) && engineFiles.includes('README.md') && engineFiles.includes('LICENSE'));
+  assert.ok(!engineFiles.some(file => file.startsWith('test/')));
+});
+
+test('the npm bin is still called reply-waiter', () => {
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8')).bin, { 'reply-waiter': 'cli.mjs' });
 });
 
 test('every hook file reaches the engine by the relative path ./wake-engine/index.mjs', () => {

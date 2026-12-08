@@ -1,315 +1,49 @@
 # reply-waiter
 
-Hooks that bring a coding agent back when a person answers it:
+Hooks that bring a coding agent back when a person answers it: a reply in Linear, Notion, GitLab, Figma, Slack, Gmail or Google Calendar, feedback on GitHub, or a meeting note in Granola.
 
-- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion or GitLab.
-- **Codex:** waits at the end of the turn for that reply, then continues with it.
-- **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
+| Package | Folder | What it is |
+|---|---|---|
+| [`@dylans/reply-waiter`](packages/reply-waiter/README.md) | `packages/reply-waiter` | The Claude Code and Codex hooks, the `reply-waiter install` command, and a copy of the engine. Start here. |
+| [`@dylans/agent-wake-engine`](packages/reply-waiter/wake-engine/README.md) | `packages/reply-waiter/wake-engine` | The zero-dependency engine the hooks share, for other hook kits to import. |
 
-An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
-
-Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
-
-## How it works
-
-- It runs after each Linear `save_comment` or Notion `notion-create-comment` call, through Claude Code's `asyncRewake`.
-- It finds the comment's thread and checks it every 30 seconds through the Linear or Notion API.
-- A reply means a newer comment in that thread that the agent didn't post and an app didn't post. The hook keeps a list of every comment the agent posts in the session, so the agent's own follow-ups never count.
-- On a reply, the hook exits with code 2 and prints who replied and what they said, which wakes the session.
-- It gives up after 24 hours, or when the key stops working.
-- One wait per thread per session.
-- A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
-
-### Nothing goes unread
-
-This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar and GitLab.
-
-- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
-- A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
-- A reply no session picked up within a day goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
-- A wait that runs through a Wake server is taken over only by a session on a machine with that service's token.
-
-## Install for Claude Code
-
-From npm, pinned to a version:
+The engine sits inside the hooks' folder on purpose: every hook imports `./wake-engine/index.mjs`, so the hooks run from a plain copy of that folder.
 
 ```bash
-npx reply-waiter@0.1.0 install
+npx @dylans/reply-waiter@0.1.0 install
 ```
 
-It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. It never edits `~/.claude/settings.json`; you merge the block yourself.
-
-Or copy the files by hand from a checkout:
+## Developing
 
 ```bash
-mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs ~/.claude/hooks/
-cp -R wake-engine ~/.claude/hooks/
+npm install
+npm test
 ```
 
-Every hook imports the shared engine from `./wake-engine/index.mjs` next to it, so copy that folder wherever the hooks go. See [The wake engine](#the-wake-engine).
-
-Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code. For Codex, see [Codex](#codex).
-
-## Tokens
-
-Each service needs one read-only token. Keep them in macOS Keychain, not in a dotfile or `.env`: the hook reads Keychain when the environment has no value, so nothing is written to disk in plain text.
-
-| Service | Keychain item (`-s`) | Environment override | Where to make it |
-|---|---|---|---|
-| Linear | `reply-waiter-linear` | `LINEAR_API_KEY` | Linear → Settings → Security & access → Personal API keys. Name it `Claude reply waiter (<your machine>)` and pick read-only access if offered. |
-| Notion | `reply-waiter-notion` | `NOTION_TOKEN` | notion.so/profile/integrations → new internal integration with **Read content** and **Read comments**. Name it `Claude reply waiter (<your machine>)`. If a page's replies never arrive, add the integration to that page through ••• → Connections. |
-| GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | Usually nothing: when neither is set, the hook uses `glab`'s own sign-in (`glab auth login`). For a separate read-only token: gitlab.com → Preferences → Access tokens → personal access token with **read_api** only, named `Claude reply waiter (<your machine>)`. |
-| Figma | `reply-waiter-figma` | `FIGMA_TOKEN` | figma.com → Settings → Security → Personal access tokens, with **file_comments:read** only. Name it `Claude reply waiter (<your machine>)`. |
-| Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
-| Gmail and Google Calendar | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API and Google Calendar API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata and Calendar events and saves the result in Keychain. A Workspace admin may have to allow the client. |
-| GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
-
-Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
-
-```bash
-security add-generic-password -U -a "$USER" -s reply-waiter-linear -l "LINEAR_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-security add-generic-password -U -a "$USER" -s reply-waiter-notion -l "NOTION_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-security add-generic-password -U -a "$USER" -s reply-waiter-gitlab -l "GITLAB_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-security add-generic-password -U -a "$USER" -s reply-waiter-figma -l "FIGMA_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-security add-generic-password -U -a "$USER" -s reply-waiter-slack -l "SLACK_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-```
-
-### GitLab
-
-The agent comments with `glab mr note <id> -m …` or `glab issue note <id> -m …` in its shell. The hook runs after every shell command (the `Bash` matcher in `settings.example.json`), leaves at once unless the command was a `glab … note` that printed a note link, and then watches that merge request or issue. A reply in the agent's thread wakes the session as a reply; a new comment elsewhere on the same merge request or issue wakes it as a comment, since GitLab reviewers often comment without replying in the thread. System notes, such as pushed commits, are ignored. The host comes from the note link, so a self-hosted GitLab works with a token from that instance. GitLab threads always poll; they don't go through a Wake server.
-
-On a merge request the waiter also reports, like the GitHub watcher:
-
-- the pipeline turning green after a failed or pending one, once per head, on your own merge requests (`green`). This reads the merge request itself, one more API call per check, plus one `/user` call per waiter to know which merge requests are yours;
-- a discussion resolved or unresolved since the last check (`thread`): every discussion on your own merge requests, and only your own discussion on someone else's. GitLab's discussions API already carries each note's resolved state, so this costs no extra call and has no option.
-
-Without a profile, `green` wakes the session and `thread` waits for the end of the turn (the `Stop` entry delivers it), or 30 minutes at most. With a profile, the preset or your overrides decide, `off` goes into the digest, and a wake ends with a `node ~/.claude/hooks/reply-waiter.mjs mute <kind>` line. Replies themselves always wake. After a `green` or `thread` wake the merge request stays watched: the next hook run picks the wait up again.
-
-`security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
-
-Check a token without printing it:
-
-```bash
-v=$(security find-generic-password -s reply-waiter-linear -w); echo "length ${#v}"; unset v
-```
-
-Without a token for a service, the hook notes the comment, says once that the token is missing, and does nothing else.
-
-To revoke, delete the token where you made it, then `security delete-generic-password -s reply-waiter-linear` (or `-notion`).
-
-### Figma
-
-The agent comments through a Figma MCP tool whose name contains `comment` (reads such as `get_comments` are skipped), or with `curl` to `api.figma.com/v1/files/<key>/comments`. The hook watches that comment's thread: replies are comments whose `parent_id` is the thread's first comment. Figma threads always poll.
-
-### Slack
-
-The agent posts through a Slack MCP tool that sends, posts or replies (scheduled messages and drafts are skipped), or with `curl` to `chat.postMessage`. The hook takes the channel and timestamp from the response, or from a message link in it, and watches that thread with `conversations.replies`. Bot messages are ignored. Only replies in the thread wake the session; other messages in the channel never do. Slack threads always poll.
-
-### Gmail
-
-The agent sends or replies with a Gmail tool (drafts are skipped). The hook watches that email's thread and wakes the session on the first message from anyone else, with its sender. The read-only metadata scope does not include message bodies, so the wake names the sender and the agent reads the email itself. Gmail threads always poll.
-
-### Google Calendar
-
-The agent creates an event with guests through a Calendar `create_event` tool. The hook watches the guests' answers and wakes the session on the first accept, decline or maybe, with any note the guest added. The organizer and guests who haven't answered are ignored. Events without guests are not watched.
-
-The claude.ai Gmail and Calendar connectors keep their sign-in on claude.ai, where a local hook can't reach it, so the waiter needs its own Google sign-in above.
-
-## Codex
-
-By default the Codex version waits at the end of the turn:
-
-- After a Linear or Notion comment (`PostToolUse`), `codex-reply-waiter.mjs post` notes the thread.
-- When the turn ends (`Stop`), `codex-reply-waiter.mjs stop` checks those threads every 30 seconds. On a reply, it returns `{"decision": "block", "reason": …}`, which makes Codex continue the turn with the reply as its next prompt.
-- While it waits, the session looks busy. Interrupt it to type something else; the next turn's end waits again.
-- It waits up to 55 minutes per turn end (`REPLY_WAITER_CODEX_WAIT_SECONDS`, default 3300), under the hook's 3600-second timeout. A thread is dropped a day after the comment.
-
-### Queue mode (opt-in)
-
-Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
-
-- After a comment, `post` notes the thread and starts one background worker for that session, then returns.
-- `Stop` returns at once. The session goes idle as usual.
-- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, which starts a new turn in that exact session. The message names the service, thread and reply id.
-- Each reply is sent at most once per session. A queue that exits 0 counts as sent even if it printed a warning, so a warning is never retried. A queue that fails keeps the thread watched and is tried again.
-- `REPLY_WAITER_CODEX_RESUME=1` adds `--resume`, for sessions that aren't loaded; it needs a Codex CLI that has that flag. `REPLY_WAITER_CODEX_BIN` overrides the `codex` path.
-
-Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
-
-Install it next to `reply-waiter.mjs`, which it imports:
-
-```bash
-mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs codex-reply-waiter.mjs ~/.codex/hooks/
-cp -R wake-engine ~/.codex/hooks/
-```
-
-Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` in Codex to review and trust them; Codex skips hooks it hasn't trusted. Tokens are the same Keychain items as above.
-
-## Living Spec waiters
-
-The hooks that wake a session when someone answers an agent's question or assigns it a task in [Living Spec](https://livingspec.com) live in the [Living Spec write-back kit](https://github.com/livingspec/mcp-writeback-kit), with a Codex version of the answer waiter. Install them from there with `node install.mjs answer-waiter assignment-waiter`.
-
-## GitHub: feedback on your PRs and PRs to review
-
-`github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
-
-- someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
-- one of your open pull requests conflicts with its base branch or has a failing check. Each head is reported once, and again only if a later push still needs attention;
-- an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
-- one of your pull requests is merged or closed without merging;
-- the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
-- the title or description of one of your pull requests changes without a new commit;
-- with `watchReviewThreads` on, a review thread on one of your pull requests is resolved or unresolved since the last check. This reads GitHub's GraphQL `reviewThreads`, one extra `gh api graphql` call per pull request, so it is off by default;
-- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). New commits are described as "only a merge from main" or counted ("2 new commits and a merge from main"). Drafts and the authors you list are skipped, and each head is reported once.
-
-The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
-
-### Routing: each pull request wakes the session that opened it
-
-Several sessions often work in one repository at once. Each of your pull requests wakes the session that opened it, not whichever session happened to start the watcher:
-
-- When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
-- The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
-- A session that didn't start the watcher waits for its own events only, and wakes when one arrives.
-- `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. A `git push` of the pull request's branch from another session moves the claim too. The session that loses a claim is told.
-- Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
-
-GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
-
-### Scope
-
-With `scope` on (the default), a session also hears about your pull requests it's working on without a claim: the one on its current branch, and any it commented on with `gh pr comment`, `gh pr review` or `gh api`. A claim still comes first. A closed or merged pull request waits until the end of the session's next turn instead of waking an idle session. Set `"scope": false` to route by claim only and wake on closures as before.
-
-Without a profile, `green` wakes like a failing check, while `thread` and `edited` wait for the end of the turn as closures do.
-
-When a session is already waiting on one pull request itself, `node ~/.claude/hooks/github-watcher.mjs bind owner/repo#123 --until 2026-12-09T18:00:00Z` stops that pull request from waking any session until then, and `unbind owner/repo#123` ends it sooner. While it is bound, its events still count as seen and still update claims, and the digest gets one line saying how many were held.
-
-Nothing routed away is lost. When another session leaves something unread for 30 minutes, or stops being live, the starting session takes it over at its next check. A closure held for the end of a turn is delivered after 30 minutes even if the turn never ends. With scope on, the starting session also gets one line for each session it sent something to, such as "acme/app#3 sent to session c".
-
-### Role presets
-
-A preset decides which events wake you, which wait for the end of your turn (batch), and which are off. Without a profile nothing changes. Scope still decides which session hears an event.
-
-| Event | Engineer | Product | Designer | Infra |
-|---|---|---|---|---|
-| Feedback on my PRs (`feedback`) | wake | off | off | wake |
-| Red check, conflict, dismissed approval, merge-queue drop (`attention`) | wake | off | off | wake |
-| Review requested from me (`review`) | wake | off | batch | wake |
-| Reply to a comment I left (`reply`) | wake | wake | wake | wake |
-| New comment on what I own (`comment`) | batch | wake | batch | batch |
-| My PR merged or closed (`closed`) | off | wake | batch | off |
-| Checks turned green after a failure or a pending run (`green`) | wake | off | off | wake |
-| Review thread resolved or unresolved (`thread`) | batch | off | batch | batch |
-| Title or description changed on the same head (`edited`) | batch | off | off | batch |
-| Figma comment on my file (`figma`) | off | batch | wake | off |
-| Meeting note naming my customer (`meeting`) | off | wake | off | off |
-| Failed deploy or ops ticket (`deploy`) | batch | off | off | wake |
-
-- `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
-- `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
-- Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, and the Granola watcher applies `meeting`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
-
-A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
-
-Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
-
-| Field | What it does |
-|---|---|
-| `repos` | Repositories to watch, as `owner/name`. Without it the watcher does nothing. |
-| `ghUser` | Which `gh` account to use when you have several. |
-| `ignoreAuthors` | Pull request authors whose PRs you don't review. |
-| `ignoreCommenters` | Accounts whose comments on your PRs shouldn't wake you. |
-| `pollSeconds` | Seconds between checks (default 300). |
-| `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
-| `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
-| `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
-| `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
-| `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
-| `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
-
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
-
-## Granola: meeting notes that match your filters
-
-`granola-watcher.mjs` is not a reply waiter: nobody replies in Granola. It runs in the background after each turn, like the GitHub watcher, and every 5 minutes reads the notes Granola updated since its last look. It wakes the session when a new note matches one of your filters:
-
-- `titles`: words in the note or calendar event title;
-- `people`: a name or email of an attendee, invitee or the organizer;
-- `keywords`: words in the title or the summary.
-
-Matching ignores case. With no filters, or no key, it does nothing. Each note wakes the session once.
-
-With a profile (see [Role presets](#role-presets)), the `meeting` kind decides what a matching note does. The product preset wakes the session, with a line that says how to mute it (`node ~/.claude/hooks/granola-watcher.mjs mute meeting`). The engineer, designer and infra presets switch meeting notes off: each one goes into the digest instead of waking anyone. An override of `batch` holds the note until the end of a turn, or 30 minutes at most. Without a profile, every matching note wakes the session, as before.
-
-Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit the filters. Make a personal API key in the Granola desktop app → Settings → Connectors → API keys (Business or Enterprise plan), copy it, and save it:
-
-```bash
-security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
-```
-
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
-
-## Optional: a Wake server
-
-If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
-
-## The wake engine
-
-`wake-engine/` holds what every waiter here shares, as zero-dependency ES modules that import only each other and `node:` builtins: the process lock, per-session state files, a session's scope from its transcript, claims and hand-offs, the one-decider marker, the takeover timer, and the asyncRewake and `UserPromptSubmit` helpers. The hooks reach it by the relative path `./wake-engine/index.mjs`, so a folder with the hook files and the `wake-engine` folder runs with no `node_modules`. Its API is in [wake-engine/README.md](wake-engine/README.md).
+`npm test` runs every test in both packages. They use fake APIs and no network.
 
 ## Releasing
 
-Two packages are published from this repository, each with its own version, tags and changelog:
+Releases go through [changesets](https://github.com/changesets/changesets), and CI publishes them.
 
-| Package | Folder | Tag | Contents |
-|---|---|---|---|
-| `reply-waiter` | `.` | `reply-waiter-v<version>` | The hooks, the `reply-waiter install` command, and a copy of the engine files. |
-| `@dylans/wake-engine` | `wake-engine/` | `wake-engine-v<version>` | The engine alone, for other hook kits to import. |
+1. With a change that users should hear about, run `npx changeset`, pick the packages it touches and the bump, and write one or two sentences. Commit the file it adds under `.changeset/` with the change. A change under `packages/reply-waiter/wake-engine` ships in both packages, because `@dylans/reply-waiter` carries a copy of the engine, so pick both.
+2. On every push to `master`, `.github/workflows/release.yml` runs the tests, then opens or updates a "Version Packages" pull request that bumps the versions and writes each package's `CHANGELOG.md`.
+3. Merging that pull request publishes every package whose version changed, through npm trusted publishing (OIDC, so no npm token is stored anywhere) with provenance, then pushes a tag such as `@dylans/agent-wake-engine@0.1.0` and creates a GitHub release from the changelog section.
 
-To release one of them:
-
-```bash
-npm run release -- wake-engine minor --dry-run
-npm run release -- wake-engine minor
-git push origin HEAD wake-engine-v0.2.0
-```
-
-`scripts/release.mjs <package> <patch|minor|major|x.y.z>` bumps that package's `package.json`, adds a section to its `CHANGELOG.md` with every commit since its last tag that touched it, commits `Release <name> <version>` and makes an annotated tag. It pushes nothing. It refuses when the package has no new commits, when the tag exists, or when its `package.json` or `CHANGELOG.md` has uncommitted changes.
-
-Pushing the tag runs `.github/workflows/release.yml`: it runs `npm test`, checks the tag against the package's version, publishes that package to npm through trusted publishing (OIDC, so there is no npm token in the repository) with provenance, and creates a GitHub release whose notes are the changelog section.
+The workflow has no permissions by default and write access only on the release job, keeps no checkout credentials, pins an exact npm version, and runs the tests before anything publishes.
 
 ### One-time setup on npmjs.com
 
-npm only lets you add a trusted publisher to a package that already exists on the registry (the `npm trust` docs say so outright; the trusted publishers page is silent on it), so the first version of each package is published by hand:
+npm only lets you add a trusted publisher to a package that already exists on the registry (the `npm trust` docs say so outright; the trusted publishers page is silent on it), so each package is published by hand once:
 
-1. Sign in on npmjs.com with two-factor authentication on. The `@dylans` scope has to belong to that account or to an npm organization it owns; otherwise rename `wake-engine/package.json` first.
-2. From a clean checkout of the first release tags, publish each package once: `npm login`, then `npm publish --access public` in the repository root and again in `wake-engine/`. These first versions carry no provenance.
-3. For each package, open its page → Settings → Trusted Publisher → GitHub Actions, and enter the owner of this repository, the repository name `reply-waiter`, and the workflow file name `release.yml`; leave the environment empty. With npm 11.15 or later, `npm trust github <package> --repo <owner>/reply-waiter --file release.yml --allow-publish` does the same from a terminal. A new trusted publisher must complete its first publish within 2 days, so push the next release tag soon after.
+1. Sign in on npmjs.com with two-factor authentication on. The `@dylans` scope has to belong to that account or to an npm organization it owns; otherwise rename both packages first.
+2. Before merging the first "Version Packages" pull request, publish the current `0.0.0` of each package from a clean checkout of `master`: `npm login`, then `npm publish --access public --workspace packages/reply-waiter` and `npm publish --access public --workspace packages/reply-waiter/wake-engine`. These placeholders carry no provenance.
+3. For each package, open its page → Settings → Trusted Publisher → GitHub Actions, and enter the owner of this repository, the repository name `reply-waiter`, and the workflow file name `release.yml`; leave the environment empty. With npm 11.15 or later, `npm trust github <package> --repo <owner>/reply-waiter --file release.yml --allow-publish` does the same from a terminal. A new trusted publisher must complete its first publish within 2 days, so merge the "Version Packages" pull request soon after.
 4. In each package's Settings → Publishing access, choose "Require two-factor authentication and disallow tokens". Trusted publishing keeps working, because it doesn't use a token.
 5. `npm logout` on the machine used for the first publish.
 
 The repository has to stay public for npm to attach provenance, and `repository.url` in each `package.json` has to keep matching it.
 
-## Checking it
-
-- `npm test` runs the unit tests for both the Claude Code and Codex hooks. They use a fake API and no network.
-- To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
-- Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
-
-## Not checked yet
-
-- A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
-- The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
-
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
-
-When the agent has checked a pull request and has nothing to post, it can mark that head handled so reminders stop until the next push:
-
-```sh
-node github-watcher.mjs handled acme/app#123 <head sha>
-```

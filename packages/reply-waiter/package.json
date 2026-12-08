@@ -1,0 +1,46 @@
+{
+  "name": "@dylans/reply-waiter",
+  "version": "0.0.0",
+  "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear, Notion, GitLab, Figma, Slack, Gmail or Google Calendar, or on GitHub",
+  "type": "module",
+  "bin": {
+    "reply-waiter": "cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "reply-waiter.mjs",
+    "thread-routing.mjs",
+    "codex-reply-waiter.mjs",
+    "github-watcher.mjs",
+    "github-routing.mjs",
+    "presets.mjs",
+    "granola-watcher.mjs",
+    "google-sign-in.mjs",
+    "*.example.json",
+    "wake-engine/*.mjs",
+    "wake-engine/README.md",
+    "wake-engine/LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dylans/reply-waiter.git",
+    "directory": "packages/reply-waiter"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "hooks",
+    "asyncRewake"
+  ],
+  "license": "Apache-2.0"
+}

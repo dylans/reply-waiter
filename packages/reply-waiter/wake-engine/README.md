@@ -1,4 +1,4 @@
-# wake-engine
+# @dylans/agent-wake-engine
 
 The shared parts of hooks that wake a coding agent's session when something it waits on changes: a reply in a thread, a pull request event, a task assigned in a document.
 
@@ -13,11 +13,11 @@ import { claimLock, releaseLock, stateFiles, wakeSession } from './wake-engine/i
 Get it from npm, pinned to a version, and copy its `.mjs` files into a `wake-engine` folder next to your hooks:
 
 ```bash
-npm install @dylans/wake-engine@0.1.0
-mkdir -p hooks/wake-engine && cp node_modules/@dylans/wake-engine/*.mjs hooks/wake-engine/
+npm install @dylans/agent-wake-engine@0.1.0
+mkdir -p hooks/wake-engine && cp node_modules/@dylans/agent-wake-engine/*.mjs hooks/wake-engine/
 ```
 
-A project that runs its hooks from `node_modules` can import `@dylans/wake-engine` directly instead.
+A project that runs its hooks from `node_modules` can import `@dylans/agent-wake-engine` directly instead.
 
 ## Process lock
 
