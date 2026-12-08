@@ -17,8 +17,12 @@ import {
   recordToolUse,
   routeResult,
   routingStore,
+  activeBound,
+  bindPull,
+  holdBound,
   splitBatched,
   touchSession,
+  unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
 
@@ -57,6 +61,7 @@ export function readConfig(file = configPath(), profile = null) {
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     watchReviewQueue: config.watchReviewQueue ?? true,
+    watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
   };
 }
@@ -67,8 +72,58 @@ export function makeGh(config, run = execFileSync) {
     delete env.GH_TOKEN;
     env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   }
-  return apiPath =>
+  const api = apiPath =>
     parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
+  api.graphql = (query, variables) =>
+    parsed(
+      run('gh', ['api', 'graphql', '-f', `query=${query}`, ...Object.entries(variables).flatMap(([name, value]) => ['-F', `${name}=${value}`])], {
+        encoding: 'utf8',
+        env,
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }),
+    );
+  return api;
+}
+
+export const reviewThreadsQuery =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
+
+export function reviewThreadChanges(threads, seen) {
+  const changes = [];
+  const next = {};
+  for (const thread of threads) {
+    next[thread.id] = thread.isResolved;
+    if (thread.id in seen && seen[thread.id] !== thread.isResolved) {
+      changes.push(`a review thread on ${thread.path ?? 'the pull request'} was ${thread.isResolved ? 'resolved' : 'unresolved'}`);
+    }
+  }
+  return { changes, next };
+}
+
+export function checksTurnedGreen(runs, head, seen) {
+  const failing = runs.some(run => failingConclusions.includes(run.conclusion));
+  const pending = runs.some(run => run.conclusion == null);
+  const sameHead = seen?.head === head;
+  const hadProblem = sameHead && seen.hadProblem;
+  const green = runs.length > 0 && !failing && !pending;
+  const report = green && hadProblem && !(sameHead && seen.reported);
+  return {
+    report,
+    next: { head, hadProblem: hadProblem || failing || pending, reported: (sameHead && seen.reported) || report },
+  };
+}
+
+export function editsOnSameHead(pull, seen) {
+  const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', body: pull.body ?? '' };
+  if (!seen || seen.head !== now.head) {
+    return { changes: [], next: now };
+  }
+  const changes = [
+    ...(seen.title !== now.title ? ['the title changed without a new commit'] : []),
+    ...(seen.body !== now.body ? ['the description changed without a new commit'] : []),
+  ];
+  return { changes, next: now };
 }
 
 const login = item => item.user?.login ?? '';
@@ -248,6 +303,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const feedback = [];
   const toReview = [];
   const attention = [];
+  const updates = [];
   const firstRun = !state.started;
   const nextState = {
     lastMessage: state.lastMessage ?? null,
@@ -258,6 +314,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     attentionSeen: { ...state.attentionSeen },
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
+    checksSeen: { ...state.checksSeen },
+    threadsSeen: { ...state.threadsSeen },
+    editsSeen: { ...state.editsSeen },
   };
   const closed = [];
   const openNow = new Set();
@@ -300,6 +359,26 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
             attention.push({ repo, pull, reasons });
           }
           nextState.attentionSeen[key] = reasons.length > 0 ? signature : undefined;
+          const green = checksTurnedGreen(runs, pull.head.sha, nextState.checksSeen[key]);
+          nextState.checksSeen[key] = green.next;
+          if (green.report) {
+            updates.push({ repo, pull, kind: 'green', text: 'all checks passed after a failing or pending run' });
+          }
+        }
+        const edits = editsOnSameHead(pull, nextState.editsSeen[key]);
+        nextState.editsSeen[key] = edits.next;
+        for (const text of edits.changes) {
+          updates.push({ repo, pull, kind: 'edited', text });
+        }
+        if (config.watchReviewThreads && gh.graphql) {
+          const [owner, name] = repo.split('/');
+          const data = gh.graphql(reviewThreadsQuery, { owner, name, number: pull.number });
+          const threads = data?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+          const moved = reviewThreadChanges(threads, nextState.threadsSeen[key] ?? {});
+          nextState.threadsSeen[key] = moved.next;
+          for (const text of moved.changes) {
+            updates.push({ repo, pull, kind: 'thread', text });
+          }
         }
         continue;
       }
@@ -352,7 +431,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
     }
   }
-  return { feedback, toReview, attention, closed, state: nextState };
+  return { feedback, toReview, attention, closed, updates, state: nextState };
 }
 
 export const isRecent = (pull, nowIso, hours) =>
@@ -360,7 +439,7 @@ export const isRecent = (pull, nowIso, hours) =>
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 
-export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [] }) {
+export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [], updates = [] }) {
   const lines = [];
   if (notices.length > 0) {
     lines.push('GitHub: pull requests now followed by another session:');
@@ -378,6 +457,12 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
     lines.push('GitHub: your pull requests that need attention:');
     for (const { repo, pull, reasons } of attention) {
       lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${reasons.join('; ')}`);
+    }
+  }
+  if (updates.length > 0) {
+    lines.push('GitHub: changes on your pull requests:');
+    for (const { repo, pull, text } of updates) {
+      lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${text}`);
     }
   }
   if (feedback.length > 0) {
@@ -434,7 +519,9 @@ export const currentBranch = (cwd, run = execFileSync) => {
   }
 };
 
-const fieldKinds = { feedback: 'feedback', attention: 'attention', toReview: 'review', closed: 'closed' };
+const fieldKinds = { feedback: 'feedback', attention: 'attention', toReview: 'review', closed: 'closed', updates: null };
+
+const kindOf = (field, entry) => fieldKinds[field] ?? entry.kind;
 
 const offSummary = (field, entry) => {
   if (field === 'feedback') {
@@ -446,8 +533,13 @@ const offSummary = (field, entry) => {
   if (field === 'closed') {
     return entry.merged ? 'merged' : 'closed without merging';
   }
+  if (field === 'updates') {
+    return entry.text;
+  }
   return `by ${login(entry.pull)}, ${entry.reason}`;
 };
+
+const defaultMode = (kind, scope) => (scope && ['closed', 'thread', 'edited'].includes(kind) ? 'batch' : 'wake');
 
 export function classify(share, { scope, profile }) {
   if (!profile) {
@@ -456,10 +548,11 @@ export function classify(share, { scope, profile }) {
   const wakeNow = { ...emptyShare(), notices: share.notices ?? [] };
   const batched = emptyShare();
   const off = [];
-  for (const [field, kind] of Object.entries(fieldKinds)) {
+  for (const field of Object.keys(fieldKinds)) {
     for (const entry of share[field] ?? []) {
+      const kind = kindOf(field, entry);
       const outsideReviewers = field === 'toReview' && profile.reviewAuthors && !profile.reviewAuthors.includes(login(entry.pull));
-      const mode = outsideReviewers ? 'off' : (modeFor(profile, kind) ?? (field === 'closed' && scope ? 'batch' : 'wake'));
+      const mode = outsideReviewers ? 'off' : (modeFor(profile, kind) ?? defaultMode(kind, scope));
       if (mode === 'off') {
         off.push({ kind, key: pullKey(entry.repo, entry.pull.number), summary: offSummary(field, entry) });
       } else {
@@ -471,21 +564,36 @@ export function classify(share, { scope, profile }) {
 }
 
 export function muteLine(share) {
-  const kinds = Object.entries(fieldKinds)
-    .filter(([field]) => (share[field] ?? []).length > 0)
-    .map(([, kind]) => kind);
+  const kinds = [
+    ...new Set(Object.keys(fieldKinds).flatMap(field => (share[field] ?? []).map(entry => kindOf(field, entry)))),
+  ];
   return kinds.length > 0
     ? `Not worth a wake? Run node ~/.claude/hooks/github-watcher.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
     : null;
 }
 
 const routedKeys = share =>
-  [...new Set(['feedback', 'attention', 'closed'].flatMap(field => share[field].map(({ repo, pull }) => pullKey(repo, pull.number))))];
+  [
+    ...new Set(
+      ['feedback', 'attention', 'closed', 'updates'].flatMap(field => (share[field] ?? []).map(({ repo, pull }) => pullKey(repo, pull.number))),
+    ),
+  ];
 
 export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null }) {
   const claims = store.claims();
   const sessions = store.sessions();
-  const shares = routeResult(result, { claims, sessions, starter: session, now, scope });
+  const bound = activeBound(store.bound(), now);
+  const { kept, held } = holdBound(result, bound);
+  recordOff(
+    store.dir,
+    [...held].map(([key, count]) => ({
+      kind: 'bound',
+      key,
+      summary: `${count} ${count === 1 ? 'event' : 'events'} held while bound until ${bound[key]}`,
+    })),
+    now,
+  );
+  const shares = routeResult(kept, { claims, sessions, starter: session, now, scope });
   store.saveClaims(
     expireClaims(claims, { closedKeys: result.closed.map(({ repo, pull }) => pullKey(repo, pull.number)), sessions, now }),
   );
@@ -610,6 +718,20 @@ if (runsAsScript && process.argv[2] === 'digest') {
   process.exit(0);
 }
 
+if (runsAsScript && ['bind', 'unbind'].includes(process.argv[2])) {
+  const [, , mode, target, flag, until] = process.argv;
+  const match = /^([^\s#]+\/[^\s#]+)#(\d+)$/.exec(target ?? '');
+  const deadline = flag === '--until' ? Date.parse(until ?? '') : NaN;
+  if (!match || (mode === 'bind' && Number.isNaN(deadline))) {
+    process.stderr.write('usage: github-watcher.mjs bind owner/repo#123 --until <ISO time>, or unbind owner/repo#123\n');
+    process.exit(1);
+  }
+  const store = routingStore(stateDir());
+  const key = pullKey(match[1], Number(match[2]));
+  process.stdout.write(`${mode === 'bind' ? bindPull(store, key, new Date(deadline).toISOString()) : unbindPull(store, key)}\n`);
+  process.exit(0);
+}
+
 if (runsAsScript && process.argv[2] === 'handled') {
   const [, , , key, sha] = process.argv;
   if (!key || !sha) {
@@ -620,7 +742,7 @@ if (runsAsScript && process.argv[2] === 'handled') {
   process.exit(0);
 }
 
-if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest'].includes(process.argv[2])) {
+if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bind', 'unbind'].includes(process.argv[2])) {
   const profile = readProfile();
   const found = readConfig(configPath(), profile);
   if (!found) {

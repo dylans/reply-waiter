@@ -9,6 +9,9 @@ export const eventKinds = {
   reply: 'Reply to a comment I left',
   comment: 'New comment on what I own',
   closed: 'My PR merged or closed',
+  green: 'Checks on my PR turned green after a failure or a pending run',
+  thread: 'A review thread on my PR resolved or unresolved',
+  edited: 'The title or description of my PR changed without a new commit',
   figma: 'Figma comment on my file',
   meeting: 'Meeting note naming my customer',
   deploy: 'Failed deploy or ops ticket',
@@ -17,13 +20,13 @@ export const eventKinds = {
 export const modes = ['wake', 'batch', 'off'];
 
 export const presets = {
-  engineer: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', figma: 'off', meeting: 'off', deploy: 'batch' },
-  product: { feedback: 'off', attention: 'off', review: 'off', reply: 'wake', comment: 'wake', closed: 'wake', figma: 'batch', meeting: 'wake', deploy: 'off' },
-  designer: { feedback: 'off', attention: 'off', review: 'batch', reply: 'wake', comment: 'batch', closed: 'batch', figma: 'wake', meeting: 'off', deploy: 'off' },
-  infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', figma: 'off', meeting: 'off', deploy: 'wake' },
+  engineer: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'batch' },
+  product: { feedback: 'off', attention: 'off', review: 'off', reply: 'wake', comment: 'wake', closed: 'wake', green: 'off', thread: 'off', edited: 'off', figma: 'batch', meeting: 'wake', deploy: 'off' },
+  designer: { feedback: 'off', attention: 'off', review: 'batch', reply: 'wake', comment: 'batch', closed: 'batch', green: 'off', thread: 'batch', edited: 'off', figma: 'wake', meeting: 'off', deploy: 'off' },
+  infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'wake' },
 };
 
-const urgentKinds = new Set(['feedback', 'attention', 'reply']);
+const urgentKinds = new Set(['feedback', 'attention', 'reply', 'green']);
 
 const parsed = text => {
   try {

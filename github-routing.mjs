@@ -25,9 +25,9 @@ const fileKey = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
 export const pullKey = (repo, number) => `${repo}#${number}`;
 
-export const emptyShare = () => ({ feedback: [], toReview: [], attention: [], closed: [], notices: [] });
+export const emptyShare = () => ({ feedback: [], toReview: [], attention: [], closed: [], updates: [], notices: [] });
 
-const shareFields = ['feedback', 'toReview', 'attention', 'closed', 'notices'];
+const shareFields = ['feedback', 'toReview', 'attention', 'closed', 'updates', 'notices'];
 
 export const isEmptyShare = share => shareFields.every(field => (share[field] ?? []).length === 0);
 
@@ -52,6 +52,7 @@ export const mergeShares = (...shares) =>
       toReview: [...all.toReview, ...(share?.toReview ?? [])],
       attention: [...all.attention, ...(share?.attention ?? [])],
       closed: [...all.closed, ...(share?.closed ?? [])],
+      updates: [...all.updates, ...(share?.updates ?? [])],
       notices: [...all.notices, ...(share?.notices ?? [])],
     }),
     emptyShare(),
@@ -59,6 +60,7 @@ export const mergeShares = (...shares) =>
 
 export function routingStore(dir) {
   const claimsFile = path.join(dir, 'github-claims.json');
+  const boundFile = path.join(dir, 'github-bound.json');
   const sessionsFile = path.join(dir, 'github-sessions.json');
   const shareFile = (kind, session) => path.join(dir, `github-${kind}-${fileKey(session)}.json`);
   const take = kind => session => {
@@ -100,6 +102,8 @@ export function routingStore(dir) {
     dir,
     claims: () => readJson(claimsFile, {}),
     saveClaims: claims => writeJson(claimsFile, claims),
+    bound: () => readJson(boundFile, {}),
+    saveBound: bound => writeJson(boundFile, bound),
     sessions: () => readJson(sessionsFile, {}),
     saveSessions: sessions => writeJson(sessionsFile, sessions),
     takePending: take('pending'),
@@ -186,7 +190,7 @@ export function routeResult(result, context) {
   };
   const target = entry =>
     routeTarget({ key: keyOf(entry), repo: entry.repo, branch: entry.pull.head?.ref ?? null }, context);
-  for (const field of ['feedback', 'attention', 'closed']) {
+  for (const field of ['feedback', 'attention', 'closed', 'updates']) {
     for (const entry of result[field] ?? []) {
       shareFor(target(entry))[field].push(entry);
     }
@@ -197,11 +201,45 @@ export function routeResult(result, context) {
   return shares;
 }
 
+export const activeBound = (bound, now) =>
+  Object.fromEntries(Object.entries(bound).filter(([, until]) => Date.parse(until) > Date.parse(now)));
+
+export function holdBound(result, bound) {
+  const kept = { ...result };
+  const held = new Map();
+  for (const field of ['feedback', 'toReview', 'attention', 'closed', 'updates']) {
+    kept[field] = (result[field] ?? []).filter(entry => {
+      const key = pullKey(entry.repo, entry.pull.number);
+      if (!(key in bound)) {
+        return true;
+      }
+      held.set(key, (held.get(key) ?? 0) + 1);
+      return false;
+    });
+  }
+  return { kept, held };
+}
+
+export function bindPull(store, key, until) {
+  store.saveBound({ ...store.bound(), [key]: until });
+  return `bound ${key} until ${until}`;
+}
+
+export function unbindPull(store, key) {
+  store.saveBound(Object.fromEntries(Object.entries(store.bound()).filter(([bound]) => bound !== key)));
+  return `unbound ${key}`;
+}
+
 export function splitBatched(share, scope) {
   if (!scope) {
     return { now: share, batched: emptyShare() };
   }
-  return { now: { ...share, closed: [] }, batched: { ...emptyShare(), closed: share.closed } };
+  const waits = entry => entry.kind === 'thread' || entry.kind === 'edited';
+  const updates = share.updates ?? [];
+  return {
+    now: { ...share, closed: [], updates: updates.filter(entry => !waits(entry)) },
+    batched: { ...emptyShare(), closed: share.closed, updates: updates.filter(waits) },
+  };
 }
 
 const pullUrl = /https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/g;

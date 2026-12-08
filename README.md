@@ -128,6 +128,9 @@ The hooks that wake a session when someone answers an agent's question or assign
 - one of your open pull requests conflicts with its base branch or has a failing check. Each head is reported once, and again only if a later push still needs attention;
 - an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
 - one of your pull requests is merged or closed without merging;
+- the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
+- the title or description of one of your pull requests changes without a new commit;
+- with `watchReviewThreads` on, a review thread on one of your pull requests is resolved or unresolved since the last check. This reads GitHub's GraphQL `reviewThreads`, one extra `gh api graphql` call per pull request, so it is off by default;
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). New commits are described as "only a merge from main" or counted ("2 new commits and a merge from main"). Drafts and the authors you list are skipped, and each head is reported once.
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
@@ -148,6 +151,10 @@ GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
 
 With `scope` on (the default), a session also hears about your pull requests it's working on without a claim: the one on its current branch, and any it commented on with `gh pr comment`, `gh pr review` or `gh api`. A claim still comes first. A closed or merged pull request waits until the end of the session's next turn instead of waking an idle session. Set `"scope": false` to route by claim only and wake on closures as before.
 
+Without a profile, `green` wakes like a failing check, while `thread` and `edited` wait for the end of the turn as closures do.
+
+When a session is already waiting on one pull request itself, `node ~/.claude/hooks/github-watcher.mjs bind owner/repo#123 --until 2026-12-09T18:00:00Z` stops that pull request from waking any session until then, and `unbind owner/repo#123` ends it sooner. While it is bound, its events still count as seen and still update claims, and the digest gets one line saying how many were held.
+
 Nothing routed away is lost. When another session leaves something unread for 30 minutes, or stops being live, the starting session takes it over at its next check. A closure held for the end of a turn is delivered after 30 minutes even if the turn never ends. With scope on, the starting session also gets one line for each session it sent something to, such as "acme/app#3 sent to session c".
 
 ### Role presets
@@ -162,6 +169,9 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 | Reply to a comment I left (`reply`) | wake | wake | wake | wake |
 | New comment on what I own (`comment`) | batch | wake | batch | batch |
 | My PR merged or closed (`closed`) | off | wake | batch | off |
+| Checks turned green after a failure or a pending run (`green`) | wake | off | off | wake |
+| Review thread resolved or unresolved (`thread`) | batch | off | batch | batch |
+| Title or description changed on the same head (`edited`) | batch | off | off | batch |
 | Figma comment on my file (`figma`) | off | batch | wake | off |
 | Meeting note naming my customer (`meeting`) | off | wake | off | off |
 | Failed deploy or ops ticket (`deploy`) | batch | off | off | wake |
@@ -185,6 +195,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
+| `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
