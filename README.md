@@ -150,6 +150,27 @@ With `scope` on (the default), a session also hears about your pull requests it'
 
 Nothing routed away is lost. When another session leaves something unread for 30 minutes, or stops being live, the starting session takes it over at its next check. A closure held for the end of a turn is delivered after 30 minutes even if the turn never ends. With scope on, the starting session also gets one line for each session it sent something to, such as "acme/app#3 sent to session c".
 
+### Role presets
+
+A preset decides which events wake you, which wait for the end of your turn (batch), and which are off. Without a profile nothing changes. Scope still decides which session hears an event.
+
+| Event | Engineer | Product | Designer | Infra |
+|---|---|---|---|---|
+| Feedback on my PRs (`feedback`) | wake | off | off | wake |
+| Red check, conflict, dismissed approval, merge-queue drop (`attention`) | wake | off | off | wake |
+| Review requested from me (`review`) | wake | off | batch | wake |
+| Reply to a comment I left (`reply`) | wake | wake | wake | wake |
+| New comment on what I own (`comment`) | batch | wake | batch | batch |
+| My PR merged or closed (`closed`) | off | wake | batch | off |
+| Figma comment on my file (`figma`) | off | batch | wake | off |
+| Meeting note naming my customer (`meeting`) | off | wake | off | off |
+| Failed deploy or ops ticket (`deploy`) | batch | off | off | wake |
+
+- `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
+- `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
+- Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
+- Today the GitHub watcher applies `feedback`, `attention`, `review` and `closed`. The other kinds are kept in the profile, but the other waiters don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
 Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
@@ -167,7 +188,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
-Then copy `github-watcher.mjs`, `github-routing.mjs` and `process-lock.mjs` to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and `process-lock.mjs` to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ## Granola: meeting notes that match your filters
 

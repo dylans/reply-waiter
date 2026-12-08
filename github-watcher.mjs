@@ -3,7 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { claimLock, releaseLock } from './process-lock.mjs';
+import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import {
   applyClaim,
   emptyShare,
@@ -37,13 +39,14 @@ const stateDir = () =>
 const configPath = () =>
   process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json');
 
-export function readConfig(file = configPath()) {
-  const config = fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null;
-  if (!config || !Array.isArray(config.repos) || config.repos.length === 0) {
+export function readConfig(file = configPath(), profile = null) {
+  const config = (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? {};
+  const repos = Array.isArray(config.repos) && config.repos.length > 0 ? config.repos : (profile?.repos ?? []);
+  if (repos.length === 0) {
     return null;
   }
   return {
-    repos: config.repos,
+    repos,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -431,10 +434,55 @@ export const currentBranch = (cwd, run = execFileSync) => {
   }
 };
 
+const fieldKinds = { feedback: 'feedback', attention: 'attention', toReview: 'review', closed: 'closed' };
+
+const offSummary = (field, entry) => {
+  if (field === 'feedback') {
+    return summarizeFeedback(entry.items ?? []);
+  }
+  if (field === 'attention') {
+    return (entry.reasons ?? []).join('; ');
+  }
+  if (field === 'closed') {
+    return entry.merged ? 'merged' : 'closed without merging';
+  }
+  return `by ${login(entry.pull)}, ${entry.reason}`;
+};
+
+export function classify(share, { scope, profile }) {
+  if (!profile) {
+    return { ...splitBatched(share, scope), off: [] };
+  }
+  const wakeNow = { ...emptyShare(), notices: share.notices ?? [] };
+  const batched = emptyShare();
+  const off = [];
+  for (const [field, kind] of Object.entries(fieldKinds)) {
+    for (const entry of share[field] ?? []) {
+      const outsideReviewers = field === 'toReview' && profile.reviewAuthors && !profile.reviewAuthors.includes(login(entry.pull));
+      const mode = outsideReviewers ? 'off' : (modeFor(profile, kind) ?? (field === 'closed' && scope ? 'batch' : 'wake'));
+      if (mode === 'off') {
+        off.push({ kind, key: pullKey(entry.repo, entry.pull.number), summary: offSummary(field, entry) });
+      } else {
+        (mode === 'batch' ? batched : wakeNow)[field].push(entry);
+      }
+    }
+  }
+  return { now: wakeNow, batched, off };
+}
+
+export function muteLine(share) {
+  const kinds = Object.entries(fieldKinds)
+    .filter(([field]) => (share[field] ?? []).length > 0)
+    .map(([, kind]) => kind);
+  return kinds.length > 0
+    ? `Not worth a wake? Run node ~/.claude/hooks/github-watcher.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
+    : null;
+}
+
 const routedKeys = share =>
   [...new Set(['feedback', 'attention', 'closed'].flatMap(field => share[field].map(({ repo, pull }) => pullKey(repo, pull.number))))];
 
-export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs }) {
+export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null }) {
   const claims = store.claims();
   const sessions = store.sessions();
   const shares = routeResult(result, { claims, sessions, starter: session, now, scope });
@@ -444,7 +492,8 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   let own = emptyShare();
   const sent = [];
   for (const [target, share] of shares) {
-    const { now: wakeNow, batched } = splitBatched(share, scope);
+    const { now: wakeNow, batched, off } = classify(share, { scope, profile });
+    recordOff(store.dir, off, now);
     store.addBatch(target, batched, now);
     if (target === session) {
       own = wakeNow;
@@ -530,6 +579,37 @@ if (runsAsScript && process.argv[2] === 'claim') {
   process.exit(0);
 }
 
+if (runsAsScript && process.argv[2] === 'setup') {
+  const prompt = readline.createInterface({ input: process.stdin, output: process.stdout });
+  process.stdout.write(`${presetTable()}\n\n`);
+  try {
+    const profile = await runSetup(question => prompt.question(`${question}\n> `));
+    process.stdout.write(`Saved ${profilePath()}: ${JSON.stringify(profile)}\n`);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  } finally {
+    prompt.close();
+  }
+  process.exit();
+}
+
+if (runsAsScript && process.argv[2] === 'mute') {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
+
+if (runsAsScript && process.argv[2] === 'digest') {
+  const lines = digestLines(stateDir());
+  process.stdout.write(`${lines.length > 0 ? lines.join('\n') : 'Nothing was switched off in the last 7 days.'}\n`);
+  process.exit(0);
+}
+
 if (runsAsScript && process.argv[2] === 'handled') {
   const [, , , key, sha] = process.argv;
   if (!key || !sha) {
@@ -540,8 +620,9 @@ if (runsAsScript && process.argv[2] === 'handled') {
   process.exit(0);
 }
 
-if (runsAsScript && !['post', 'claim', 'handled'].includes(process.argv[2])) {
-  const found = readConfig();
+if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest'].includes(process.argv[2])) {
+  const profile = readProfile();
+  const found = readConfig(configPath(), profile);
   if (!found) {
     process.exit(0);
   }
@@ -587,8 +668,10 @@ if (runsAsScript && !['post', 'claim', 'handled'].includes(process.argv[2])) {
     while (me && Date.now() < giveUpAt) {
       const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(() => null);
       if (result) {
-        const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString() });
-        const message = wakeMessage(own);
+        const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
+        const wake = wakeMessage(own);
+        const hint = profile && wake ? muteLine(own) : null;
+        const message = wake && hint ? `${wake}\n${hint}` : wake;
         const repeated = message !== null && message === result.state.lastMessage;
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
         if (message && !repeated) {

@@ -97,6 +97,7 @@ export function routingStore(dir) {
   const unread = ({ except, now, sessions, waitMs }) => (session, entry) =>
     session === except || (isLive(sessions, session, now) && Date.parse(now) - Date.parse(entry.queuedAt ?? 0) <= waitMs);
   return {
+    dir,
     claims: () => readJson(claimsFile, {}),
     saveClaims: claims => writeJson(claimsFile, claims),
     sessions: () => readJson(sessionsFile, {}),
