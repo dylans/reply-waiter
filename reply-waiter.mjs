@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { readHookInput, safeName, stateFiles, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -834,74 +835,32 @@ const stateDir = () =>
   process.env.REPLY_WAITER_STATE_DIR ??
   path.join(os.homedir(), '.cache', 'reply-waiter');
 
-const safe = value => String(value).replace(/[^\w-]/g, '_');
+const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 
-const sessionFile = sessionId =>
-  path.join(stateDir(), `session-${safe(sessionId)}.json`);
+const lockFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.lock' });
+
+const markerFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}' });
 
 export function rememberAgentComment(sessionId, commentId) {
   if (!commentId) {
     return;
   }
-  fs.mkdirSync(stateDir(), { recursive: true });
   const ids = readAgentComments(sessionId);
   if (!ids.includes(commentId)) {
-    fs.writeFileSync(
-      sessionFile(sessionId),
-      JSON.stringify([...ids, commentId].slice(-500)),
-    );
+    jsonFiles().writeJson('session', sessionId, [...ids, commentId].slice(-500));
   }
 }
 
 export function readAgentComments(sessionId) {
-  try {
-    const ids = JSON.parse(fs.readFileSync(sessionFile(sessionId), 'utf8'));
-    return Array.isArray(ids) ? ids : [];
-  } catch {
-    return [];
-  }
+  return jsonFiles().readList('session', sessionId);
 }
 
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
+const waitId = (sessionId, thread) => `${safeName(sessionId)}-${thread.service}-${safeName(thread.threadId)}`;
 
-const claim = lock => {
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
-    const holder = Number(fs.readFileSync(lock, 'utf8'));
-    if (holder && holder !== process.pid && isRunning(holder)) {
-      return false;
-    }
-    fs.writeFileSync(lock, String(process.pid));
-    return true;
-  }
-};
-
-const noticeFile = (sessionId, service) =>
-  path.join(stateDir(), `notice-${safe(sessionId)}-${service}`);
-
-const claimOnce = file => {
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, new Date().toISOString(), { flag: 'wx' });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const readStdin = () => parsed(fs.readFileSync(0, 'utf8') || '{}') ?? {};
+const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const input = readStdin();
+  const input = readHookInput();
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
@@ -912,9 +871,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (watched && wakeAt) {
     const token = accessToken(wakeAt);
     if (!token) {
-      if (claimOnce(noticeFile(sessionId, 'wake'))) {
-        process.stderr.write(missingWakeSignInNotice(wakeAt));
-        process.exit(2);
+      if (claimNotice(sessionId, 'wake')) {
+        wakeSession(missingWakeSignInNotice(wakeAt));
       }
       process.exit(0);
     }
@@ -925,8 +883,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       giveUpAt: Date.now() + giveUpAfterMs,
     }).catch(() => null);
     if (change) {
-      process.stderr.write(`${changeMessage(change)}\n`);
-      process.exit(2);
+      wakeSession(changeMessage(change));
     }
     process.exit(0);
   }
@@ -938,17 +895,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (wakeUrl && wakeServices.has(thread.service)) {
     const token = accessToken(wakeUrl);
     if (!token) {
-      if (claimOnce(noticeFile(sessionId, 'wake'))) {
-        process.stderr.write(missingWakeSignInNotice(wakeUrl));
-        process.exit(2);
+      if (claimNotice(sessionId, 'wake')) {
+        wakeSession(missingWakeSignInNotice(wakeUrl));
       }
       process.exit(0);
     }
-    const lock = path.join(
-      stateDir(),
-      `wait-${safe(sessionId)}-${thread.service}-${safe(thread.threadId)}.lock`,
-    );
-    if (!claim(lock)) {
+    if (!lockFiles().claimLock('wait', waitId(sessionId, thread))) {
       process.exit(0);
     }
     const reply = await waitThroughWake({
@@ -958,26 +910,20 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       agentCommentIds: () => readAgentComments(sessionId),
       giveUpAt: Date.now() + giveUpAfterMs,
     }).catch(() => null);
-    fs.rmSync(lock, { force: true });
+    lockFiles().releaseLock('wait', waitId(sessionId, thread));
     if (reply) {
-      process.stderr.write(`${wakeMessage(thread, reply)}\n`);
-      process.exit(2);
+      wakeSession(wakeMessage(thread, reply));
     }
     process.exit(0);
   }
   const credential = serviceCredential(thread.service);
   if (!credential) {
-    if (claimOnce(noticeFile(sessionId, thread.service))) {
-      process.stderr.write(missingKeyNotice(thread.service));
-      process.exit(2);
+    if (claimNotice(sessionId, thread.service)) {
+      wakeSession(missingKeyNotice(thread.service));
     }
     process.exit(0);
   }
-  const lock = path.join(
-    stateDir(),
-    `wait-${safe(sessionId)}-${thread.service}-${safe(thread.threadId)}.lock`,
-  );
-  if (!claim(lock)) {
+  if (!lockFiles().claimLock('wait', waitId(sessionId, thread))) {
     process.exit(0);
   }
   const reply = await waitForReply({
@@ -986,9 +932,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     agentCommentIds: () => readAgentComments(sessionId),
     giveUpAt: Date.now() + giveUpAfterMs,
   });
-  fs.rmSync(lock, { force: true });
+  lockFiles().releaseLock('wait', waitId(sessionId, thread));
   if (reply) {
-    process.stderr.write(`${wakeMessage(thread, reply)}\n`);
-    process.exit(2);
+    wakeSession(wakeMessage(thread, reply));
   }
 }

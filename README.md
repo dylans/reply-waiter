@@ -24,7 +24,10 @@ Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems
 ```bash
 mkdir -p ~/.claude/hooks
 cp reply-waiter.mjs ~/.claude/hooks/
+cp -R wake-engine ~/.claude/hooks/
 ```
+
+Every hook imports the shared engine from `./wake-engine/index.mjs` next to it, so copy that folder wherever the hooks go. See [The wake engine](#the-wake-engine).
 
 Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code. For Codex, see [Codex](#codex).
 
@@ -112,6 +115,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 ```bash
 mkdir -p ~/.codex/hooks
 cp reply-waiter.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp -R wake-engine ~/.codex/hooks/
 ```
 
 Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` in Codex to review and trust them; Codex skips hooks it hasn't trusted. Tokens are the same Keychain items as above.
@@ -199,7 +203,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and `process-lock.mjs` to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ## Granola: meeting notes that match your filters
 
@@ -217,11 +221,15 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs` and `reply-waiter.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs`, `reply-waiter.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## Optional: a Wake server
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
+
+## The wake engine
+
+`wake-engine/` holds what every waiter here shares, as zero-dependency ES modules that import only each other and `node:` builtins: the process lock, per-session state files, a session's scope from its transcript, claims and hand-offs, the one-decider marker, the takeover timer, and the asyncRewake and `UserPromptSubmit` helpers. The hooks reach it by the relative path `./wake-engine/index.mjs`, so a folder with the hook files and the `wake-engine` folder runs with no `node_modules`. Its API is in [wake-engine/README.md](wake-engine/README.md).
 
 ## Checking it
 

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { claimLock, releaseLock } from './process-lock.mjs';
+import { claimLock, readHookInput, releaseLock, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import {
   applyClaim,
@@ -267,14 +267,6 @@ export const reposForSession = (repos, slug) =>
 
 const repoKey = slug => slug.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
-const readHookInput = () => {
-  try {
-    return parsed(fs.readFileSync(0, 'utf8')) ?? {};
-  } catch {
-    return {};
-  }
-};
-
 let stateName = 'github-watcher';
 
 const handledFile = () => path.join(stateDir(), 'github-handled.json');
@@ -483,30 +475,6 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
   lines.push('Fix what needs attention, answer the feedback on your pull requests, review the new ones and update the state of anything that closed, as your instructions say.');
   return lines.join('\n');
 }
-
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
-const claim = lock => {
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
-    const holder = Number(fs.readFileSync(lock, 'utf8'));
-    if (holder && holder !== process.pid && isRunning(holder)) {
-      return false;
-    }
-    fs.writeFileSync(lock, String(process.pid));
-    return true;
-  }
-};
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -761,12 +729,12 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
   const waiting = mergeShares(store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
   if (!isEmptyShare(waiting)) {
-    process.stderr.write(`${wakeMessage(waiting)}\n`);
-    process.exit(2);
+    wakeSession(wakeMessage(waiting));
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
-  if (!claim(lock)) {
+  fs.mkdirSync(stateDir(), { recursive: true });
+  if (!claimLock(lock)) {
     const own = path.join(stateDir(), `github-session-${repoKey(session)}.lock`);
     if (!claimLock(own)) {
       process.exit(0);
@@ -775,8 +743,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
       const share = await waitForOwn({ store, session, giveUpAt: Date.now() + giveUpAfterMs });
       if (share) {
         releaseLock(own);
-        process.stderr.write(`${wakeMessage(share)}\n`);
-        process.exit(2);
+        wakeSession(wakeMessage(share));
       }
     } finally {
       releaseLock(own);
@@ -797,14 +764,13 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         const repeated = message !== null && message === result.state.lastMessage;
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
         if (message && !repeated) {
-          fs.rmSync(lock, { force: true });
-          process.stderr.write(`${message}\n`);
-          process.exit(2);
+          releaseLock(lock);
+          wakeSession(message);
         }
       }
       await pauseFor(config.pollSeconds * 1000);
     }
   } finally {
-    fs.rmSync(lock, { force: true });
+    releaseLock(lock);
   }
 }

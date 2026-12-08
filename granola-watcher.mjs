@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { keychainSecret } from './reply-waiter.mjs';
+import { claimLock, releaseLock, wakeSession } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
@@ -122,30 +123,6 @@ export async function check({ config, key, state, now = () => new Date().toISOSt
   };
 }
 
-const isRunning = pid => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-};
-
-const claim = lock => {
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
-  try {
-    fs.writeFileSync(lock, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch {
-    const holder = Number(fs.readFileSync(lock, 'utf8'));
-    if (holder && holder !== process.pid && isRunning(holder)) {
-      return false;
-    }
-    fs.writeFileSync(lock, String(process.pid));
-    return true;
-  }
-};
-
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -155,7 +132,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
-  if (!claim(lock)) {
+  fs.mkdirSync(stateDir(), { recursive: true });
+  if (!claimLock(lock)) {
     process.exit(0);
   }
   try {
@@ -166,14 +144,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         writeState(result.state);
         const message = wakeMessage(result.matches);
         if (message) {
-          fs.rmSync(lock, { force: true });
-          process.stderr.write(`${message}\n`);
-          process.exit(2);
+          releaseLock(lock);
+          wakeSession(message);
         }
       }
       await pauseFor(config.pollSeconds * 1000);
     }
   } finally {
-    fs.rmSync(lock, { force: true });
+    releaseLock(lock);
   }
 }

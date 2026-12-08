@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claimLock, releaseLock } from './process-lock.mjs';
+import { readHookInput, stateFiles } from './wake-engine/index.mjs';
 import {
   firstReply,
   missingKeyNotice,
@@ -23,31 +23,21 @@ const scriptPath = new URL(import.meta.url).pathname;
 
 export const queueMode = (env = process.env) => env.REPLY_WAITER_CODEX_MODE === 'queue';
 
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
 const stateDir = () =>
   process.env.REPLY_WAITER_STATE_DIR ??
   path.join(os.homedir(), '.cache', 'reply-waiter');
 
-const safe = value => String(value).replace(/[^\w-]/g, '_');
+const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 
-const pendingFile = sessionId =>
-  path.join(stateDir(), `codex-pending-${safe(sessionId)}.json`);
+const markerFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}' });
+
+const workerFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.pid' });
 
 export function readPending(sessionId) {
-  return parsed(fs.existsSync(pendingFile(sessionId)) ? fs.readFileSync(pendingFile(sessionId), 'utf8') : '[]') ?? [];
+  return jsonFiles().readJson('codex-pending', sessionId, []);
 }
 
-const writePending = (sessionId, threads) => {
-  fs.mkdirSync(stateDir(), { recursive: true });
-  fs.writeFileSync(pendingFile(sessionId), JSON.stringify(threads));
-};
+const writePending = (sessionId, threads) => jsonFiles().writeJson('codex-pending', sessionId, threads);
 
 export function addPending(sessionId, thread) {
   const others = readPending(sessionId).filter(
@@ -100,30 +90,11 @@ export async function nextReply({
 
 export const continueWith = reason => JSON.stringify({ decision: 'block', reason });
 
-const readStdin = () => parsed(fs.readFileSync(0, 'utf8') || '{}') ?? {};
+const claimNotice = (sessionId, service) => markerFiles().claimOnce('codex-notice', `${sessionId}-${service}`, '');
 
-const noticeFile = (sessionId, service) =>
-  path.join(stateDir(), `codex-notice-${safe(sessionId)}-${service}`);
+const readSent = sessionId => jsonFiles().readJson('codex-sent', sessionId, {});
 
-const claimOnce = file => {
-  try {
-    fs.mkdirSync(stateDir(), { recursive: true });
-    fs.writeFileSync(file, '', { flag: 'wx' });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const sentFile = sessionId => path.join(stateDir(), `codex-sent-${safe(sessionId)}.json`);
-
-const readSent = sessionId =>
-  parsed(fs.existsSync(sentFile(sessionId)) ? fs.readFileSync(sentFile(sessionId), 'utf8') : '{}') ?? {};
-
-const writeSent = (sessionId, sent) => {
-  fs.mkdirSync(stateDir(), { recursive: true });
-  fs.writeFileSync(sentFile(sessionId), JSON.stringify(sent));
-};
+const writeSent = (sessionId, sent) => jsonFiles().writeJson('codex-sent', sessionId, sent);
 
 export const queueMessage = (thread, reply) =>
   [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
@@ -162,14 +133,9 @@ export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueu
   return 'accepted';
 }
 
-const lockFile = sessionId => path.join(stateDir(), `codex-worker-${safe(sessionId)}.pid`);
+export const claimWorker = (sessionId, pid = process.pid) => workerFiles().claimLock('codex-worker', sessionId, pid);
 
-export function claimWorker(sessionId, pid = process.pid) {
-  fs.mkdirSync(stateDir(), { recursive: true });
-  return claimLock(lockFile(sessionId), pid);
-}
-
-const releaseWorker = sessionId => releaseLock(lockFile(sessionId));
+const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', sessionId);
 
 const startWorker = sessionId => {
   spawn(process.execPath, [scriptPath, 'watch', sessionId], { detached: true, stdio: 'ignore' }).unref();
@@ -220,7 +186,7 @@ async function onStop(sessionId) {
   const missing = [...new Set(threads.map(thread => thread.service))].filter(
     service => !serviceCredential(service),
   );
-  const unannounced = missing.filter(service => claimOnce(noticeFile(sessionId, service)));
+  const unannounced = missing.filter(service => claimNotice(sessionId, service));
   if (unannounced.length > 0) {
     process.stdout.write(continueWith(unannounced.map(missingKeyNotice).join('\n')));
     return;
@@ -246,7 +212,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await watch(process.argv[3]);
     process.exit(0);
   }
-  const input = readStdin();
+  const input = readHookInput();
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }

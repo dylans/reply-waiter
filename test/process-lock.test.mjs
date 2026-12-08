@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { claimLock, releaseLock } from '../process-lock.mjs';
+import { claimLock, releaseLock } from '../wake-engine/lock.mjs';
 
-const lockModule = new URL('../process-lock.mjs', import.meta.url).href;
+const lockModule = new URL('../wake-engine/lock.mjs', import.meta.url).href;
 
 const withLockFile = async run => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'process-lock-'));

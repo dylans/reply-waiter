@@ -1,165 +1,72 @@
-import fs from 'node:fs';
 import path from 'node:path';
+import {
+  claimIdleMs,
+  claimItem,
+  expireClaims as expireEngineClaims,
+  handOff,
+  isLive as isLiveSession,
+  mailbox,
+  readJsonFile,
+  shareShape,
+  stateFiles,
+  touchSession as touchEngineSession,
+  unreadAfterMs,
+  writeJsonFile,
+} from './wake-engine/index.mjs';
 
-export const claimIdleMs = 24 * 60 * 60 * 1000;
-export const unreadAfterMs = 30 * 60 * 1000;
-
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const readJson = (file, fallback) => (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? fallback;
-
-const writeJson = (file, value) => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const draft = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(draft, JSON.stringify(value, null, 2));
-  fs.renameSync(draft, file);
-};
+export { claimIdleMs, unreadAfterMs };
 
 const fileKey = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 export const pullKey = (repo, number) => `${repo}#${number}`;
 
-export const emptyShare = () => ({ feedback: [], toReview: [], attention: [], closed: [], updates: [], notices: [] });
-
 const shareFields = ['feedback', 'toReview', 'attention', 'closed', 'updates', 'notices'];
 
-export const isEmptyShare = share => shareFields.every(field => (share[field] ?? []).length === 0);
+const shares = shareShape(shareFields);
 
-const partition = (share, keep) => {
-  const kept = emptyShare();
-  const taken = emptyShare();
-  for (const field of shareFields) {
-    for (const entry of share[field] ?? []) {
-      (keep(entry) ? kept : taken)[field].push(entry);
-    }
-  }
-  return { kept, taken };
-};
+export const emptyShare = shares.empty;
 
-const stamped = (share, at) =>
-  Object.fromEntries(shareFields.map(field => [field, (share[field] ?? []).map(entry => ({ ...entry, queuedAt: entry.queuedAt ?? at }))]));
+export const isEmptyShare = shares.isEmpty;
 
-export const mergeShares = (...shares) =>
-  shares.reduce(
-    (all, share) => ({
-      feedback: [...all.feedback, ...(share?.feedback ?? [])],
-      toReview: [...all.toReview, ...(share?.toReview ?? [])],
-      attention: [...all.attention, ...(share?.attention ?? [])],
-      closed: [...all.closed, ...(share?.closed ?? [])],
-      updates: [...all.updates, ...(share?.updates ?? [])],
-      notices: [...all.notices, ...(share?.notices ?? [])],
-    }),
-    emptyShare(),
-  );
+export const mergeShares = shares.merge;
 
 export function routingStore(dir) {
   const claimsFile = path.join(dir, 'github-claims.json');
   const boundFile = path.join(dir, 'github-bound.json');
   const sessionsFile = path.join(dir, 'github-sessions.json');
-  const shareFile = (kind, session) => path.join(dir, `github-${kind}-${fileKey(session)}.json`);
-  const take = kind => session => {
-    const file = shareFile(kind, session);
-    const share = readJson(file, null);
-    fs.rmSync(file, { force: true });
-    return share && !isEmptyShare(share) ? mergeShares(share) : null;
-  };
-  const add = kind => (session, share, at = new Date().toISOString()) => {
-    if (isEmptyShare(share)) {
-      return;
-    }
-    const file = shareFile(kind, session);
-    writeJson(file, { ...mergeShares(readJson(file, emptyShare()), stamped(share, at)), session });
-  };
-  const takeFrom = (file, keep) => {
-    const stored = readJson(file, null);
-    if (!stored) {
-      return emptyShare();
-    }
-    const { kept, taken } = partition(stored, entry => keep(stored.session, entry));
-    if (isEmptyShare(kept)) {
-      fs.rmSync(file, { force: true });
-    } else if (!isEmptyShare(taken)) {
-      writeJson(file, { ...kept, session: stored.session });
-    }
-    return taken;
-  };
-  const storedFiles = kind =>
-    fs.existsSync(dir)
-      ? fs
-          .readdirSync(dir)
-          .filter(name => name.startsWith(`github-${kind}-`) && name.endsWith('.json'))
-          .map(name => path.join(dir, name))
-      : [];
-  const unread = ({ except, now, sessions, waitMs }) => (session, entry) =>
-    session === except || (isLive(sessions, session, now) && Date.parse(now) - Date.parse(entry.queuedAt ?? 0) <= waitMs);
+  const box = mailbox({ files: stateFiles({ dir, pattern: 'github-{kind}-{id}.json', idName: fileKey }), fields: shareFields });
   return {
     dir,
-    claims: () => readJson(claimsFile, {}),
-    saveClaims: claims => writeJson(claimsFile, claims),
-    bound: () => readJson(boundFile, {}),
-    saveBound: bound => writeJson(boundFile, bound),
-    sessions: () => readJson(sessionsFile, {}),
-    saveSessions: sessions => writeJson(sessionsFile, sessions),
-    takePending: take('pending'),
-    addPending: add('pending'),
-    takeBatch: take('batch'),
-    addBatch: add('batch'),
-    takeUnread: context =>
-      mergeShares(...['pending', 'batch'].flatMap(kind => storedFiles(kind).map(file => takeFrom(file, unread(context))))),
-    takeDueBatch: (session, { now, waitMs }) =>
-      takeFrom(shareFile('batch', session), (_, entry) => Date.parse(now) - Date.parse(entry.queuedAt ?? 0) <= waitMs),
+    claims: () => readJsonFile(claimsFile, {}),
+    saveClaims: claims => writeJsonFile(claimsFile, claims),
+    bound: () => readJsonFile(boundFile, {}),
+    saveBound: bound => writeJsonFile(boundFile, bound),
+    sessions: () => readJsonFile(sessionsFile, {}),
+    saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
+    takePending: session => box.take('pending', session),
+    addPending: (session, share, at) => box.add('pending', session, share, at),
+    takeBatch: session => box.take('batch', session),
+    addBatch: (session, share, at) => box.add('batch', session, share, at),
+    takeUnread: ({ except, now, sessions, waitMs }) =>
+      box.takeUnread({ kinds: ['pending', 'batch'], except, now, waitMs, isLive: session => isLive(sessions, session, now) }),
+    takeDueBatch: (session, { now, waitMs }) => box.takeDue('batch', session, { now, waitMs }),
   };
 }
 
 export function touchSession(sessions, session, { at, repo, branch }) {
-  const before = sessions[session] ?? { commented: [] };
-  return {
-    ...sessions,
-    [session]: {
-      ...before,
-      seenAt: at,
-      repo: repo ?? before.repo ?? null,
-      branch: branch ?? before.branch ?? null,
-      commented: before.commented ?? [],
-    },
-  };
+  const touched = touchEngineSession(sessions, session, { at, repo, branch });
+  return { ...touched, [session]: { ...touched[session], commented: touched[session].commented ?? [] } };
 }
 
-export const isLive = (sessions, session, now, since) =>
-  Date.parse(now) - Date.parse(sessions[session]?.seenAt ?? since ?? 0) <= claimIdleMs;
+export const isLive = (sessions, session, now, since) => isLiveSession(sessions, session, now, since);
 
-export function applyClaim(claims, { key, session, branch, at }) {
-  const previous = claims[key]?.session ?? null;
-  return {
-    claims: { ...claims, [key]: { session, branch: branch ?? claims[key]?.branch ?? null, at } },
-    displaced: previous && previous !== session ? previous : null,
-  };
-}
+export const applyClaim = (claims, { key, session, branch, at }) => claimItem(claims, key, { session, branch, at });
 
-export function moveClaimsOnPush(claims, { repo, branch, session, at }) {
-  const moved = [];
-  const next = { ...claims };
-  for (const [key, claim] of Object.entries(claims)) {
-    if (claim.session !== session && claim.branch && claim.branch === branch && key.startsWith(`${repo}#`)) {
-      next[key] = { ...claim, session, at };
-      moved.push({ key, from: claim.session });
-    }
-  }
-  return { claims: next, moved };
-}
+export const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
+  handOff(claims, { session, at, matches: (key, claim) => Boolean(claim.branch) && claim.branch === branch && key.startsWith(`${repo}#`) });
 
-export function expireClaims(claims, { closedKeys = [], sessions, now }) {
-  const closed = new Set(closedKeys);
-  return Object.fromEntries(
-    Object.entries(claims).filter(([key, claim]) => !closed.has(key) && isLive(sessions, claim.session, now, claim.at)),
-  );
-}
+export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
+  expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
 
 export function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope }) {
   const claim = claims[key];
@@ -266,6 +173,14 @@ const outputOf = input => {
   const parts = [];
   visitStrings(input.tool_response, text => parts.push(text));
   return parts.join('\n');
+};
+
+const parsed = text => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 };
 
 const argsOf = input =>
