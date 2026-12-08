@@ -11,6 +11,16 @@
             "timeout": 86400
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/github-watcher.mjs\" post",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "Stop": [

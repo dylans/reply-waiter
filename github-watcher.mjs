@@ -3,6 +3,20 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claimLock, releaseLock } from './process-lock.mjs';
+import {
+  applyClaim,
+  emptyShare,
+  expireClaims,
+  isEmptyShare,
+  mergeShares,
+  movedNotice,
+  pullKey,
+  recordToolUse,
+  routeResult,
+  routingStore,
+  touchSession,
+} from './github-routing.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -251,7 +265,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const key = `${repo}#${pull.number}`;
       if (config.watchOwnPullRequests && login(pull) === me) {
         openNow.add(key);
-        nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title };
+        nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
         const items = [
           ...gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`),
@@ -325,7 +339,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     delete nextState.ownOpen[key];
     const detail = gh(`repos/${own.repo}/pulls/${own.number}`)[0];
     if (detail?.state === 'closed') {
-      closed.push({ repo: own.repo, pull: { number: own.number, title: own.title }, merged: Boolean(detail.merged_at) });
+      closed.push({
+        repo: own.repo,
+        pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } },
+        merged: Boolean(detail.merged_at),
+      });
     }
   }
   return { feedback, toReview, attention, closed, state: nextState };
@@ -336,8 +354,14 @@ export const isRecent = (pull, nowIso, hours) =>
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 
-export function wakeMessage({ feedback, toReview, attention = [], closed = [] }) {
+export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [] }) {
   const lines = [];
+  if (notices.length > 0) {
+    lines.push('GitHub: pull requests now followed by another session:');
+    for (const { text } of notices) {
+      lines.push(`- ${text}`);
+    }
+  }
   if (closed.length > 0) {
     lines.push('GitHub: your pull requests that closed:');
     for (const { repo, pull, merged } of closed) {
@@ -395,7 +419,100 @@ const claim = lock => {
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'handled') {
+export const currentBranch = (cwd, run = execFileSync) => {
+  try {
+    const branch = run('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return branch && branch !== 'HEAD' ? branch : null;
+  } catch {
+    return null;
+  }
+};
+
+export function deliver({ result, store, session, now }) {
+  const claims = store.claims();
+  const sessions = store.sessions();
+  const shares = routeResult(result, { claims, sessions, starter: session, now });
+  store.saveClaims(
+    expireClaims(claims, { closedKeys: result.closed.map(({ repo, pull }) => pullKey(repo, pull.number)), sessions, now }),
+  );
+  let own = emptyShare();
+  for (const [target, share] of shares) {
+    if (target === session) {
+      own = share;
+    } else {
+      store.addPending(target, share);
+    }
+  }
+  return mergeShares(own, store.takePending(session) ?? emptyShare());
+}
+
+export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, everyMs = 15000, clock = Date.now }) {
+  while (clock() < giveUpAt) {
+    const share = store.takePending(session);
+    if (share) {
+      return share;
+    }
+    await pause(everyMs);
+  }
+  return null;
+}
+
+export function verifyClaim(gh, me, repo, number) {
+  const pull = gh(`repos/${repo}/pulls/${number}`)[0];
+  if (!pull) {
+    return `${repo}#${number} was not found`;
+  }
+  if (login(pull) !== me) {
+    return `${repo}#${number} is ${login(pull)}'s pull request; only your own can be claimed`;
+  }
+  return null;
+}
+
+const runsAsScript = import.meta.url === `file://${process.argv[1]}`;
+const repoOfFolder = folders => cwd => sessionRepo(cwd) ?? folderRepo(cwd, folders);
+
+if (runsAsScript && process.argv[2] === 'post') {
+  const input = readHookInput();
+  if (/^(Bash|shell|local_shell|exec_command)$/i.test(input.tool_name ?? '')) {
+    recordToolUse(input, {
+      store: routingStore(stateDir()),
+      now: () => new Date().toISOString(),
+      branchOf: currentBranch,
+      repoOf: repoOfFolder(readConfig()?.folders ?? {}),
+    });
+  }
+  process.exit(0);
+}
+
+if (runsAsScript && process.argv[2] === 'claim') {
+  const [, , , target, flag, sessionArg] = process.argv;
+  const match = /^([^\s#]+\/[^\s#]+)#(\d+)$/.exec(target ?? '');
+  const config = readConfig();
+  if (!match || !config) {
+    process.stderr.write('usage: github-watcher.mjs claim owner/repo#123 [--session <id>]\n');
+    process.exit(1);
+  }
+  const [, repo, number] = match;
+  const gh = makeGh(config);
+  const problem = verifyClaim(gh, gh('user')[0]?.login, repo, Number(number));
+  if (problem) {
+    process.stderr.write(`${problem}\n`);
+    process.exit(1);
+  }
+  if (flag === '--session' && sessionArg) {
+    const store = routingStore(stateDir());
+    const key = pullKey(repo, Number(number));
+    const result = applyClaim(store.claims(), { key, session: sessionArg, branch: null, at: new Date().toISOString() });
+    store.saveClaims(result.claims);
+    if (result.displaced) {
+      store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, sessionArg)] });
+    }
+  }
+  process.stdout.write(`claimed ${repo}#${number}\n`);
+  process.exit(0);
+}
+
+if (runsAsScript && process.argv[2] === 'handled') {
   const [, , , key, sha] = process.argv;
   if (!key || !sha) {
     process.stderr.write('usage: github-watcher.mjs handled owner/repo#123 <head sha>\n');
@@ -405,7 +522,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'hand
   process.exit(0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (runsAsScript && !['post', 'claim', 'handled'].includes(process.argv[2])) {
   const found = readConfig();
   if (!found) {
     process.exit(0);
@@ -418,9 +535,31 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   const config = { ...found, repos };
+  const session = input.session_id ?? 'session';
+  const store = routingStore(stateDir());
+  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
+  const waiting = store.takePending(session) ?? emptyShare();
+  if (!isEmptyShare(waiting)) {
+    process.stderr.write(`${wakeMessage(waiting)}\n`);
+    process.exit(2);
+  }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
   if (!claim(lock)) {
+    const own = path.join(stateDir(), `github-session-${repoKey(session)}.lock`);
+    if (!claimLock(own)) {
+      process.exit(0);
+    }
+    try {
+      const share = await waitForOwn({ store, session, giveUpAt: Date.now() + giveUpAfterMs });
+      if (share) {
+        releaseLock(own);
+        process.stderr.write(`${wakeMessage(share)}\n`);
+        process.exit(2);
+      }
+    } finally {
+      releaseLock(own);
+    }
     process.exit(0);
   }
   try {
@@ -430,7 +569,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     while (me && Date.now() < giveUpAt) {
       const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(() => null);
       if (result) {
-        const message = wakeMessage(result);
+        const own = deliver({ result, store, session, now: new Date().toISOString() });
+        const message = wakeMessage(own);
         const repeated = message !== null && message === result.state.lastMessage;
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
         if (message && !repeated) {

@@ -132,6 +132,18 @@ The hooks that wake a session when someone answers an agent's question or assign
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
 
+### Routing: each pull request wakes the session that opened it
+
+Several sessions often work in one repository at once. Each of your pull requests wakes the session that opened it, not whichever session happened to start the watcher:
+
+- When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
+- The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
+- A session that didn't start the watcher waits for its own events only, and wakes when one arrives.
+- `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. A `git push` of the pull request's branch from another session moves the claim too. The session that loses a claim is told.
+- Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
+
+GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
+
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
 Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
@@ -148,7 +160,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
-Then copy `github-watcher.mjs` to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs` and `process-lock.mjs` to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ## Granola: meeting notes that match your filters
 
