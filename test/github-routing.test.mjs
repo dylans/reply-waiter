@@ -225,3 +225,73 @@ test('a session waiter wakes on its own pending events and gives up at its deadl
   const none = await waitForOwn({ store, session: 'b', giveUpAt: time + 20000, pause, everyMs: 15000, clock: () => time });
   assert.equal(none, null);
 });
+
+const noEvents = () => ({ feedback: [], toReview: [], attention: [], closed: [] });
+
+const event = (number, ref, extra = {}) => ({ repo: 'acme/app', pull: pull(number, 'me', `h${number}`, ref), ...extra });
+
+const at = minutes => new Date(Date.parse('2026-12-08T10:00:00Z') + minutes * 60 * 1000).toISOString();
+
+test('an item routed to a session that leaves it unread for 30 minutes is taken over by the starting session', () => {
+  const store = fresh();
+  recordToolUse(tool('b', 'gh pr create --fill', 'https://github.com/acme/app/pull/1\n', '/work/b'), deps(store, at(0)));
+  deliver({ result: { ...noEvents(), feedback: [event(1, 'feat-b', { items: [review('sam', at(1))] })] }, store, session: 'a', scope: false, now: at(1) });
+
+  const early = deliver({ result: noEvents(), store, session: 'a', scope: false, now: at(20) });
+  const late = deliver({ result: noEvents(), store, session: 'a', scope: false, now: at(32) });
+
+  assert.deepEqual(early.feedback, []);
+  assert.deepEqual(numbers(late.feedback), [1]);
+  assert.equal(store.takePending('b'), null);
+});
+
+test('an item routed to a session that stops being live is taken over at once', () => {
+  const store = fresh();
+  recordToolUse(tool('b', 'gh pr create --fill', 'https://github.com/acme/app/pull/1\n', '/work/b'), deps(store, '2026-12-07T10:02:00Z'));
+  deliver({ result: { ...noEvents(), feedback: [event(1, 'feat-b', { items: [review('sam', at(0))] })] }, store, session: 'a', scope: false, now: at(0) });
+
+  const own = deliver({ result: noEvents(), store, session: 'a', scope: false, now: at(3) });
+
+  assert.deepEqual(numbers(own.feedback), [1]);
+});
+
+test('a closure held for the end of a turn is delivered after 30 minutes when the turn never ends', () => {
+  const store = fresh();
+  const held = deliver({ result: { ...noEvents(), closed: [event(5, 'feat-q', { merged: true })] }, store, session: 'a', scope: true, now: at(0) });
+  const later = deliver({ result: noEvents(), store, session: 'a', scope: true, now: at(31) });
+  assert.deepEqual(held.closed, []);
+  assert.deepEqual(numbers(later.closed), [5]);
+});
+
+test('with scope on, the starting session is told in one line what it sent to another session', () => {
+  const store = fresh();
+  store.saveSessions(touchSession({}, 'c', { at: at(0), repo: 'acme/app', branch: 'feat-c' }));
+  deliver({
+    result: { ...noEvents(), feedback: [event(3, 'feat-c', { items: [review('sam', at(1))] })], attention: [event(3, 'feat-c', { reasons: ['failing checks: unit'] })] },
+    store,
+    session: 'a',
+    scope: true,
+    now: at(1),
+  });
+  assert.deepEqual(store.takeBatch('a').notices.map(({ text }) => text), ['acme/app#3 sent to session c']);
+});
+
+test('every event in a mixed batch reaches exactly one session within 30 minutes', () => {
+  const store = fresh();
+  recordToolUse(tool('b', 'gh pr create --fill', 'https://github.com/acme/app/pull/1\n', '/work/b'), deps(store, at(0)));
+  store.saveSessions(touchSession(store.sessions(), 'c', { at: at(0), repo: 'acme/app', branch: 'feat-c' }));
+  const result = {
+    feedback: [event(1, 'feat-b', { items: [review('sam', at(1))] }), event(2, 'feat-z', { items: [review('ana', at(1))] }), event(3, 'feat-c', { items: [review('jo', at(1))] })],
+    attention: [event(1, 'feat-b', { reasons: ['failing checks: unit'] }), event(3, 'feat-c', { reasons: ['merge conflict with the base branch'] })],
+    closed: [event(5, 'feat-q', { merged: true }), event(6, 'feat-c', { merged: false })],
+    toReview: [{ repo: 'acme/app', pull: pull(9, 'sam', 's9', 'feat-c'), reason: 'new' }],
+  };
+  const identity = share =>
+    ['feedback', 'attention', 'closed', 'toReview'].flatMap(field => (share?.[field] ?? []).map(({ repo, pull: { number } }) => `${field}:${repo}#${number}`));
+  const delivered = [
+    ...identity(deliver({ result, store, session: 'a', scope: true, now: at(2) })),
+    ...identity(store.takePending('b')),
+    ...identity(deliver({ result: noEvents(), store, session: 'a', scope: true, now: at(33) })),
+  ];
+  assert.deepEqual([...delivered].sort(), identity(result).sort());
+});

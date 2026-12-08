@@ -17,6 +17,7 @@ import {
   routingStore,
   splitBatched,
   touchSession,
+  unreadAfterMs,
 } from './github-routing.mjs';
 
 const defaultPollSeconds = 300;
@@ -430,7 +431,10 @@ export const currentBranch = (cwd, run = execFileSync) => {
   }
 };
 
-export function deliver({ result, store, session, scope, now }) {
+const routedKeys = share =>
+  [...new Set(['feedback', 'attention', 'closed'].flatMap(field => share[field].map(({ repo, pull }) => pullKey(repo, pull.number))))];
+
+export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs }) {
   const claims = store.claims();
   const sessions = store.sessions();
   const shares = routeResult(result, { claims, sessions, starter: session, now, scope });
@@ -438,16 +442,26 @@ export function deliver({ result, store, session, scope, now }) {
     expireClaims(claims, { closedKeys: result.closed.map(({ repo, pull }) => pullKey(repo, pull.number)), sessions, now }),
   );
   let own = emptyShare();
+  const sent = [];
   for (const [target, share] of shares) {
     const { now: wakeNow, batched } = splitBatched(share, scope);
-    store.addBatch(target, batched);
+    store.addBatch(target, batched, now);
     if (target === session) {
       own = wakeNow;
     } else {
-      store.addPending(target, wakeNow);
+      store.addPending(target, wakeNow, now);
+      if (scope) {
+        sent.push({ key: target, text: `${routedKeys(share).join(', ')} sent to session ${target}` });
+      }
     }
   }
-  return mergeShares(own, store.takePending(session) ?? emptyShare());
+  store.addBatch(session, { ...emptyShare(), notices: sent }, now);
+  return mergeShares(
+    own,
+    store.takePending(session) ?? emptyShare(),
+    store.takeUnread({ except: session, now, sessions, waitMs }),
+    store.takeDueBatch(session, { now, waitMs }),
+  );
 }
 
 export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, everyMs = 15000, clock = Date.now }) {

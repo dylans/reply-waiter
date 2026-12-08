@@ -148,6 +148,8 @@ GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
 
 With `scope` on (the default), a session also hears about your pull requests it's working on without a claim: the one on its current branch, and any it commented on with `gh pr comment`, `gh pr review` or `gh api`. A claim still comes first. A closed or merged pull request waits until the end of the session's next turn instead of waking an idle session. Set `"scope": false` to route by claim only and wake on closures as before.
 
+Nothing routed away is lost. When another session leaves something unread for 30 minutes, or stops being live, the starting session takes it over at its next check. A closure held for the end of a turn is delivered after 30 minutes even if the turn never ends. With scope on, the starting session also gets one line for each session it sent something to, such as "acme/app#3 sent to session c".
+
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
 Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):

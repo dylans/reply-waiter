@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const claimIdleMs = 24 * 60 * 60 * 1000;
+export const unreadAfterMs = 30 * 60 * 1000;
 
 const parsed = text => {
   try {
@@ -26,8 +27,23 @@ export const pullKey = (repo, number) => `${repo}#${number}`;
 
 export const emptyShare = () => ({ feedback: [], toReview: [], attention: [], closed: [], notices: [] });
 
-export const isEmptyShare = share =>
-  ['feedback', 'toReview', 'attention', 'closed', 'notices'].every(field => (share[field] ?? []).length === 0);
+const shareFields = ['feedback', 'toReview', 'attention', 'closed', 'notices'];
+
+export const isEmptyShare = share => shareFields.every(field => (share[field] ?? []).length === 0);
+
+const partition = (share, keep) => {
+  const kept = emptyShare();
+  const taken = emptyShare();
+  for (const field of shareFields) {
+    for (const entry of share[field] ?? []) {
+      (keep(entry) ? kept : taken)[field].push(entry);
+    }
+  }
+  return { kept, taken };
+};
+
+const stamped = (share, at) =>
+  Object.fromEntries(shareFields.map(field => [field, (share[field] ?? []).map(entry => ({ ...entry, queuedAt: entry.queuedAt ?? at }))]));
 
 export const mergeShares = (...shares) =>
   shares.reduce(
@@ -51,13 +67,35 @@ export function routingStore(dir) {
     fs.rmSync(file, { force: true });
     return share && !isEmptyShare(share) ? mergeShares(share) : null;
   };
-  const add = kind => (session, share) => {
+  const add = kind => (session, share, at = new Date().toISOString()) => {
     if (isEmptyShare(share)) {
       return;
     }
     const file = shareFile(kind, session);
-    writeJson(file, mergeShares(readJson(file, emptyShare()), share));
+    writeJson(file, { ...mergeShares(readJson(file, emptyShare()), stamped(share, at)), session });
   };
+  const takeFrom = (file, keep) => {
+    const stored = readJson(file, null);
+    if (!stored) {
+      return emptyShare();
+    }
+    const { kept, taken } = partition(stored, entry => keep(stored.session, entry));
+    if (isEmptyShare(kept)) {
+      fs.rmSync(file, { force: true });
+    } else if (!isEmptyShare(taken)) {
+      writeJson(file, { ...kept, session: stored.session });
+    }
+    return taken;
+  };
+  const storedFiles = kind =>
+    fs.existsSync(dir)
+      ? fs
+          .readdirSync(dir)
+          .filter(name => name.startsWith(`github-${kind}-`) && name.endsWith('.json'))
+          .map(name => path.join(dir, name))
+      : [];
+  const unread = ({ except, now, sessions, waitMs }) => (session, entry) =>
+    session === except || (isLive(sessions, session, now) && Date.parse(now) - Date.parse(entry.queuedAt ?? 0) <= waitMs);
   return {
     claims: () => readJson(claimsFile, {}),
     saveClaims: claims => writeJson(claimsFile, claims),
@@ -67,6 +105,10 @@ export function routingStore(dir) {
     addPending: add('pending'),
     takeBatch: take('batch'),
     addBatch: add('batch'),
+    takeUnread: context =>
+      mergeShares(...['pending', 'batch'].flatMap(kind => storedFiles(kind).map(file => takeFrom(file, unread(context))))),
+    takeDueBatch: (session, { now, waitMs }) =>
+      takeFrom(shareFile('batch', session), (_, entry) => Date.parse(now) - Date.parse(entry.queuedAt ?? 0) <= waitMs),
   };
 }
 
