@@ -10,6 +10,15 @@ The shared parts of hooks that wake a coding agent's session when something it w
 import { claimLock, releaseLock, stateFiles, wakeSession } from './wake-engine/index.mjs';
 ```
 
+Get it from npm, pinned to a version, and copy its `.mjs` files into a `wake-engine` folder next to your hooks:
+
+```bash
+npm install @dylans/wake-engine@0.1.0
+mkdir -p hooks/wake-engine && cp node_modules/@dylans/wake-engine/*.mjs hooks/wake-engine/
+```
+
+A project that runs its hooks from `node_modules` can import `@dylans/wake-engine` directly instead.
+
 ## Process lock
 
 | Export | What it does |

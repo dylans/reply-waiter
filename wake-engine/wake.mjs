@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const asyncRewakeExitCode = 2;
 
@@ -21,4 +22,20 @@ export const promptContext = text =>
 
 export function addPromptContext(text, stdout = process.stdout) {
   stdout.write(promptContext(text));
+}
+
+const realPath = file => {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return null;
+  }
+};
+
+export function isMainModule(moduleUrl, scriptPath = process.argv[1]) {
+  if (!scriptPath) {
+    return false;
+  }
+  const own = realPath(fileURLToPath(moduleUrl));
+  return own !== null && own === realPath(scriptPath);
 }

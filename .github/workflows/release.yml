@@ -1,0 +1,52 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'reply-waiter-v*'
+      - 'wake-engine-v*'
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Use an npm that supports trusted publishing
+        run: npm install --global npm@11
+
+      - name: Test both packages
+        run: npm test
+
+      - name: Find the package this tag releases
+        id: target
+        run: node scripts/release.mjs target "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Write the release notes
+        run: node scripts/release.mjs notes "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+
+      - name: Publish to npm with provenance
+        working-directory: ${{ steps.target.outputs.dir }}
+        run: npm publish --provenance --access public
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_NAME: ${{ steps.target.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.target.outputs.version }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$PACKAGE_NAME $PACKAGE_VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag

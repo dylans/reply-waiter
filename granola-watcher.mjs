@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { keychainSecret } from './reply-waiter.mjs';
-import { claimLock, releaseLock, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, isMainModule, releaseLock, wakeSession } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
@@ -125,7 +125,7 @@ export async function check({ config, key, state, now = () => new Date().toISOSt
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const config = readConfig();
   const key = process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
   if (!config || !key) {

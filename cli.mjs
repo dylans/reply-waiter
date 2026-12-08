@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isMainModule } from './wake-engine/index.mjs';
+
+const packageDir = path.dirname(fileURLToPath(import.meta.url));
+
+export const hookFiles = ['reply-waiter.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'presets.mjs', 'granola-watcher.mjs', 'google-sign-in.mjs'];
+
+export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
+
+export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
+
+export const engineFiles = (from = packageDir) =>
+  fs
+    .readdirSync(path.join(from, 'wake-engine'))
+    .filter(name => name.endsWith('.mjs'))
+    .sort()
+    .map(name => path.join('wake-engine', name));
+
+export function parseInstallArgs(args, home = os.homedir()) {
+  let dir = defaultHooksDir(home);
+  let dryRun = false;
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === '--dry-run') {
+      dryRun = true;
+    } else if (args[index] === '--dir' && args[index + 1]) {
+      dir = path.resolve(args[index + 1]);
+      index += 1;
+    } else {
+      throw new Error(usage);
+    }
+  }
+  return { dir, dryRun };
+}
+
+export function settingsSnippet(dir, { home = os.homedir(), from = packageDir } = {}) {
+  const example = fs.readFileSync(path.join(from, 'settings.example.json'), 'utf8');
+  const quotedForShell = dir.replace(/[\\"$`]/g, character => `\\${character}`);
+  const where = dir === defaultHooksDir(home) ? '$HOME/.claude/hooks' : JSON.stringify(quotedForShell).slice(1, -1);
+  return example.replaceAll('$HOME/.claude/hooks', where).trim();
+}
+
+export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir }) {
+  const files = [...hookFiles, ...engineFiles(from)];
+  if (!dryRun) {
+    fs.mkdirSync(path.join(dir, 'wake-engine'), { recursive: true });
+    for (const file of files) {
+      fs.copyFileSync(path.join(from, file), path.join(dir, file));
+    }
+  }
+  return { dir, files, copied: !dryRun, settings: settingsSnippet(dir, { home, from }) };
+}
+
+export const installReport = ({ dir, files, copied, settings }) =>
+  [
+    `${copied ? 'Copied' : 'Would copy'} to ${dir}:`,
+    ...files.map(file => `  ${file}`),
+    '',
+    'Merge the hooks below into ~/.claude/settings.json yourself, then restart Claude Code. This installer never edits your settings.',
+    settings,
+  ].join('\n');
+
+if (isMainModule(import.meta.url)) {
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    if (command !== 'install') {
+      throw new Error(usage);
+    }
+    process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "name": "@dylans/wake-engine",
+  "version": "0.1.0",
+  "description": "Zero-dependency building blocks for hooks that wake a coding agent's session: a process lock, per-session state files, mailboxes, claims, scope from the transcript, a takeover timer and asyncRewake helpers",
+  "type": "module",
+  "exports": {
+    ".": "./index.mjs",
+    "./*.mjs": "./*.mjs"
+  },
+  "files": [
+    "*.mjs",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dylans/reply-waiter.git",
+    "directory": "wake-engine"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "claude-code",
+    "hooks",
+    "asyncRewake"
+  ],
+  "license": "Apache-2.0"
+}

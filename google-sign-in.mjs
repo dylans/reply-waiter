@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { isMainModule } from './wake-engine/index.mjs';
 
 const scopes = [
   'https://www.googleapis.com/auth/gmail.metadata',
@@ -42,7 +43,7 @@ const waitForCode = server =>
     });
   });
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const file = process.argv[2];
   if (!file) {
     process.stderr.write('Usage: node google-sign-in.mjs <client_secret_….json>\n');

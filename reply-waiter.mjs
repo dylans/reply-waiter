@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readHookInput, safeName, stateFiles, wakeSession } from './wake-engine/index.mjs';
+import { isMainModule, readHookInput, safeName, stateFiles, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -859,7 +859,7 @@ const waitId = (sessionId, thread) => `${safeName(sessionId)}-${thread.service}-
 
 const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   const input = readHookInput();
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);

@@ -21,6 +21,16 @@ Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems
 
 ## Install for Claude Code
 
+From npm, pinned to a version:
+
+```bash
+npx reply-waiter@0.1.0 install
+```
+
+It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. It never edits `~/.claude/settings.json`; you merge the block yourself.
+
+Or copy the files by hand from a checkout:
+
 ```bash
 mkdir -p ~/.claude/hooks
 cp reply-waiter.mjs ~/.claude/hooks/
@@ -230,6 +240,39 @@ If you run a Wake server, which receives Linear, Notion and GitHub webhooks and 
 ## The wake engine
 
 `wake-engine/` holds what every waiter here shares, as zero-dependency ES modules that import only each other and `node:` builtins: the process lock, per-session state files, a session's scope from its transcript, claims and hand-offs, the one-decider marker, the takeover timer, and the asyncRewake and `UserPromptSubmit` helpers. The hooks reach it by the relative path `./wake-engine/index.mjs`, so a folder with the hook files and the `wake-engine` folder runs with no `node_modules`. Its API is in [wake-engine/README.md](wake-engine/README.md).
+
+## Releasing
+
+Two packages are published from this repository, each with its own version, tags and changelog:
+
+| Package | Folder | Tag | Contents |
+|---|---|---|---|
+| `reply-waiter` | `.` | `reply-waiter-v<version>` | The hooks, the `reply-waiter install` command, and a copy of the engine files. |
+| `@dylans/wake-engine` | `wake-engine/` | `wake-engine-v<version>` | The engine alone, for other hook kits to import. |
+
+To release one of them:
+
+```bash
+npm run release -- wake-engine minor --dry-run
+npm run release -- wake-engine minor
+git push origin HEAD wake-engine-v0.2.0
+```
+
+`scripts/release.mjs <package> <patch|minor|major|x.y.z>` bumps that package's `package.json`, adds a section to its `CHANGELOG.md` with every commit since its last tag that touched it, commits `Release <name> <version>` and makes an annotated tag. It pushes nothing. It refuses when the package has no new commits, when the tag exists, or when its `package.json` or `CHANGELOG.md` has uncommitted changes.
+
+Pushing the tag runs `.github/workflows/release.yml`: it runs `npm test`, checks the tag against the package's version, publishes that package to npm through trusted publishing (OIDC, so there is no npm token in the repository) with provenance, and creates a GitHub release whose notes are the changelog section.
+
+### One-time setup on npmjs.com
+
+npm only lets you add a trusted publisher to a package that already exists on the registry (the `npm trust` docs say so outright; the trusted publishers page is silent on it), so the first version of each package is published by hand:
+
+1. Sign in on npmjs.com with two-factor authentication on. The `@dylans` scope has to belong to that account or to an npm organization it owns; otherwise rename `wake-engine/package.json` first.
+2. From a clean checkout of the first release tags, publish each package once: `npm login`, then `npm publish --access public` in the repository root and again in `wake-engine/`. These first versions carry no provenance.
+3. For each package, open its page → Settings → Trusted Publisher → GitHub Actions, and enter the owner of this repository, the repository name `reply-waiter`, and the workflow file name `release.yml`; leave the environment empty. With npm 11.15 or later, `npm trust github <package> --repo <owner>/reply-waiter --file release.yml --allow-publish` does the same from a terminal. A new trusted publisher must complete its first publish within 2 days, so push the next release tag soon after.
+4. In each package's Settings → Publishing access, choose "Require two-factor authentication and disallow tokens". Trusted publishing keeps working, because it doesn't use a token.
+5. `npm logout` on the machine used for the first publish.
+
+The repository has to stay public for npm to attach provenance, and `repository.url` in each `package.json` has to keep matching it.
 
 ## Checking it
 

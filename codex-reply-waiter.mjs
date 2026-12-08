@@ -3,7 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readHookInput, stateFiles } from './wake-engine/index.mjs';
+import { fileURLToPath } from 'node:url';
+import { isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import {
   firstReply,
   missingKeyNotice,
@@ -19,7 +20,7 @@ const pollMs = 30 * 1000;
 const threadLifetimeMs = 24 * 60 * 60 * 1000;
 const defaultStopWaitSeconds = 3300;
 const workerPassMs = 5 * 60 * 1000;
-const scriptPath = new URL(import.meta.url).pathname;
+const scriptPath = fileURLToPath(import.meta.url);
 
 export const queueMode = (env = process.env) => env.REPLY_WAITER_CODEX_MODE === 'queue';
 
@@ -207,7 +208,7 @@ async function onStop(sessionId) {
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMainModule(import.meta.url)) {
   if (process.argv[2] === 'watch') {
     await watch(process.argv[3]);
     process.exit(0);

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { claimLock, readHookInput, releaseLock, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, isMainModule, readHookInput, releaseLock, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import {
   applyClaim,
@@ -611,7 +611,7 @@ export function verifyClaim(gh, me, repo, number) {
   return null;
 }
 
-const runsAsScript = import.meta.url === `file://${process.argv[1]}`;
+const runsAsScript = isMainModule(import.meta.url);
 const repoOfFolder = folders => cwd => sessionRepo(cwd) ?? folderRepo(cwd, folders);
 
 if (runsAsScript && process.argv[2] === 'post') {
