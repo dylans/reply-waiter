@@ -15,6 +15,7 @@ import {
   recordToolUse,
   routeResult,
   routingStore,
+  splitBatched,
   touchSession,
 } from './github-routing.mjs';
 
@@ -52,6 +53,7 @@ export function readConfig(file = configPath()) {
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     watchReviewQueue: config.watchReviewQueue ?? true,
+    scope: config.scope ?? true,
   };
 }
 
@@ -428,19 +430,21 @@ export const currentBranch = (cwd, run = execFileSync) => {
   }
 };
 
-export function deliver({ result, store, session, now }) {
+export function deliver({ result, store, session, scope, now }) {
   const claims = store.claims();
   const sessions = store.sessions();
-  const shares = routeResult(result, { claims, sessions, starter: session, now });
+  const shares = routeResult(result, { claims, sessions, starter: session, now, scope });
   store.saveClaims(
     expireClaims(claims, { closedKeys: result.closed.map(({ repo, pull }) => pullKey(repo, pull.number)), sessions, now }),
   );
   let own = emptyShare();
   for (const [target, share] of shares) {
+    const { now: wakeNow, batched } = splitBatched(share, scope);
+    store.addBatch(target, batched);
     if (target === session) {
-      own = share;
+      own = wakeNow;
     } else {
-      store.addPending(target, share);
+      store.addPending(target, wakeNow);
     }
   }
   return mergeShares(own, store.takePending(session) ?? emptyShare());
@@ -538,7 +542,7 @@ if (runsAsScript && !['post', 'claim', 'handled'].includes(process.argv[2])) {
   const session = input.session_id ?? 'session';
   const store = routingStore(stateDir());
   store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
-  const waiting = store.takePending(session) ?? emptyShare();
+  const waiting = mergeShares(store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
   if (!isEmptyShare(waiting)) {
     process.stderr.write(`${wakeMessage(waiting)}\n`);
     process.exit(2);
@@ -569,7 +573,7 @@ if (runsAsScript && !['post', 'claim', 'handled'].includes(process.argv[2])) {
     while (me && Date.now() < giveUpAt) {
       const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(() => null);
       if (result) {
-        const own = deliver({ result, store, session, now: new Date().toISOString() });
+        const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString() });
         const message = wakeMessage(own);
         const repeated = message !== null && message === result.state.lastMessage;
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });

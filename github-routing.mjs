@@ -65,11 +65,13 @@ export function routingStore(dir) {
     saveSessions: sessions => writeJson(sessionsFile, sessions),
     takePending: take('pending'),
     addPending: add('pending'),
+    takeBatch: take('batch'),
+    addBatch: add('batch'),
   };
 }
 
 export function touchSession(sessions, session, { at, repo, branch }) {
-  const before = sessions[session] ?? {};
+  const before = sessions[session] ?? { commented: [] };
   return {
     ...sessions,
     [session]: {
@@ -77,6 +79,7 @@ export function touchSession(sessions, session, { at, repo, branch }) {
       seenAt: at,
       repo: repo ?? before.repo ?? null,
       branch: branch ?? before.branch ?? null,
+      commented: before.commented ?? [],
     },
   };
 }
@@ -111,9 +114,21 @@ export function expireClaims(claims, { closedKeys = [], sessions, now }) {
   );
 }
 
-export function routeTarget({ key }, { claims, sessions, starter, now }) {
+export function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope }) {
   const claim = claims[key];
-  return claim && isLive(sessions, claim.session, now, claim.at) ? claim.session : starter;
+  if (claim && isLive(sessions, claim.session, now, claim.at)) {
+    return claim.session;
+  }
+  if (!scope) {
+    return starter;
+  }
+  const live = Object.entries(sessions).filter(([session]) => isLive(sessions, session, now));
+  const onBranch = live.find(([, entry]) => branch && entry.branch === branch && entry.repo?.toLowerCase() === repo.toLowerCase());
+  if (onBranch) {
+    return onBranch[0];
+  }
+  const commented = live.find(([, entry]) => (entry.commented ?? []).includes(key));
+  return commented ? commented[0] : starter;
 }
 
 const keyOf = ({ repo, pull }) => pullKey(repo, pull.number);
@@ -126,7 +141,8 @@ export function routeResult(result, context) {
     }
     return shares.get(session);
   };
-  const target = entry => routeTarget({ key: keyOf(entry) }, context);
+  const target = entry =>
+    routeTarget({ key: keyOf(entry), repo: entry.repo, branch: entry.pull.head?.ref ?? null }, context);
   for (const field of ['feedback', 'attention', 'closed']) {
     for (const entry of result[field] ?? []) {
       shareFor(target(entry))[field].push(entry);
@@ -136,6 +152,13 @@ export function routeResult(result, context) {
     shareFor(context.starter).toReview.push(entry);
   }
   return shares;
+}
+
+export function splitBatched(share, scope) {
+  if (!scope) {
+    return { now: share, batched: emptyShare() };
+  }
+  return { now: { ...share, closed: [] }, batched: { ...emptyShare(), closed: share.closed } };
 }
 
 const pullUrl = /https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/g;
@@ -184,6 +207,9 @@ export function toolActions(input) {
   if (/\bgh\s+pr\s+create\b|\bpublish\b/.test(command)) {
     return pullsIn(output).map(pull => ({ kind: 'claim', ...pull }));
   }
+  if (/\bgh\s+(pr\s+(comment|review)|api)\b/.test(command)) {
+    return pullsIn(output).map(pull => ({ kind: 'comment', ...pull }));
+  }
   if (/\bgit\s+push\b/.test(command)) {
     return [{ kind: 'push' }];
   }
@@ -198,7 +224,7 @@ export function recordToolUse(input, { store, now, branchOf, repoOf }) {
   const at = now();
   const branch = branchOf(cwd);
   const repo = repoOf(cwd);
-  const sessions = touchSession(store.sessions(), session, { at, repo, branch });
+  let sessions = touchSession(store.sessions(), session, { at, repo, branch });
   let claims = store.claims();
   const recorded = [];
   for (const action of toolActions(input)) {
@@ -210,6 +236,10 @@ export function recordToolUse(input, { store, now, branchOf, repoOf }) {
       if (result.displaced) {
         store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, session)] });
       }
+    } else if (action.kind === 'comment') {
+      const key = pullKey(action.repo, action.number);
+      const entry = sessions[session];
+      sessions = { ...sessions, [session]: { ...entry, commented: [...new Set([...(entry.commented ?? []), key])] } };
     } else if (action.kind === 'push' && repo && branch) {
       const result = moveClaimsOnPush(claims, { repo, branch, session, at });
       claims = result.claims;

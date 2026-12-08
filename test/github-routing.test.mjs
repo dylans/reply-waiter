@@ -63,7 +63,7 @@ test('two sessions with open pull requests each hear only about the one they ope
   };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
 
-  const own = deliver({ result, store, session: 'a', now: '2026-12-08T10:40:00Z' });
+  const own = deliver({ result, store, session: 'a', scope: false, now: '2026-12-08T10:40:00Z' });
 
   assert.deepEqual(numbers(own.feedback), [1]);
   assert.deepEqual(numbers(store.takePending('b').feedback), [2]);
@@ -81,7 +81,7 @@ test('after a claim, the old session hears only that it moved, and the new one g
   };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
 
-  const own = deliver({ result, store, session: 'a', now: '2026-12-08T10:40:00Z' });
+  const own = deliver({ result, store, session: 'a', scope: false, now: '2026-12-08T10:40:00Z' });
 
   assert.deepEqual(own.feedback, []);
   assert.deepEqual(numbers(store.takePending('b').feedback), [1]);
@@ -109,12 +109,12 @@ test('a merged pull request is reported to its claimant once, and its claim ends
   recordToolUse(tool('b', 'gh pr create --fill', 'https://github.com/acme/app/pull/2\n', '/work/b'), deps(store, '2026-12-08T10:00:00Z'));
   const routes = { 'repos/acme/app/pulls?': [pull(2, 'me', 'h2', 'feat-b')] };
   const open = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:10:00Z') });
-  deliver({ result: open, store, session: 'a', now: '2026-12-08T10:10:00Z' });
+  deliver({ result: open, store, session: 'a', scope: false, now: '2026-12-08T10:10:00Z' });
   routes['repos/acme/app/pulls?'] = [];
   routes['repos/acme/app/pulls/2'] = [{ state: 'closed', merged_at: '2026-12-08T10:20:00Z' }];
   const merged = await check({ config, gh: fakeGh(routes), me: 'me', state: open.state, now: clockAt('2026-12-08T10:25:00Z') });
 
-  const own = deliver({ result: merged, store, session: 'a', now: '2026-12-08T10:25:00Z' });
+  const own = deliver({ result: merged, store, session: 'a', scope: false, now: '2026-12-08T10:25:00Z' });
 
   assert.deepEqual(own.closed, []);
   assert.deepEqual(store.takePending('b').closed.map(({ merged: wasMerged }) => wasMerged), [true]);
@@ -130,10 +130,70 @@ test('a claim from a session idle for more than a day falls back to the starting
   };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
 
-  const own = deliver({ result, store, session: 'a', now: '2026-12-08T10:40:00Z' });
+  const own = deliver({ result, store, session: 'a', scope: false, now: '2026-12-08T10:40:00Z' });
 
   assert.deepEqual(numbers(own.feedback), [2]);
   assert.equal(store.takePending('b'), null);
+});
+
+test('with scope on, a session hears about the pull request on its branch and not an unrelated one', async () => {
+  const store = fresh();
+  store.saveSessions(touchSession({}, 'c', { at: '2026-12-08T10:00:00Z', repo: 'acme/app', branch: 'feat-c' }));
+  const routes = {
+    'repos/acme/app/pulls?': [pull(3, 'me', 'h3', 'feat-c'), pull(4, 'me', 'h4', 'other')],
+    'repos/acme/app/pulls/3/reviews': [review('sam', '2026-12-08T10:30:00Z')],
+    'repos/acme/app/pulls/4/reviews': [review('ana', '2026-12-08T10:31:00Z')],
+  };
+  const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
+
+  const own = deliver({ result, store, session: 'a', scope: true, now: '2026-12-08T10:40:00Z' });
+
+  assert.deepEqual(numbers(store.takePending('c').feedback), [3]);
+  assert.deepEqual(numbers(own.feedback), [4]);
+});
+
+test('with scope off, an unclaimed pull request on a session branch still goes to the starting session', async () => {
+  const store = fresh();
+  store.saveSessions(touchSession({}, 'c', { at: '2026-12-08T10:00:00Z', repo: 'acme/app', branch: 'feat-c' }));
+  const routes = {
+    'repos/acme/app/pulls?': [pull(3, 'me', 'h3', 'feat-c')],
+    'repos/acme/app/pulls/3/reviews': [review('sam', '2026-12-08T10:30:00Z')],
+  };
+  const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
+
+  const own = deliver({ result, store, session: 'a', scope: false, now: '2026-12-08T10:40:00Z' });
+
+  assert.deepEqual(numbers(own.feedback), [3]);
+  assert.equal(store.takePending('c'), null);
+});
+
+test('with scope on, a pull request a session commented on wakes that session', async () => {
+  const store = fresh();
+  recordToolUse(tool('e', 'gh pr comment 7 --body done', 'https://github.com/acme/app/pull/7#issuecomment-1\n', '/work/e'), deps(store, '2026-12-08T10:00:00Z'));
+  const routes = {
+    'repos/acme/app/pulls?': [pull(7, 'me', 'h7', 'feat-z')],
+    'repos/acme/app/pulls/7/reviews': [review('sam', '2026-12-08T10:30:00Z')],
+  };
+  const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
+
+  deliver({ result, store, session: 'a', scope: true, now: '2026-12-08T10:40:00Z' });
+
+  assert.deepEqual(numbers(store.takePending('e').feedback), [7]);
+});
+
+test('with scope on, a closed pull request waits for the end of the turn instead of waking', async () => {
+  const store = fresh();
+  const routes = { 'repos/acme/app/pulls?': [pull(8, 'me', 'h8', 'feat-y')] };
+  const open = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:10:00Z') });
+  deliver({ result: open, store, session: 'a', scope: true, now: '2026-12-08T10:10:00Z' });
+  routes['repos/acme/app/pulls?'] = [];
+  routes['repos/acme/app/pulls/8'] = [{ state: 'closed', merged_at: '2026-12-08T10:20:00Z' }];
+  const merged = await check({ config, gh: fakeGh(routes), me: 'me', state: open.state, now: clockAt('2026-12-08T10:25:00Z') });
+
+  const own = deliver({ result: merged, store, session: 'a', scope: true, now: '2026-12-08T10:25:00Z' });
+
+  assert.deepEqual(own.closed, []);
+  assert.deepEqual(numbers(store.takeBatch('a').closed), [8]);
 });
 
 test('teammate pull requests to review always go to the starting session', async () => {
@@ -145,7 +205,7 @@ test('teammate pull requests to review always go to the starting session', async
   };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state: started, now: clockAt('2026-12-08T10:40:00Z') });
 
-  const own = deliver({ result, store, session: 'a', now: '2026-12-08T10:40:00Z' });
+  const own = deliver({ result, store, session: 'a', scope: true, now: '2026-12-08T10:40:00Z' });
 
   assert.deepEqual(numbers(own.toReview), [9]);
   assert.equal(store.takePending('c'), null);

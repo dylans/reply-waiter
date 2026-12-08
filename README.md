@@ -144,6 +144,10 @@ Several sessions often work in one repository at once. Each of your pull request
 
 GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
 
+### Scope
+
+With `scope` on (the default), a session also hears about your pull requests it's working on without a claim: the one on its current branch, and any it commented on with `gh pr comment`, `gh pr review` or `gh api`. A claim still comes first. A closed or merged pull request waits until the end of the session's next turn instead of waking an idle session. Set `"scope": false` to route by claim only and wake on closures as before.
+
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
 Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
@@ -158,6 +162,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
+| `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
 Then copy `github-watcher.mjs`, `github-routing.mjs` and `process-lock.mjs` to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
