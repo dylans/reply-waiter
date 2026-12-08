@@ -24,7 +24,7 @@ Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems
 
 This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar and GitLab.
 
-- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the session that started it ends and its waiter process goes with it, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended. A wait is taken over by exactly one session, and only within its 24 hours.
+- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
 - A reply no session picked up within a day goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
 - A wait that runs through a Wake server is taken over only by a session on a machine with that service's token.
@@ -43,7 +43,7 @@ Or copy the files by hand from a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs ~/.claude/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -78,6 +78,13 @@ security add-generic-password -U -a "$USER" -s reply-waiter-slack -l "SLACK_TOKE
 ### GitLab
 
 The agent comments with `glab mr note <id> -m …` or `glab issue note <id> -m …` in its shell. The hook runs after every shell command (the `Bash` matcher in `settings.example.json`), leaves at once unless the command was a `glab … note` that printed a note link, and then watches that merge request or issue. A reply in the agent's thread wakes the session as a reply; a new comment elsewhere on the same merge request or issue wakes it as a comment, since GitLab reviewers often comment without replying in the thread. System notes, such as pushed commits, are ignored. The host comes from the note link, so a self-hosted GitLab works with a token from that instance. GitLab threads always poll; they don't go through a Wake server.
+
+On a merge request the waiter also reports, like the GitHub watcher:
+
+- the pipeline turning green after a failed or pending one, once per head, on your own merge requests (`green`). This reads the merge request itself, one more API call per check, plus one `/user` call per waiter to know which merge requests are yours;
+- a discussion resolved or unresolved since the last check (`thread`): every discussion on your own merge requests, and only your own discussion on someone else's. GitLab's discussions API already carries each note's resolved state, so this costs no extra call and has no option.
+
+Without a profile, `green` wakes the session and `thread` waits for the end of the turn (the `Stop` entry delivers it), or 30 minutes at most. With a profile, the preset or your overrides decide, `off` goes into the digest, and a wake ends with a `node ~/.claude/hooks/reply-waiter.mjs mute <kind>` line. Replies themselves always wake. After a `green` or `thread` wake the merge request stays watched: the next hook run picks the wait up again.
 
 `security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
 
@@ -134,7 +141,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs thread-routing.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs codex-reply-waiter.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
@@ -203,7 +210,7 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
 - Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, and the Granola watcher applies `meeting`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, and the Granola watcher applies `meeting`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 

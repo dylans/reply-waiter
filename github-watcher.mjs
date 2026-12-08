@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { claimLock, isMainModule, readHookInput, releaseLock, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, isMainModule, readHookInput, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import {
   applyClaim,
@@ -104,14 +104,7 @@ export function reviewThreadChanges(threads, seen) {
 export function checksTurnedGreen(runs, head, seen) {
   const failing = runs.some(run => failingConclusions.includes(run.conclusion));
   const pending = runs.some(run => run.conclusion == null);
-  const sameHead = seen?.head === head;
-  const hadProblem = sameHead && seen.hadProblem;
-  const green = runs.length > 0 && !failing && !pending;
-  const report = green && hadProblem && !(sameHead && seen.reported);
-  return {
-    report,
-    next: { head, hadProblem: hadProblem || failing || pending, reported: (sameHead && seen.reported) || report },
-  };
+  return turnedGreen(seen, { head, failing, pending, passed: runs.length > 0 && !failing && !pending });
 }
 
 export function editsOnSameHead(pull, seen) {

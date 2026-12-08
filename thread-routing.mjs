@@ -52,12 +52,13 @@ export function endWatch(store, watch, pid = process.pid) {
 
 export const letGo = (store, watch, pid = process.pid) => store.locks.releaseLock('wait', watch.id, pid);
 
-export function adoptWatches(store, { now, pid = process.pid, canPoll = () => true, holding = [] }) {
+export function adoptWatches(store, { session, now, pid = process.pid, canPoll = () => true, holding = [], quietAfterMs = unreadAfterMs }) {
   const held = new Set(holding);
   const adopted = [];
+  const ownerAway = owner => owner === session || ageOf(store.json.readSince(owner, 0, 'seen'), now) > quietAfterMs;
   for (const file of store.json.filesOf('watch')) {
     const watch = readJsonFile(file, null);
-    if (!watch?.id || !watch.thread || held.has(watch.id) || !store.locks.claimLock('wait', watch.id, pid)) {
+    if (!watch?.id || !watch.thread || held.has(watch.id) || !ownerAway(watch.session) || !store.locks.claimLock('wait', watch.id, pid)) {
       continue;
     }
     if (canPoll(watch.thread.service)) {

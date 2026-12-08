@@ -70,6 +70,7 @@ The returned object:
 | `unreadAfterMs` | 30 minutes: how long something may stay unread before another session takes it over. |
 | `isOverdue(at, now, afterMs = unreadAfterMs)` | `at` is at least `afterMs` old. Times are ISO strings or milliseconds. |
 | `overdueItems(items, now, { afterMs, at, done })` | The items whose `at(item)` is overdue and that are not `done(item)`. |
+| `turnedGreen(seen, { head, failing, pending, passed })` | Whether checks on `head` passed after this head was seen failing or pending, at most once per head. Returns `{ report, next }`; keep `next` as the next `seen`. |
 
 ## Mailboxes: pending, batched and taken over
 

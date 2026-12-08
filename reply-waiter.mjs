@@ -9,12 +9,14 @@ import {
   letGo,
   markSeen,
   nextThreadEvent,
+  queueBatch,
   queueDelivery,
   startWatch,
   takeOverdue,
   threadStore,
 } from './thread-routing.mjs';
-import { digestSummary, isMainModule, readHookInput, stateFiles, wakeSession } from './wake-engine/index.mjs';
+import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -368,9 +370,12 @@ const gitlabNote = (note, discussionId, threadId) => ({
   inThread: discussionId === threadId,
 });
 
-export async function gitlabReplies(thread, token, fetchImpl = fetch) {
+const gitlabProject = thread => `${thread.host}/api/v4/projects/${encodeURIComponent(thread.project)}`;
+
+export async function gitlabDiscussions(thread, token, fetchImpl = fetch) {
   const replies = [];
-  const base = `${thread.host}/api/v4/projects/${encodeURIComponent(thread.project)}/${thread.kind}/${thread.iid}/discussions`;
+  const discussions = [];
+  const base = `${gitlabProject(thread)}/${thread.kind}/${thread.iid}/discussions`;
   let page = '1';
   while (page) {
     const response = await fetchImpl(`${base}?per_page=100&page=${page}`, {
@@ -380,15 +385,90 @@ export async function gitlabReplies(thread, token, fetchImpl = fetch) {
     if (!response.ok) {
       throw new Error(`GitLab answered ${response.status}`);
     }
-    const discussions = await response.json();
-    for (const discussion of discussions) {
+    for (const discussion of await response.json()) {
       const notes = discussion.notes ?? [];
       const ours = notes.some(note => String(note.id) === thread.threadId);
       notes.forEach(note => replies.push(gitlabNote(note, ours ? thread.threadId : null, thread.threadId)));
+      const resolvable = notes.filter(note => note.resolvable);
+      if (resolvable.length > 0) {
+        discussions.push({
+          id: String(discussion.id),
+          ours,
+          resolved: resolvable.every(note => note.resolved),
+          resolvedBy: resolvable.find(note => note.resolved_by)?.resolved_by?.name ?? null,
+        });
+      }
     }
     page = response.headers.get('x-next-page') || '';
   }
-  return replies;
+  return { replies, discussions };
+}
+
+export async function gitlabReplies(thread, token, fetchImpl = fetch) {
+  return (await gitlabDiscussions(thread, token, fetchImpl)).replies;
+}
+
+const gitlabGet = async (url, token, fetchImpl) => {
+  const response = await fetchImpl(url, { headers: { 'private-token': token }, signal: AbortSignal.timeout(30 * 1000) });
+  if (!response.ok) {
+    throw new Error(`GitLab answered ${response.status}`);
+  }
+  return response.json();
+};
+
+const gitlabLogins = new Map();
+
+const gitlabLogin = async (host, token, fetchImpl) => {
+  const key = `${host} ${token}`;
+  if (!gitlabLogins.has(key)) {
+    const user = await gitlabGet(`${host}/api/v4/user`, token, fetchImpl).catch(() => null);
+    if (!user) {
+      return null;
+    }
+    gitlabLogins.set(key, user.username ?? null);
+  }
+  return gitlabLogins.get(key);
+};
+
+export async function gitlabActivity(thread, token, fetchImpl = fetch) {
+  const { replies, discussions } = await gitlabDiscussions(thread, token, fetchImpl);
+  if (thread.kind !== 'merge_requests') {
+    return { replies, discussions, own: false, pipeline: null };
+  }
+  const login = await gitlabLogin(thread.host, token, fetchImpl);
+  const request = await gitlabGet(`${gitlabProject(thread)}/merge_requests/${thread.iid}`, token, fetchImpl).catch(() => null);
+  return {
+    replies,
+    discussions,
+    own: Boolean(login) && request?.author?.username === login,
+    pipeline: request?.head_pipeline ? { head: request.sha ?? request.head_pipeline.sha, status: request.head_pipeline.status } : null,
+  };
+}
+
+const pipelineRunning = new Set(['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled']);
+
+export function gitlabEvents({ activity, seenDiscussions, ciSeen }) {
+  const events = [];
+  const watched = (activity.discussions ?? []).filter(discussion => activity.own || discussion.ours);
+  if (seenDiscussions) {
+    for (const discussion of watched) {
+      if (discussion.id in seenDiscussions && seenDiscussions[discussion.id] !== discussion.resolved) {
+        const state = discussion.resolved ? 'resolved' : 'unresolved';
+        const by = discussion.resolved && discussion.resolvedBy ? ` by ${discussion.resolvedBy}` : '';
+        events.push({ kind: 'thread', id: `thread:${discussion.id}:${state}`, text: `a discussion was ${state}${by}` });
+      }
+    }
+  }
+  let ci = ciSeen ?? null;
+  if (activity.own && activity.pipeline?.head) {
+    const { head, status } = activity.pipeline;
+    const green = turnedGreen(ciSeen, { head, failing: status === 'failed', pending: pipelineRunning.has(status), passed: status === 'success' });
+    ci = green.next;
+    if (green.report) {
+      events.push({ kind: 'green', id: `green:${head}`, head, text: 'the pipeline passed after a failing or pending run' });
+    }
+  }
+  return { events, discussions: Object.fromEntries(watched.map(discussion => [discussion.id, discussion.resolved])), ci };
 }
 
 export async function figmaReplies(thread, token, fetchImpl = fetch) {
@@ -886,34 +966,110 @@ const remembered = credentialFor => {
   };
 };
 
+const defaultEventMode = kind => (kind === 'thread' ? 'batch' : 'wake');
+
+export function eventsMessage(entries, { handedOver = false } = {}) {
+  const service = serviceName[entries[0].thread.service];
+  return [
+    handedOver
+      ? `${service}: changes on what a session which has ended or gone quiet was following:`
+      : `${service}: changes on what you commented on:`,
+    ...entries.map(({ thread, reply }) => `- ${thread.where}: ${reply.body}`),
+    'Carry on with anything they change.',
+  ].join('\n');
+}
+
+export function muteLine(entries) {
+  const kinds = [...new Set(entries.map(entry => entry.reply.kind).filter(Boolean))];
+  return kinds.length > 0
+    ? `Not worth a wake? Run node ~/.claude/hooks/reply-waiter.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
+    : null;
+}
+
+const mergeKey = thread => `${thread.host}/${thread.project}!${thread.iid}`;
+
 export async function runThreadHook({
   session,
   thread = null,
   store,
   now = Date.now,
   credentialFor = serviceCredential,
-  fetchReplies = repliesFor,
+  fetchActivity = (polled, credential) =>
+    polled.service === 'gitlab' ? gitlabActivity(polled, credential) : repliesFor(polled, credential).then(replies => ({ replies })),
   agentCommentIds = readAgentComments,
   pause = pauseFor,
   pid = process.pid,
+  profile = null,
+  endOfTurn = false,
 }) {
   const credential = remembered(credentialFor);
-  const handedOver = handed => ({ message: handed.map(handoverMessage).join('\n\n') });
+  const withHint = (message, entries) => {
+    const hint = profile ? muteLine(entries) : null;
+    return hint ? `${message}\n${hint}` : message;
+  };
+  const delivered = (entries, handed) => {
+    const replies = entries.filter(entry => !entry.reply.kind);
+    const events = entries.filter(entry => entry.reply.kind);
+    const parts = [
+      ...replies.map(entry => (handed ? handoverMessage(entry) : wakeMessage(entry.thread, entry.reply))),
+      ...(events.length > 0 ? [withHint(eventsMessage(events, { handedOver: handed }), events)] : []),
+    ];
+    return { message: parts.join('\n\n') };
+  };
+  const ownBatch = all => {
+    const held = all ? store.box.take('thread-batch', session) : store.box.takeDue('thread-batch', session, { now: now() });
+    return (held?.events ?? []).map(entry => queueDelivery(store, { session, thread: entry.thread, reply: entry.reply, owner: entry.owner, now: now() }));
+  };
+  const heldForTurn = ownBatch(endOfTurn);
+  if (heldForTurn.length > 0) {
+    return delivered(heldForTurn, false);
+  }
   const overdue = takeOverdue(store, { session, now: now() });
   if (overdue.handed.length > 0) {
-    return handedOver(overdue.handed);
+    return delivered(overdue.handed, true);
   }
   const own = thread ? startWatch(store, { session, thread, now: now(), pid }) : null;
-  const adopted = adoptWatches(store, { now: now(), pid, canPoll: service => Boolean(credential(service)), holding: own ? [own.id] : [] });
+  const adopted = adoptWatches(store, { session, now: now(), pid, canPoll: service => Boolean(credential(service)), holding: own ? [own.id] : [] });
   const watches = [own, ...adopted].filter(Boolean);
   if (watches.length === 0) {
     return null;
   }
+  const followGitlab = (watch, activity) => {
+    const key = mergeKey(watch.thread);
+    const found = gitlabEvents({ activity, seenDiscussions: watch.discussions, ciSeen: store.json.readJson('gitlab-ci', key, null) });
+    if (JSON.stringify(found.discussions) !== JSON.stringify(watch.discussions ?? null)) {
+      watch.discussions = found.discussions;
+      store.json.writeJson('watch', watch.id, watch);
+    }
+    if (found.ci) {
+      store.json.writeJson('gitlab-ci', key, found.ci);
+    }
+    const wakeNow = [];
+    for (const event of found.events) {
+      if (event.kind === 'green' && !claimDecision(store.markers, `gitlab-green-${key}-${event.head}`)) {
+        continue;
+      }
+      const reply = { id: event.id, kind: event.kind, author: 'GitLab', body: event.text };
+      const mode = modeFor(profile, event.kind) ?? defaultEventMode(event.kind);
+      if (mode === 'off') {
+        recordOff(store.dir, [{ kind: event.kind, key: watch.thread.where, summary: event.text }], new Date(now()).toISOString());
+      } else if (mode === 'batch') {
+        queueBatch(store, { session, thread: watch.thread, reply, owner: watch.session, now: now() });
+      } else {
+        wakeNow.push(reply);
+      }
+    }
+    return wakeNow.length > 0 ? { events: wakeNow } : null;
+  };
   const poll = async watch => {
     try {
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
-      const reply = firstReply(await fetchReplies(watch.thread, credential(watch.thread.service)), watch.thread, ids);
-      return reply ? { reply } : null;
+      const activity = await fetchActivity(watch.thread, credential(watch.thread.service));
+      const reply = firstReply(activity.replies, watch.thread, ids);
+      if (reply) {
+        return { reply };
+      }
+      return watch.thread.service === 'gitlab' ? followGitlab(watch, activity) : null;
     } catch (error) {
       return lostAccess(error) ? 'lost' : null;
     }
@@ -925,6 +1081,10 @@ export async function runThreadHook({
     pollMs,
     clock: now,
     between: async () => {
+      const due = ownBatch(false);
+      if (due.length > 0) {
+        return { due };
+      }
       const { handed } = takeOverdue(store, { session, now: now() });
       return handed.length > 0 ? { handed } : null;
     },
@@ -934,15 +1094,33 @@ export async function runThreadHook({
     return null;
   }
   found.others.forEach(watch => letGo(store, watch, pid));
+  if (found.due) {
+    return delivered(found.due, false);
+  }
   if (found.handed) {
-    return handedOver(found.handed);
+    return delivered(found.handed, true);
+  }
+  if (found.events) {
+    letGo(store, found.watch, pid);
+    const entries = found.events.map(reply => queueDelivery(store, { session, thread: found.watch.thread, reply, owner: found.watch.session, now: now() }));
+    return delivered(entries, found.watch.session !== session);
   }
   endWatch(store, found.watch, pid);
   const entry = queueDelivery(store, { session, thread: found.watch.thread, reply: found.reply, owner: found.watch.session, now: now() });
-  return { message: found.watch.session === session ? wakeMessage(found.watch.thread, found.reply) : handoverMessage(entry) };
+  return delivered([entry], found.watch.session !== session);
 }
 
 const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
+
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
 
 if (isMainModule(import.meta.url) && process.argv[2] === 'digest') {
   const lines = digestSummary(path.join(stateDir(), 'digest.jsonl'));
@@ -1015,7 +1193,7 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
-  const outcome = await runThreadHook({ session: sessionId, thread, store });
+  const outcome = await runThreadHook({ session: sessionId, thread, store, profile: readProfile(), endOfTurn: input.hook_event_name === 'Stop' });
   if (outcome?.message) {
     wakeSession(outcome.message);
   }

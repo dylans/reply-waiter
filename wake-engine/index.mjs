@@ -8,3 +8,4 @@ export { readTranscript, toolUsesIn, touchedItems, sessionScope } from './scope.
 export { asyncRewakeExitCode, readHookInput, wakeSession, promptContext, addPromptContext, isMainModule } from './wake.mjs';
 export { millis, ageOf } from './time.mjs';
 export { recordDigest, digestSummary } from './digest.mjs';
+export { turnedGreen } from './green.mjs';

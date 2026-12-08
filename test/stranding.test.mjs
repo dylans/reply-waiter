@@ -82,10 +82,10 @@ for (const [service, input] of Object.entries(posts)) {
       pause: clock.pause,
       credentialFor: () => 'token',
       agentCommentIds: () => [],
-      fetchReplies: async polled => {
+      fetchActivity: async polled => {
         polls += 1;
         assert.deepEqual(polled, thread);
-        return polls < 2 ? [] : [replyTo(polled)];
+        return { replies: polls < 2 ? [] : [replyTo(polled)] };
       },
     });
     assert.match(outcome.message, new RegExp(`Dana .*in a thread that a session which has ended or gone quiet was waiting on:\\nAn answer on ${service}\\n`));
@@ -99,7 +99,7 @@ test('a watch whose waiter still runs is left to it', async () => {
   const store = freshStore();
   const thread = postedComment({ session_id: 'a', ...posts.linear });
   const watch = startWatch(store, { session: 'a', thread, now: Date.parse(thread.postedAt), pid: process.ppid });
-  const outcome = await runThreadHook({ session: 'b', store, credentialFor: () => 'token', fetchReplies: async () => assert.fail('polled') });
+  const outcome = await runThreadHook({ session: 'b', store, credentialFor: () => 'token', fetchActivity: async () => assert.fail('polled') });
   assert.equal(outcome, null);
   assert.equal(fs.readFileSync(store.locks.fileFor('wait', watch.id), 'utf8'), String(process.ppid));
 });
@@ -119,11 +119,11 @@ test('an orphaned watch past its day is cleaned up, and one without a token wait
     assert.ok(pauses < 5, 'kept polling a watch past its day');
     clock.advance(ms);
   };
-  const none = await runThreadHook({ session: 'b', store, now: clock.now, pause, credentialFor: service => (service === 'linear' ? 'token' : undefined), fetchReplies: async () => [] });
+  const none = await runThreadHook({ session: 'b', store, now: clock.now, pause, credentialFor: service => (service === 'linear' ? 'token' : undefined), fetchActivity: async () => ({ replies: [] }) });
   assert.equal(none, null);
   assert.equal(fs.existsSync(store.json.fileFor('watch', old.id)), false);
   assert.equal(fs.existsSync(store.json.fileFor('watch', waiting.id)), true);
-  const adopted = await runThreadHook({ session: 'c', store, now: clock.now, pause: clock.pause, pid: process.ppid, credentialFor: () => 'token', agentCommentIds: () => [], fetchReplies: async thread => [replyTo(thread)] });
+  const adopted = await runThreadHook({ session: 'c', store, now: clock.now, pause: clock.pause, pid: process.ppid, credentialFor: () => 'token', agentCommentIds: () => [], fetchActivity: async thread => ({ replies: [replyTo(thread)] }) });
   assert.match(adopted.message, /^Slack: Dana replied to your comment/);
 });
 
@@ -141,12 +141,25 @@ test("a session's own reply wakes it as before, and the watches it adopted are l
     pause: clock.pause,
     credentialFor: () => 'token',
     agentCommentIds: () => [],
-    fetchReplies: async thread => (thread.service === 'linear' ? [replyTo(thread)] : []),
+    fetchActivity: async thread => ({ replies: thread.service === 'linear' ? [replyTo(thread)] : [] }),
   });
   assert.equal(outcome.message, wakeMessage(own, replyTo(own)));
   assert.equal(fs.existsSync(store.json.fileFor('watch', waitId('b', own))), false);
   assert.equal(fs.existsSync(store.json.fileFor('watch', orphanWatch.id)), true);
   assert.equal(fs.existsSync(store.locks.fileFor('wait', orphanWatch.id)), false);
+});
+
+test('a wait whose session was seen in the last 30 minutes is left for that session, which takes it back at once', async () => {
+  const store = freshStore();
+  const thread = postedComment({ session_id: 'a', ...posts.slack });
+  const start = Date.parse(thread.postedAt) + 1000;
+  const watch = startWatch(store, { session: 'a', thread, now: start, pid: await deadPid() });
+  markSeen(store, 'a', start);
+  const quick = { store, credentialFor: () => 'token', agentCommentIds: () => [], fetchActivity: async polled => ({ replies: [replyTo(polled)] }) };
+  assert.equal(await runThreadHook({ ...quick, session: 'b', now: () => start + minutes(29) }), null);
+  assert.equal(fs.existsSync(store.json.fileFor('watch', watch.id)), true);
+  const back = await runThreadHook({ ...quick, session: 'a', now: () => start + minutes(29) });
+  assert.equal(back.message, wakeMessage(thread, replyTo(thread)));
 });
 
 test('a reply delivered to a session that never comes back is taken over after 30 minutes, by one session only', async () => {
@@ -207,7 +220,7 @@ test('a running waiter takes over an unread reply of another session once the ti
   const clock = clockFrom(Date.parse('2026-12-08T10:00:00Z'));
   markSeen(store, 'a', clock.now());
   queueDelivery(store, { session: 'a', thread: other, reply: replyTo(other), owner: 'a', now: clock.now() });
-  const outcome = await runThreadHook({ session: 'b', thread: own, store, now: clock.now, pause: clock.pause, credentialFor: () => 'token', agentCommentIds: () => [], fetchReplies: async () => [] });
+  const outcome = await runThreadHook({ session: 'b', thread: own, store, now: clock.now, pause: clock.pause, credentialFor: () => 'token', agentCommentIds: () => [], fetchActivity: async () => ({ replies: [] }) });
   assert.match(outcome.message, /^Google Calendar: Dana replied to your comment on Sync, in a thread/);
   assert.ok(clock.now() - Date.parse('2026-12-08T10:00:00Z') > minutes(30));
   assert.equal(fs.existsSync(store.json.fileFor('watch', waitId('b', own))), true);
