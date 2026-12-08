@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { digestSummary, recordDigest } from './wake-engine/index.mjs';
 
 export const eventKinds = {
   feedback: 'Feedback on my PRs',
@@ -125,30 +126,6 @@ export function muteKind(kind, file = profilePath()) {
 
 const digestFile = dir => path.join(dir, 'digest.jsonl');
 
-export function recordOff(dir, entries, at) {
-  if (entries.length === 0) {
-    return;
-  }
-  fs.mkdirSync(dir, { recursive: true });
-  fs.appendFileSync(digestFile(dir), entries.map(entry => `${JSON.stringify({ at, ...entry })}\n`).join(''));
-}
+export const recordOff = (dir, entries, at) => recordDigest(digestFile(dir), entries, at);
 
-export function digestLines(dir, { now = new Date().toISOString(), days = 7 } = {}) {
-  const file = digestFile(dir);
-  if (!fs.existsSync(file)) {
-    return [];
-  }
-  const since = Date.parse(now) - days * 24 * 60 * 60 * 1000;
-  const byDay = new Map();
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    const entry = parsed(line);
-    if (!entry || Date.parse(entry.at) < since) {
-      continue;
-    }
-    const day = entry.at.slice(0, 10);
-    byDay.set(day, [...(byDay.get(day) ?? []), `${entry.kind} ${entry.key}${entry.summary ? ` (${entry.summary})` : ''}`]);
-  }
-  return [...byDay]
-    .sort(([a], [b]) => b.localeCompare(a))
-    .map(([day, items]) => `${day} off: ${items.join('; ')}`);
-}
+export const digestLines = (dir, options) => digestSummary(digestFile(dir), options);

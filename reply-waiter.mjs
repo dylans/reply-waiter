@@ -3,7 +3,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { isMainModule, readHookInput, safeName, stateFiles, wakeSession } from './wake-engine/index.mjs';
+import {
+  adoptWatches,
+  endWatch,
+  letGo,
+  markSeen,
+  nextThreadEvent,
+  queueDelivery,
+  startWatch,
+  takeOverdue,
+  threadStore,
+} from './thread-routing.mjs';
+import { digestSummary, isMainModule, readHookInput, stateFiles, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -573,6 +584,8 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+const lostAccess = error => / 40[134]$/.test(error.message);
+
 export async function waitForReply({
   thread,
   fetchReplies,
@@ -591,7 +604,7 @@ export async function waitForReply({
         return reply;
       }
     } catch (error) {
-      if (/ 40[134]$/.test(error.message)) {
+      if (lostAccess(error)) {
         return null;
       }
     }
@@ -821,13 +834,23 @@ export function missingKeyNotice(service) {
   ].join('\n');
 }
 
+const actionOf = reply => reply.action ?? (reply.inThread === false ? 'commented' : 'replied to your comment');
+
 export function wakeMessage(thread, reply) {
   const where = thread.where ? ` on ${thread.where}` : '';
-  const action = reply.action ?? (reply.inThread === false ? 'commented' : 'replied to your comment');
   return [
-    `${serviceName[thread.service]}: ${reply.author} ${action}${where}:`,
+    `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}:`,
     reply.body.trim(),
     'Carry on with the work that was waiting on this reply.',
+  ].join('\n');
+}
+
+export function handoverMessage({ thread, reply }) {
+  const where = thread.where ? ` on ${thread.where}` : '';
+  return [
+    `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}, in a thread that a session which has ended or gone quiet was waiting on:`,
+    reply.body.trim(),
+    'That session can no longer act on it. Carry on with it if it fits what you are doing; otherwise tell the person.',
   ].join('\n');
 }
 
@@ -836,8 +859,6 @@ const stateDir = () =>
   path.join(os.homedir(), '.cache', 'reply-waiter');
 
 const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
-
-const lockFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.lock' });
 
 const markerFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}' });
 
@@ -855,9 +876,79 @@ export function readAgentComments(sessionId) {
   return jsonFiles().readList('session', sessionId);
 }
 
-const waitId = (sessionId, thread) => `${safeName(sessionId)}-${thread.service}-${safeName(thread.threadId)}`;
+const remembered = credentialFor => {
+  const known = new Map();
+  return service => {
+    if (!known.has(service)) {
+      known.set(service, credentialFor(service));
+    }
+    return known.get(service);
+  };
+};
+
+export async function runThreadHook({
+  session,
+  thread = null,
+  store,
+  now = Date.now,
+  credentialFor = serviceCredential,
+  fetchReplies = repliesFor,
+  agentCommentIds = readAgentComments,
+  pause = pauseFor,
+  pid = process.pid,
+}) {
+  const credential = remembered(credentialFor);
+  const handedOver = handed => ({ message: handed.map(handoverMessage).join('\n\n') });
+  const overdue = takeOverdue(store, { session, now: now() });
+  if (overdue.handed.length > 0) {
+    return handedOver(overdue.handed);
+  }
+  const own = thread ? startWatch(store, { session, thread, now: now(), pid }) : null;
+  const adopted = adoptWatches(store, { now: now(), pid, canPoll: service => Boolean(credential(service)), holding: own ? [own.id] : [] });
+  const watches = [own, ...adopted].filter(Boolean);
+  if (watches.length === 0) {
+    return null;
+  }
+  const poll = async watch => {
+    try {
+      const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
+      const reply = firstReply(await fetchReplies(watch.thread, credential(watch.thread.service)), watch.thread, ids);
+      return reply ? { reply } : null;
+    } catch (error) {
+      return lostAccess(error) ? 'lost' : null;
+    }
+  };
+  const found = await nextThreadEvent({
+    watches,
+    poll,
+    pause,
+    pollMs,
+    clock: now,
+    between: async () => {
+      const { handed } = takeOverdue(store, { session, now: now() });
+      return handed.length > 0 ? { handed } : null;
+    },
+    onEnded: watch => endWatch(store, watch, pid),
+  });
+  if (!found) {
+    return null;
+  }
+  found.others.forEach(watch => letGo(store, watch, pid));
+  if (found.handed) {
+    return handedOver(found.handed);
+  }
+  endWatch(store, found.watch, pid);
+  const entry = queueDelivery(store, { session, thread: found.watch.thread, reply: found.reply, owner: found.watch.session, now: now() });
+  return { message: found.watch.session === session ? wakeMessage(found.watch.thread, found.reply) : handoverMessage(entry) };
+}
 
 const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
+
+if (isMainModule(import.meta.url) && process.argv[2] === 'digest') {
+  const lines = digestSummary(path.join(stateDir(), 'digest.jsonl'));
+  process.stdout.write(`${lines.length > 0 ? lines.join('\n') : 'Nothing was switched off in the last 7 days.'}\n`);
+  process.exit(0);
+}
 
 if (isMainModule(import.meta.url)) {
   const input = readHookInput();
@@ -866,6 +957,8 @@ if (isMainModule(import.meta.url)) {
   }
   const thread = postedComment(input);
   const sessionId = input.session_id ?? 'session';
+  const store = threadStore(stateDir());
+  markSeen(store, sessionId, Date.now());
   const watched = thread ? null : watchedWait(input);
   const wakeAt = process.env.WAKE_URL?.replace(/\/+$/, '');
   if (watched && wakeAt) {
@@ -887,53 +980,43 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
-  if (!thread) {
-    process.exit(0);
+  if (thread) {
+    rememberAgentComment(sessionId, thread.commentId);
   }
-  rememberAgentComment(sessionId, thread.commentId);
-  const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
-  if (wakeUrl && wakeServices.has(thread.service)) {
-    const token = accessToken(wakeUrl);
+  if (thread && wakeAt && wakeServices.has(thread.service)) {
+    const token = accessToken(wakeAt);
     if (!token) {
       if (claimNotice(sessionId, 'wake')) {
-        wakeSession(missingWakeSignInNotice(wakeUrl));
+        wakeSession(missingWakeSignInNotice(wakeAt));
       }
       process.exit(0);
     }
-    if (!lockFiles().claimLock('wait', waitId(sessionId, thread))) {
+    const watch = startWatch(store, { session: sessionId, thread, now: Date.now() });
+    if (!watch) {
       process.exit(0);
     }
     const reply = await waitThroughWake({
       thread,
-      wakeUrl,
+      wakeUrl: wakeAt,
       token,
       agentCommentIds: () => readAgentComments(sessionId),
-      giveUpAt: Date.now() + giveUpAfterMs,
+      giveUpAt: watch.giveUpAt,
     }).catch(() => null);
-    lockFiles().releaseLock('wait', waitId(sessionId, thread));
+    endWatch(store, watch);
     if (reply) {
+      queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
       wakeSession(wakeMessage(thread, reply));
     }
     process.exit(0);
   }
-  const credential = serviceCredential(thread.service);
-  if (!credential) {
+  if (thread && !serviceCredential(thread.service)) {
     if (claimNotice(sessionId, thread.service)) {
       wakeSession(missingKeyNotice(thread.service));
     }
     process.exit(0);
   }
-  if (!lockFiles().claimLock('wait', waitId(sessionId, thread))) {
-    process.exit(0);
-  }
-  const reply = await waitForReply({
-    thread,
-    fetchReplies: current => repliesFor(current, credential),
-    agentCommentIds: () => readAgentComments(sessionId),
-    giveUpAt: Date.now() + giveUpAfterMs,
-  });
-  lockFiles().releaseLock('wait', waitId(sessionId, thread));
-  if (reply) {
-    wakeSession(wakeMessage(thread, reply));
+  const outcome = await runThreadHook({ session: sessionId, thread, store });
+  if (outcome?.message) {
+    wakeSession(outcome.message);
   }
 }

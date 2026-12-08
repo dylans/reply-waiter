@@ -9,6 +9,7 @@
   "files": [
     "cli.mjs",
     "reply-waiter.mjs",
+    "thread-routing.mjs",
     "codex-reply-waiter.mjs",
     "github-watcher.mjs",
     "github-routing.mjs",

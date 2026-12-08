@@ -56,7 +56,8 @@ test('the settings snippet is valid JSON whose commands quote the hooks folder f
   const commands = custom.hooks.Stop[0].hooks.map(hook => hook.command);
   assert.ok(commands.includes('node "/opt/agent \\"hooks\\" \\$x/github-watcher.mjs"'), commands.join('\n'));
   assert.doesNotMatch(JSON.stringify(custom), /\$HOME/);
-  const shell = execFileSync('/bin/sh', ['-c', commands[0].replace(/^node /, 'printf %s ')], { encoding: 'utf8' });
+  const watcher = commands.find(command => command.includes('github-watcher'));
+  const shell = execFileSync('/bin/sh', ['-c', watcher.replace(/^node /, 'printf %s ')], { encoding: 'utf8' });
   assert.equal(shell, '/opt/agent "hooks" $x/github-watcher.mjs');
   assert.match(settingsSnippet(defaultHooksDir(home), { home }), /\$HOME\/\.claude\/hooks\/reply-waiter\.mjs/);
 });

@@ -1,0 +1,146 @@
+import path from 'node:path';
+import {
+  ageOf,
+  claimDecision,
+  claimIdleMs,
+  isLive,
+  mailbox,
+  readJsonFile,
+  recordDigest,
+  safeName,
+  stateFiles,
+  unreadAfterMs,
+} from './wake-engine/index.mjs';
+
+export const handoverLimitMs = claimIdleMs;
+
+export function threadStore(dir) {
+  const json = stateFiles({ dir, pattern: '{kind}-{id}.json' });
+  return {
+    dir,
+    json,
+    locks: stateFiles({ dir, pattern: '{kind}-{id}.lock' }),
+    markers: stateFiles({ dir, pattern: '{kind}-{id}' }),
+    box: mailbox({ files: json, fields: ['replies', 'events'] }),
+    digestFile: path.join(dir, 'digest.jsonl'),
+  };
+}
+
+const isoAt = ms => new Date(ms).toISOString();
+
+export const waitId = (session, thread) => `${safeName(session)}-${thread.service}-${safeName(thread.threadId)}`;
+
+export function markSeen(store, session, now) {
+  store.json.writeSince(session, now, 'seen');
+  store.box.takeWhere('thread-pending', session, (_, entry) => ageOf(entry.queuedAt, now) < 0);
+}
+
+export function startWatch(store, { session, thread, now, pid = process.pid, lifetimeMs = claimIdleMs }) {
+  const id = waitId(session, thread);
+  if (!store.locks.claimLock('wait', id, pid)) {
+    return null;
+  }
+  const watch = { id, session, thread, startedAt: isoAt(now), giveUpAt: now + lifetimeMs };
+  store.json.writeJson('watch', id, watch);
+  return watch;
+}
+
+export function endWatch(store, watch, pid = process.pid) {
+  store.json.remove('watch', watch.id);
+  store.locks.releaseLock('wait', watch.id, pid);
+}
+
+export const letGo = (store, watch, pid = process.pid) => store.locks.releaseLock('wait', watch.id, pid);
+
+export function adoptWatches(store, { now, pid = process.pid, canPoll = () => true, holding = [] }) {
+  const held = new Set(holding);
+  const adopted = [];
+  for (const file of store.json.filesOf('watch')) {
+    const watch = readJsonFile(file, null);
+    if (!watch?.id || !watch.thread || held.has(watch.id) || !store.locks.claimLock('wait', watch.id, pid)) {
+      continue;
+    }
+    if (canPoll(watch.thread.service)) {
+      adopted.push(watch);
+    } else {
+      letGo(store, watch, pid);
+    }
+  }
+  return adopted;
+}
+
+const entryFor = ({ session, thread, reply, owner }) => ({ id: `${thread.service}:${thread.threadId}:${reply.id}:${session}`, thread, reply, owner });
+
+export function queueDelivery(store, { session, thread, reply, owner, now, field = 'replies' }) {
+  const entry = entryFor({ session, thread, reply, owner });
+  store.box.add('thread-pending', session, { [field]: [entry] }, isoAt(now));
+  return entry;
+}
+
+export function queueBatch(store, { session, thread, reply, owner, now }) {
+  const entry = entryFor({ session, thread, reply, owner });
+  store.box.add('thread-batch', session, { events: [entry] }, isoAt(now));
+  return entry;
+}
+
+const snippet = text => {
+  const line = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+};
+
+export function takeOverdue(store, { session, now, waitMs = unreadAfterMs, limitMs = handoverLimitMs }) {
+  const seenBy = target => ({ [target]: { seenAt: store.json.readSince(target, 0, 'seen') } });
+  const taken = store.box.takeUnread({
+    kinds: ['thread-pending', 'thread-batch'],
+    except: session,
+    now,
+    waitMs,
+    isLive: target => isLive(seenBy(target), target, now),
+    decide: entry => claimDecision(store.markers, entry.id),
+  });
+  const all = [...taken.replies.map(entry => ({ entry, field: 'replies' })), ...taken.events.map(entry => ({ entry, field: 'events' }))];
+  const stale = all.filter(({ entry }) => ageOf(entry.queuedAt, now) > limitMs).map(({ entry }) => entry);
+  recordDigest(
+    store.digestFile,
+    stale.map(entry => ({
+      kind: entry.reply.kind ?? 'reply',
+      key: entry.thread.where ?? `${entry.thread.service} ${entry.thread.threadId}`,
+      summary: `${entry.reply.author}: ${snippet(entry.reply.body)}; no session read it within a day`,
+    })),
+    isoAt(now),
+  );
+  const handed = all
+    .filter(({ entry }) => !stale.includes(entry))
+    .map(({ entry, field }) => queueDelivery(store, { session, thread: entry.thread, reply: entry.reply, owner: entry.owner, now, field }));
+  return { handed, stale };
+}
+
+export async function nextThreadEvent({ watches, poll, pause, pollMs, clock = Date.now, between = async () => null, onEnded = () => {} }) {
+  let active = [...watches];
+  const drop = watch => {
+    active = active.filter(other => other !== watch);
+    onEnded(watch);
+  };
+  while (active.length > 0) {
+    for (const watch of [...active]) {
+      if (clock() >= watch.giveUpAt) {
+        drop(watch);
+        continue;
+      }
+      const outcome = await poll(watch);
+      if (outcome === 'lost') {
+        drop(watch);
+      } else if (outcome) {
+        return { watch, ...outcome, others: active.filter(other => other !== watch) };
+      }
+    }
+    const extra = active.length > 0 ? await between(active) : null;
+    if (extra) {
+      return { ...extra, others: active };
+    }
+    if (active.length > 0) {
+      await pause(pollMs);
+    }
+  }
+  return null;
+}

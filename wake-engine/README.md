@@ -105,6 +105,15 @@ The returned object:
 | `touchedItems(transcript, pick, options)` | A `Set` of the strings `pick(toolUse)` returns (one or an array) across the transcript. |
 | `sessionScope(transcriptPath, pick, options)` | `touchedItems` on the file. |
 
+## Digest
+
+What nobody should be woken for, but someone should be able to find, goes into a digest file of JSON lines.
+
+| Export | What it does |
+|---|---|
+| `recordDigest(file, entries, at)` | Appends each `{ kind, key, summary }` with the time `at`. |
+| `digestSummary(file, { now, days = 7 })` | One line per day, newest first: `2026-12-08 off: kind key (summary); …`. |
+
 ## Waking
 
 | Export | What it does |
@@ -114,6 +123,7 @@ The returned object:
 | `asyncRewakeExitCode` | `2`. |
 | `promptContext(text)` | The JSON a `UserPromptSubmit` hook prints to add `text` as context to the next prompt. |
 | `addPromptContext(text, stdout)` | Prints it. |
+| `isMainModule(import.meta.url)` | Whether this file is the script node was started with, also through a symlink such as an npm `bin`. |
 
 ## License
 

@@ -18,6 +18,16 @@ Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems
 - On a reply, the hook exits with code 2 and prints who replied and what they said, which wakes the session.
 - It gives up after 24 hours, or when the key stops working.
 - One wait per thread per session.
+- A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
+
+### Nothing goes unread
+
+This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar and GitLab.
+
+- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the session that started it ends and its waiter process goes with it, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended. A wait is taken over by exactly one session, and only within its 24 hours.
+- A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
+- A reply no session picked up within a day goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
+- A wait that runs through a Wake server is taken over only by a session on a machine with that service's token.
 
 ## Install for Claude Code
 
@@ -33,7 +43,7 @@ Or copy the files by hand from a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs ~/.claude/hooks/
+cp reply-waiter.mjs thread-routing.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -124,7 +134,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs thread-routing.mjs codex-reply-waiter.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
@@ -231,7 +241,7 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## Optional: a Wake server
 
