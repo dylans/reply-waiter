@@ -1,6 +1,6 @@
 {
   "name": "@dylans/reply-waiter",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear, Notion, GitLab, Figma, Slack, Gmail or Google Calendar, or on GitHub",
   "type": "module",
   "bin": {
