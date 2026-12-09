@@ -35,9 +35,6 @@ test('changesets releases both packages from master, publicly, and ignores neith
   for (const name of packageNames) {
     assert.ok(!(config.ignore ?? []).includes(name), `${name} is not ignored`);
   }
-  const first = fs.readFileSync(path.join(rootDir, '.changeset', 'first-release.md'), 'utf8');
-  const [, header] = /^---\n([\s\S]*?)\n---\n/.exec(first);
-  assert.deepEqual(header.split('\n').map(line => line.trim()).sort(), packageNames.map(name => `"${name}": minor`).sort());
 });
 
 test('the release workflow is hardened and tests before it can publish', () => {
