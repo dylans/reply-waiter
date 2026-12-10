@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
+import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   firstReply,
   missingKeyNotice,
@@ -18,6 +19,8 @@ import {
 
 const pollMs = 30 * 1000;
 const threadLifetimeMs = 24 * 60 * 60 * 1000;
+const reporter = errorReporter({ hook: 'codex-reply-waiter' });
+const reportFetchError = (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service });
 const defaultStopWaitSeconds = 3300;
 const workerPassMs = 5 * 60 * 1000;
 const scriptPath = fileURLToPath(import.meta.url);
@@ -74,11 +77,15 @@ export async function nextReply({
   deadline,
   pause = pauseFor,
   now = Date.now,
+  onFetchError = () => {},
 }) {
   const watched = threads.filter(thread => credentialFor(thread.service));
   while (watched.length > 0 && now() < deadline) {
     for (const thread of watched) {
-      const replies = await fetchReplies(thread, credentialFor(thread.service)).catch(() => null);
+      const replies = await fetchReplies(thread, credentialFor(thread.service)).catch(error => {
+        onFetchError(error, thread.service);
+        return null;
+      });
       const reply = replies && firstReply(replies, thread, agentCommentIds());
       if (reply) {
         return { thread, reply };
@@ -157,6 +164,7 @@ async function watch(sessionId) {
         credentialFor: serviceCredential,
         agentCommentIds: () => readAgentComments(sessionId),
         deadline: Date.now() + workerPassMs,
+        onFetchError: reportFetchError,
       });
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
         await pauseFor(pollMs);
@@ -201,6 +209,7 @@ async function onStop(sessionId) {
     credentialFor: serviceCredential,
     agentCommentIds: () => readAgentComments(sessionId),
     deadline: Date.now() + waitSeconds * 1000,
+    onFetchError: reportFetchError,
   });
   if (found) {
     removePending(sessionId, found.thread);
@@ -209,6 +218,7 @@ async function onStop(sessionId) {
 }
 
 if (isMainModule(import.meta.url)) {
+  reportUncaught(reporter);
   if (process.argv[2] === 'watch') {
     await watch(process.argv[3]);
     process.exit(0);

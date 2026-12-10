@@ -80,7 +80,7 @@ test("@dylans/reply-waiter's npm tarball carries the engine files, and @dylans/a
   const replyWaiter = packed(repoDir);
   assert.equal(replyWaiter.name, '@dylans/reply-waiter');
   const files = replyWaiter.files.map(file => file.path);
-  for (const file of ['cli.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'github-watcher.mjs', 'settings.example.json']) {
+  for (const file of ['cli.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'settings.example.json']) {
     assert.ok(files.includes(file), file);
   }
   const engineSources = fs.readdirSync(path.join(repoDir, 'wake-engine')).filter(name => name.endsWith('.mjs'));

@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { errorReporter, reportUncaught } from './error-report.mjs';
 import { folderRepo, sessionRepo } from './github-watcher.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { accessToken } from './reply-waiter.mjs';
@@ -359,6 +360,8 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
 }
 
 if (isMainModule(import.meta.url)) {
+  const reporter = errorReporter({ hook: 'sentry-watcher' });
+  reportUncaught(reporter);
   const config = readConfig();
   if (!config) {
     process.exit(0);
@@ -392,7 +395,12 @@ if (isMainModule(import.meta.url)) {
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const now = new Date().toISOString();
-      const result = await check({ config, state: store.state(), now }).catch(() => null);
+      const result = await check({
+        config,
+        state: store.state(),
+        now,
+        onError: (error, project) => reporter.reportOnce(`${projectKey(project)}:${error.message}`, error, { service: project.instance }),
+      }).catch(error => reporter.report(error, { service: 'sentry-watcher' }).then(() => null));
       if (result) {
         store.saveState(result.state);
         const own = deliver({ events: result.events, config, store, session, profile, now });

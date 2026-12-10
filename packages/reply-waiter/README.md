@@ -43,7 +43,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs ~/.claude/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -141,7 +141,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs codex-reply-waiter.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
@@ -230,7 +230,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ## Granola: meeting notes that match your filters
 
@@ -250,7 +250,17 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+
+## The hooks' own errors (GlitchTip or Sentry)
+
+Off until you give it a DSN. Then a hook that crashes, or a poll that fails for any reason other than lost access, sends an event to GlitchTip or Sentry. Each process sends a given failure once.
+
+- Set `REPLY_WAITER_SENTRY_DSN`, or keep the DSN in Keychain: `security add-generic-password -s reply-waiter-sentry-dsn -a "$USER" -w '<dsn>'`. A plain `SENTRY_DSN` is ignored, so an app's DSN in your shell never gets hook errors.
+- `REPLY_WAITER_SENTRY_ENVIRONMENT` sets the event's environment.
+- An event carries the hook, the service, the error's type and message, and its stack. Tokens, email addresses and your home folder are taken out of the message and file names. Comment text, thread links, your user name and host name are never sent.
+- A send has three seconds, and a failed send is dropped; neither changes what the hook does.
+- There is no SDK: the hooks post Sentry's envelope format with `fetch`, so they keep zero dependencies.
 
 ## GlitchTip and Sentry: errors in projects you work on
 
@@ -276,7 +286,7 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## Optional: a Wake server
 

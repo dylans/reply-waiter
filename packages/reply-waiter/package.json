@@ -10,6 +10,7 @@
     "cli.mjs",
     "reply-waiter.mjs",
     "thread-routing.mjs",
+    "error-report.mjs",
     "codex-reply-waiter.mjs",
     "github-watcher.mjs",
     "github-routing.mjs",
