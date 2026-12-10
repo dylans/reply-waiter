@@ -4,7 +4,7 @@ The shared parts of hooks that wake a coding agent's session when something it w
 
 - Zero dependencies. Plain ES modules that import only each other and `node:` builtins.
 - Works by copying: put the `wake-engine` folder next to your hook files and import `./wake-engine/index.mjs`. No `node_modules`, no build step.
-- Node 18 or later.
+- Node 22 or later.
 
 ```js
 import { claimLock, releaseLock, stateFiles, wakeSession } from './wake-engine/index.mjs';

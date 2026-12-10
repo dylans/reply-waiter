@@ -11,7 +11,7 @@ With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there;
 
 An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
 
-Requires Node 18 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
+Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
 
 ## How it works
 

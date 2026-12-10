@@ -52,3 +52,19 @@ test('the release workflow is hardened and tests before it can publish', () => {
   assert.ok(test > 0 && test < pullRequest && pullRequest < publish, 'tests, then the release PR, then publish');
   assert.match(workflow, /if: steps\.changesets\.outputs\['has-changesets'\] == 'false'/);
 });
+
+test('every pull request runs the tests read-only on the oldest supported Node and on the one the release uses', () => {
+  const ci = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const release = fs.readFileSync(path.join(rootDir, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.match(ci, /^on:\n {2}pull_request:\n/m);
+  assert.match(ci, /^permissions:\n {2}contents: read\n/m);
+  assert.match(ci, /persist-credentials: false/);
+  assert.match(ci, /run: npm test/);
+  const matrix = /node: \[([^\]]+)\]/.exec(ci)[1].split(',').map(version => Number(version.trim()));
+  const floors = [readJson('package.json'), ...readJson('package.json').workspaces.map(dir => readJson(path.join(dir, 'package.json')))].map(
+    manifest => Number(/^>=(\d+)$/.exec(manifest.engines.node)[1]),
+  );
+  assert.equal(new Set(floors).size, 1, 'every package promises the same Node floor');
+  assert.ok(matrix.includes(floors[0]), `the PR check tests the Node ${floors[0]} floor`);
+  assert.ok(matrix.includes(Number(/node-version: (\d+)/.exec(release)[1])), 'the PR check tests the release Node');
+});
