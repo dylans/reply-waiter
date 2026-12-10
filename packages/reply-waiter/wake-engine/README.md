@@ -13,7 +13,7 @@ import { claimLock, releaseLock, stateFiles, wakeSession } from './wake-engine/i
 Get it from npm, pinned to a version, and copy its `.mjs` files into a `wake-engine` folder next to your hooks:
 
 ```bash
-npm install @dylans/agent-wake-engine@0.1.0
+npm install @dylans/agent-wake-engine@0.2.0
 mkdir -p hooks/wake-engine && cp node_modules/@dylans/agent-wake-engine/*.mjs hooks/wake-engine/
 ```
 
@@ -125,6 +125,30 @@ What nobody should be woken for, but someone should be able to find, goes into a
 | `promptContext(text)` | The JSON a `UserPromptSubmit` hook prints to add `text` as context to the next prompt. |
 | `addPromptContext(text, stdout)` | Prints it. |
 | `isMainModule(import.meta.url)` | Whether this file is the script node was started with, also through a symlink such as an npm `bin`. |
+
+## Error reports
+
+Hooks run where nobody watches them, so a crash or a poll that keeps failing goes unseen. `errorReporter` sends such errors to GlitchTip or Sentry, but only when a DSN is set; without one it does nothing. Reports leave out tokens, email addresses, the home folder and the host name.
+
+```js
+import { errorReporter, reportUncaught } from './wake-engine/index.mjs';
+
+const reporter = errorReporter({
+  hook: 'answer-waiter',
+  logger: 'my-hooks',
+  release: 'my-hooks@1.2.3',
+  dsnEnv: 'MY_HOOKS_SENTRY_DSN',
+  environmentEnv: 'MY_HOOKS_SENTRY_ENVIRONMENT',
+  keychainService: 'my-hooks-sentry-dsn',
+});
+reportUncaught(reporter);
+```
+
+| Export | What it does |
+|---|---|
+| `errorReporter(options)` | Returns `{ report(error, tags), reportOnce(key, error, tags) }`. Both resolve to whether the report was accepted and never throw. `reportOnce` sends a given key once per process. The DSN comes from the `dsnEnv` environment variable, then the macOS Keychain item `keychainService`, read only when there is something to report. |
+| `reportUncaught(reporter)` | Reports an uncaught exception or unhandled rejection, prints it and exits with 1. |
+| `reportingDsn(names, env)`, `parseDsn(dsn)`, `sentryEvent(options)`, `envelope(event, dsn)`, `scrub(text)`, `stackFrames(stack)`, `keychainItem(service)` | The parts `errorReporter` is built from. |
 
 ## License
 

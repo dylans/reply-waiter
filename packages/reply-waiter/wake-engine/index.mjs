@@ -9,3 +9,4 @@ export { asyncRewakeExitCode, readHookInput, wakeSession, promptContext, addProm
 export { millis, ageOf } from './time.mjs';
 export { recordDigest, digestSummary } from './digest.mjs';
 export { turnedGreen } from './green.mjs';
+export { parseDsn, scrub, stackFrames, sentryEvent, envelope, keychainItem, reportingDsn, errorReporter, reportUncaught } from './report.mjs';
