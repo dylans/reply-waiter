@@ -1,5 +1,15 @@
 # @dylans/reply-waiter
 
+## 0.3.0
+
+### Minor Changes
+
+- 7dddfa5: Both packages now require Node 22 or later, since Node 18 and 20 are past end of life. Every pull request runs the tests on Node 22 and 24.
+
+### Patch Changes
+
+- 5cc650d: The engine sends hook errors to GlitchTip or Sentry: `errorReporter` and `reportUncaught` moved into it from reply-waiter, with the environment variable, Keychain item, logger and release passed in, so other hook sets can report under their own names. reply-waiter reports exactly as before, through the engine.
+
 ## 0.2.0
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 {
   "name": "@dylans/agent-wake-engine",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Zero-dependency building blocks for hooks that wake a coding agent's session: a process lock, per-session state files, mailboxes, claims, scope from the transcript, a takeover timer and asyncRewake helpers",
   "type": "module",
   "exports": {
