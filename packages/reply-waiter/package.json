@@ -15,6 +15,7 @@
     "github-routing.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
+    "sentry-watcher.mjs",
     "google-sign-in.mjs",
     "*.example.json",
     "wake-engine/*.mjs",

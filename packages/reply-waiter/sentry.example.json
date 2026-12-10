@@ -1,0 +1,38 @@
+{
+  "instances": {
+    "glitchtip": {
+      "url": "https://app.glitchtip.com",
+      "org": "acme"
+    },
+    "sentry": {
+      "url": "https://sentry.io",
+      "org": "acme"
+    }
+  },
+  "projects": [
+    {
+      "instance": "glitchtip",
+      "project": "web",
+      "repo": "acme/web"
+    },
+    {
+      "instance": "sentry",
+      "project": "api",
+      "folder": "~/code/api"
+    }
+  ],
+  "events": {
+    "new": true,
+    "regression": true,
+    "spike": {
+      "events": 100,
+      "minutes": 60
+    },
+    "assigned": true
+  },
+  "me": [
+    "sam@example.com"
+  ],
+  "source": "poll",
+  "pollSeconds": 120
+}

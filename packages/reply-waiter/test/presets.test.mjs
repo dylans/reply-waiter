@@ -23,6 +23,7 @@ const table = {
   figma: { engineer: 'off', product: 'batch', designer: 'wake', infra: 'off' },
   meeting: { engineer: 'off', product: 'wake', designer: 'off', infra: 'off' },
   deploy: { engineer: 'batch', product: 'off', designer: 'off', infra: 'wake' },
+  issue: { engineer: 'wake', product: 'off', designer: 'off', infra: 'wake' },
 };
 
 const pull = (number, author) => ({ number, title: `PR ${number}`, user: { login: author }, head: { sha: `h${number}`, ref: `b${number}` } });

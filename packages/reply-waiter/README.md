@@ -252,6 +252,32 @@ security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_
 
 Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
+## GlitchTip and Sentry: errors in projects you work on
+
+`sentry-watcher.mjs` watches GlitchTip or Sentry projects and wakes the session working on a project when one of its issues needs a look, so that session can read the stack and fix it. It runs in the background after each turn, like the GitHub watcher. One watcher per machine reads every project and hands each issue to the right session.
+
+What wakes a session, each on by default and switched off with `false` under `events`:
+
+- `new`: an issue first seen after the watcher started. The first look only remembers what is already open, so an existing backlog never wakes anyone.
+- `regression`: an issue that left the unresolved list and came back, or one Sentry marks regressed.
+- `spike`: an open issue that gained `events` events within `minutes` minutes (100 in 60 by default), once per window.
+- `assigned`: an issue newly assigned to you; `me` lists the email, user name or id GlitchTip or Sentry uses for you.
+
+Which session: a project names a GitHub `repo` (owner/name) or a `folder`. The newest live session whose repository or working folder matches gets the issue. An issue whose project matches no live session goes to the digest (`node ~/.claude/hooks/reply-waiter.mjs digest`). With a profile (see [Role presets](#role-presets)), the `issue` kind decides what a matching issue does: the engineer and infra presets wake, the product and designer presets send issues to the digest, and an override of `batch` holds them until the end of a turn.
+
+Copy `sentry.example.json` to `~/.config/reply-waiter/sentry.json`. Under `instances`, give each server a name, its `url` and the organization slug as `org`; under `projects`, the instance name and the project slug. Each instance reads a token from `REPLY_WAITER_<NAME>_TOKEN`, else the Keychain item `reply-waiter-<name>`. Use a read-only token: in GlitchTip, Profile → Auth Tokens with project and event read; in Sentry, a user auth token with `project:read` and `event:read`.
+
+```bash
+security add-generic-password -U -a "$USER" -s reply-waiter-glitchtip -l "GlitchTip token (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+```
+
+How it learns about changes, set by `source`:
+
+- `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
+- `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
+
+Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+
 ## Optional: a Wake server
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
