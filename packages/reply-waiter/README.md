@@ -5,6 +5,9 @@ Hooks that bring a coding agent back when a person answers it:
 - **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion or GitLab.
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
+- **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
+
+With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
 An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
 
