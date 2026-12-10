@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
+import { errorReporter, reportUncaught } from './error-report.mjs';
 import { claimLock, isMainModule, mailbox, releaseLock, stateFiles, unreadAfterMs, wakeSession } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
@@ -164,6 +165,8 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
 }
 
 if (isMainModule(import.meta.url)) {
+  const reporter = errorReporter({ hook: 'granola-watcher' });
+  reportUncaught(reporter);
   const config = readConfig();
   const key = process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
   if (!config || !key) {
@@ -183,7 +186,9 @@ if (isMainModule(import.meta.url)) {
   try {
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
-      const result = await check({ config, key, state: readState() }).catch(() => null);
+      const result = await check({ config, key, state: readState() }).catch(error =>
+        reporter.reportOnce(`check:${error.message}`, error, { service: 'granola' }).then(() => null),
+      );
       if (result) {
         writeState(result.state);
         const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store }), profile);

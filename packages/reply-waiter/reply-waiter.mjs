@@ -16,6 +16,7 @@ import {
   threadStore,
 } from './thread-routing.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { errorReporter, reportUncaught } from './error-report.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -1001,6 +1002,7 @@ export async function runThreadHook({
   pid = process.pid,
   profile = null,
   endOfTurn = false,
+  onPollError = () => {},
 }) {
   const credential = remembered(credentialFor);
   const withHint = (message, entries) => {
@@ -1071,7 +1073,11 @@ export async function runThreadHook({
       }
       return watch.thread.service === 'gitlab' ? followGitlab(watch, activity) : null;
     } catch (error) {
-      return lostAccess(error) ? 'lost' : null;
+      if (lostAccess(error)) {
+        return 'lost';
+      }
+      onPollError(error, watch.thread.service);
+      return null;
     }
   };
   const found = await nextThreadEvent({
@@ -1129,6 +1135,9 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'digest') {
 }
 
 if (isMainModule(import.meta.url)) {
+  const reporter = errorReporter({ hook: 'reply-waiter' });
+  reportUncaught(reporter);
+  const reportedNull = tags => error => reporter.report(error, tags).then(() => null);
   const input = readHookInput();
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
@@ -1152,7 +1161,7 @@ if (isMainModule(import.meta.url)) {
       token,
       waitId: watched.waitId,
       giveUpAt: Date.now() + giveUpAfterMs,
-    }).catch(() => null);
+    }).catch(reportedNull({ service: 'wake' }));
     if (change) {
       wakeSession(changeMessage(change));
     }
@@ -1179,7 +1188,7 @@ if (isMainModule(import.meta.url)) {
       token,
       agentCommentIds: () => readAgentComments(sessionId),
       giveUpAt: watch.giveUpAt,
-    }).catch(() => null);
+    }).catch(reportedNull({ service: 'wake' }));
     endWatch(store, watch);
     if (reply) {
       queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
@@ -1193,7 +1202,14 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
-  const outcome = await runThreadHook({ session: sessionId, thread, store, profile: readProfile(), endOfTurn: input.hook_event_name === 'Stop' });
+  const outcome = await runThreadHook({
+    session: sessionId,
+    thread,
+    store,
+    profile: readProfile(),
+    endOfTurn: input.hook_event_name === 'Stop',
+    onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
+  });
   if (outcome?.message) {
     wakeSession(outcome.message);
   }
