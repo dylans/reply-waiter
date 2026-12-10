@@ -7,7 +7,7 @@ import { isMainModule } from './wake-engine/index.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'presets.mjs', 'granola-watcher.mjs', 'google-sign-in.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'google-sign-in.mjs'];
 
 export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
 

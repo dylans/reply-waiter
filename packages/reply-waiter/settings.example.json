@@ -43,6 +43,12 @@
             "command": "node \"$HOME/.claude/hooks/granola-watcher.mjs\"",
             "asyncRewake": true,
             "timeout": 86400
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/sentry-watcher.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
           }
         ]
       }
