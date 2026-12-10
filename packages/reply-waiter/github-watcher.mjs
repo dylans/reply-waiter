@@ -6,6 +6,7 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { claimLock, isMainModule, readHookInput, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
+import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   applyClaim,
   emptyShare,
@@ -704,6 +705,8 @@ if (runsAsScript && process.argv[2] === 'handled') {
 }
 
 if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bind', 'unbind'].includes(process.argv[2])) {
+  const reporter = errorReporter({ hook: 'github-watcher' });
+  reportUncaught(reporter);
   const profile = readProfile();
   const found = readConfig(configPath(), profile);
   if (!found) {
@@ -748,7 +751,9 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     const me = gh('user')[0]?.login;
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (me && Date.now() < giveUpAt) {
-      const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(() => null);
+      const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(error =>
+        reporter.reportOnce(`check:${error.message}`, error, { service: 'github' }).then(() => null),
+      );
       if (result) {
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
         const wake = wakeMessage(own);
