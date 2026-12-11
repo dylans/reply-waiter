@@ -14,6 +14,7 @@
     "codex-reply-waiter.mjs",
     "github-watcher.mjs",
     "github-routing.mjs",
+    "review-claims.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
     "sentry-watcher.mjs",
