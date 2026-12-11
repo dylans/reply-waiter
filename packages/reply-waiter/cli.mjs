@@ -4,10 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './wake-engine/index.mjs';
+import { reviewUsage, runReview } from './review-claims.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'google-sign-in.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'review-claims.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'google-sign-in.mjs'];
 
 export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
 
@@ -63,13 +64,24 @@ export const installReport = ({ dir, files, copied, settings }) =>
     settings,
   ].join('\n');
 
+export const githubUser = (file = process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json')) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')).ghUser ?? null;
+  } catch {
+    return null;
+  }
+};
+
 if (isMainModule(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command !== 'install') {
-      throw new Error(usage);
+    if (command === 'review') {
+      process.stdout.write(`${await runReview(args, { ghUser: githubUser() })}\n`);
+    } else if (command === 'install') {
+      process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
+    } else {
+      throw new Error(`${usage}\n${reviewUsage}`);
     }
-    process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;

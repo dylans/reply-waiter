@@ -21,11 +21,13 @@ import {
   activeBound,
   bindPull,
   holdBound,
+  holdClaimed,
   splitBatched,
   touchSession,
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
+import { defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -64,6 +66,7 @@ export function readConfig(file = configPath(), profile = null) {
     watchReviewQueue: config.watchReviewQueue ?? true,
     watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
+    reviewClaimHours: config.reviewClaimHours ?? defaultClaimHours,
   };
 }
 
@@ -398,7 +401,18 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
         if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
-          toReview.push({ repo, pull, reason: reminder ? `${reason}, still not reviewed` : described });
+          const claimedBy = othersClaims(githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`)), {
+            me,
+            author: login(pull),
+            now: now(),
+            hours: config.reviewClaimHours ?? defaultClaimHours,
+          });
+          toReview.push({
+            repo,
+            pull,
+            reason: reminder ? `${reason}, still not reviewed` : described,
+            ...(claimedBy.length > 0 ? { claimedBy } : {}),
+          });
         }
       }
     }
@@ -545,7 +559,9 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   const claims = store.claims();
   const sessions = store.sessions();
   const bound = activeBound(store.bound(), now);
-  const { kept, held } = holdBound(result, bound);
+  const { kept: unbound, held } = holdBound(result, bound);
+  const { kept, claimed } = holdClaimed(unbound, now);
+  recordOff(store.dir, claimed, now);
   recordOff(
     store.dir,
     [...held].map(([key, count]) => ({

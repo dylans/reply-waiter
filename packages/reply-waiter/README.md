@@ -191,6 +191,18 @@ When a session is already waiting on one pull request itself, `node ~/.claude/ho
 
 Nothing routed away is lost. When another session leaves something unread for 30 minutes, or stops being live, the starting session takes it over at its next check. A closure held for the end of a turn is delivered after 30 minutes even if the turn never ends. With scope on, the starting session also gets one line for each session it sent something to, such as "acme/app#3 sent to session c".
 
+### Review claims: 👀 on a pull request or merge request
+
+A person who starts reviewing puts 👀 on the pull request (GitHub) or the merge request (GitLab), and takes it off when the review is in. Agents do the same, so two people, or two people's agents, don't review the same change at once.
+
+- When a teammate's pull request would wake you to review it, the watcher first reads its 👀. If someone else put one there in the last `reviewClaimHours` (default 4), the review doesn't wake you. The digest gets one line instead, such as "review acme/app#12 (alex started reviewing 20 minutes ago)".
+- Your own 👀, the pull request author's and bots' don't count.
+- Nothing is dropped: the pull request comes back as a reminder after `remindMinutes`. Once the claim is released or older than the window, the reminder wakes you as usual.
+- Events on your own pull requests (feedback, failing checks, closures) are never held back by a claim.
+- `npx @dylans/reply-waiter review check <url>` lists who else is reviewing. `review claim <url>` adds your 👀, once. `review release <url>` takes off only yours. `--hours <n>` changes the window for `check`.
+- GitHub uses `ghUser` from `github.json` when set, then `GITHUB_TOKEN` or `GH_TOKEN`, then a Keychain item `reply-waiter-github`, then your `gh` sign-in. GitLab uses `GITLAB_TOKEN`, then `reply-waiter-gitlab` in Keychain, then your `glab` sign-in for that host. Claiming and releasing need a token that can write: `api` scope on GitLab.
+- The GitLab waiter has no review queue to hold back, so on GitLab, claims are the `review` command only.
+
 ### Role presets
 
 A preset decides which events wake you, which wait for the end of your turn (batch), and which are off. Without a profile nothing changes. Scope still decides which session hears an event.
@@ -231,9 +243,10 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
 | `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
+| `reviewClaimHours` | How long someone else's 👀 on a pull request holds back its review wake (default 4). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
 
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ## Granola: meeting notes that match your filters
 
@@ -289,7 +302,7 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## Optional: a Wake server
 

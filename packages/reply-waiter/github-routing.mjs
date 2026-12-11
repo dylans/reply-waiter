@@ -13,6 +13,7 @@ import {
   unreadAfterMs,
   writeJsonFile,
 } from './wake-engine/index.mjs';
+import { claimLine } from './review-claims.mjs';
 
 export { claimIdleMs, unreadAfterMs };
 
@@ -125,6 +126,18 @@ export function holdBound(result, bound) {
     });
   }
   return { kept, held };
+}
+
+export function holdClaimed(result, now) {
+  const claimed = [];
+  const toReview = (result.toReview ?? []).filter(entry => {
+    if (!entry.claimedBy?.length) {
+      return true;
+    }
+    claimed.push({ kind: 'review', key: pullKey(entry.repo, entry.pull.number), summary: claimLine(entry.claimedBy, now) });
+    return false;
+  });
+  return { kept: { ...result, toReview }, claimed };
 }
 
 export function bindPull(store, key, until) {
