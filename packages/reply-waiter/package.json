@@ -24,6 +24,8 @@
     "deploy-commands.mjs",
     "deploy-providers.mjs",
     "atlassian.mjs",
+    "microsoft-graph.mjs",
+    "microsoft-sign-in.mjs",
     "*.example.json",
     "wake-engine/*.mjs",
     "wake-engine/README.md",

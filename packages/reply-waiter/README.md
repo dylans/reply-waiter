@@ -47,7 +47,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs ~/.claude/hooks/
+cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs microsoft-graph.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -69,6 +69,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | Gmail, Google Calendar, and Docs, Sheets and Slides comments | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API, Google Calendar API and Google Drive API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata, Calendar events and Drive, and saves the result in Keychain with the scopes Google granted. A Workspace admin may have to allow the client. |
 | Jira and Confluence | `reply-waiter-atlassian` | `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` | id.atlassian.com/manage-profile/security/api-tokens → Create API token, named `Claude reply waiter (<your machine>)`. The hook signs in with your Atlassian email and that token, so the Keychain item holds both as `you@example.com:<token>`. Use **Create API token**, not the scoped kind: a scoped token answers only through `api.atlassian.com`, which the hook reaches only when the tool gave a cloud id. |
 | Discord | `reply-waiter-discord` | `DISCORD_BOT_TOKEN` | discord.com/developers/applications → your app → Bot → Reset Token, and turn on **Message Content Intent** on the same page. Invite the bot to the server with **View Channels** and **Read Message History**, and make sure it can see the channels and private threads the agent posts in. |
+| Microsoft Teams and Outlook | `reply-waiter-microsoft` | `MICROSOFT_REPLY_WAITER` | Your own Microsoft Entra app, signed in once with `node microsoft-sign-in.mjs`. See [Microsoft Teams and Outlook](#microsoft-teams-and-outlook). Many organizations need an admin to approve the app. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -157,6 +158,41 @@ If your saved Google sign-in predates Drive comments, or you unchecked Drive on 
 
 The claude.ai Gmail and Calendar connectors keep their sign-in on claude.ai, where a local hook can't reach it, so the waiter needs its own Google sign-in above.
 
+### Microsoft Teams and Outlook
+
+The agent posts a Teams channel message, replies in a channel thread, posts in a chat, or sends or replies to an email through Microsoft Graph: with a Microsoft 365, Outlook or Teams MCP tool that sends, posts, replies or forwards (drafts, reads and searches are skipped), or with `curl` to `graph.microsoft.com`. The hook watches and polls every 30 seconds:
+
+| The agent called | The hook reads | It wakes on |
+|---|---|---|
+| `POST /teams/{team}/channels/{channel}/messages`, or `…/messages/{id}/replies` | `GET /teams/{team}/channels/{channel}/messages/{root}/replies` | the first reply in that thread from a person, not the agent and not an app or system message |
+| `POST /chats/{chat}/messages` | `GET /chats/{chat}/messages`, newest first, until it reaches the agent's message | the first message in the chat after the agent's |
+| `POST /me/sendMail` | Sent Items for that subject, to find the conversation, then `GET /me/messages?$filter=conversationId eq '…'` | the first email in the conversation from anyone but you |
+| `POST /me/messages/{id}/reply`, `replyAll` or `forward` | that email's conversation, as above | the same |
+
+`sendMail` answers with no body, so for a new email the hook finds the conversation by the subject in Sent Items, sent in the last few minutes. Mail is read with `Mail.ReadBasic`, which leaves out message bodies, so an Outlook wake names the sender and subject and the agent reads the email itself. Teams and Outlook always poll; Graph change notifications through a Wake server can come later.
+
+#### Register the app (once)
+
+1. Go to the Microsoft Entra admin center (entra.microsoft.com) → App registrations → New registration. Name it `Claude reply waiter`, pick **Accounts in this organizational directory only**, and leave the redirect URI empty.
+2. Under Authentication, turn on **Allow public client flows**. The waiter signs in with the device code flow and keeps no client secret.
+3. Under API permissions → Add a permission → Microsoft Graph → Delegated permissions, add `ChannelMessage.Read.All`, `Chat.Read`, `Mail.ReadBasic`, `User.Read` and `offline_access`. `Mail.Read` works in place of `Mail.ReadBasic` if your tenant already grants it, but the waiter only asks for `Mail.ReadBasic`.
+4. `ChannelMessage.Read.All` always needs admin consent, and many organizations block user consent for every scope. Ask an admin to **Grant admin consent** on the API permissions page, or the sign-in below stops at "Need admin approval". The sign-in asks for every scope at once, so without that consent it gets none of them.
+5. Copy the **Application (client) ID** and the **Directory (tenant) ID** from the Overview page.
+
+#### Sign in (once)
+
+Give the waiter the app's ids in one of three ways, then run the sign-in from the hooks folder:
+
+```bash
+mkdir -p ~/.config/reply-waiter
+cp microsoft.example.json ~/.config/reply-waiter/microsoft.json
+node ~/.claude/hooks/microsoft-sign-in.mjs
+```
+
+Edit `~/.config/reply-waiter/microsoft.json` with your client id and tenant id first, or set `MICROSOFT_CLIENT_ID` and `MICROSOFT_TENANT`, or pass `--client-id <id> --tenant <id>`. Without a tenant it uses `organizations`, which takes any work or school account; personal Microsoft accounts can't read Teams through Graph. The command prints a code and a link; open the link on any device, enter the code and sign in. It saves the app id, tenant and refresh token in Keychain as `reply-waiter-microsoft`. Each refresh returns a new refresh token, and the waiter writes it back to that Keychain item, so the sign-in keeps working as long as a hook runs at least once every 90 days. To use an environment variable instead, put the same JSON (`{"client_id": "…", "tenant": "…", "refresh_token": "…"}`) in `MICROSOFT_REPLY_WAITER`; the waiter then never writes to Keychain, and the token stops working 90 days after you made it.
+
+To revoke, remove the app at myapps.microsoft.com (or an admin removes it in Entra), then `security delete-generic-password -s reply-waiter-microsoft`.
+
 ## Codex
 
 By default the Codex version waits at the end of the turn:
@@ -182,7 +218,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs microsoft-graph.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
@@ -304,7 +340,7 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## The hooks' own errors (GlitchTip or Sentry)
 
@@ -340,7 +376,7 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## Deploy status: deploys a session started
 
@@ -424,6 +460,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 ## Not checked yet
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
+- Microsoft Teams and Outlook have only run against recorded Graph responses. The endpoints, scopes and device code sign-in follow Microsoft's Graph and identity platform docs; a first real sign-in and reply will confirm them, and how Microsoft 365 MCP tools shape their responses varies by server.
 - The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
 
 ## License
