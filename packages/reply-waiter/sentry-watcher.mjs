@@ -15,6 +15,7 @@ import {
   readHookInput,
   readJsonFile,
   releaseLock,
+  safeName,
   stateFiles,
   touchSession,
   unreadAfterMs,
@@ -379,13 +380,22 @@ if (isMainModule(import.meta.url)) {
   }
   const lock = path.join(stateDir(), 'sentry-watcher.lock');
   if (!claimLock(lock)) {
-    const giveUpAt = Date.now() + giveUpAfterMs;
-    while (Date.now() < giveUpAt) {
-      const share = store.box.take('pending', session);
-      if (share) {
-        wakeSession(wakeWithHint(share.issues, profile));
+    const own = path.join(stateDir(), `sentry-session-${safeName(session)}.lock`);
+    if (!claimLock(own)) {
+      process.exit(0);
+    }
+    try {
+      const giveUpAt = Date.now() + giveUpAfterMs;
+      while (Date.now() < giveUpAt) {
+        const share = store.box.take('pending', session);
+        if (share) {
+          releaseLock(own);
+          wakeSession(wakeWithHint(share.issues, profile));
+        }
+        await pauseFor(15 * 1000);
       }
-      await pauseFor(15 * 1000);
+    } finally {
+      releaseLock(own);
     }
     process.exit(0);
   }
