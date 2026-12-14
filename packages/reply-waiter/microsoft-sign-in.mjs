@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isMainModule } from './wake-engine/index.mjs';
-import { defaultTenant, graphUrl, loginUrl, microsoftKeychainItem, microsoftScopes } from './microsoft-graph.mjs';
+import { defaultTenant, graphUrl, loginUrl, microsoftKeychainItem, microsoftScopes, sharepointScope } from './microsoft-graph.mjs';
 
 export const microsoftConfigPath = (env = process.env) =>
   env.REPLY_WAITER_MICROSOFT_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'microsoft.json');
@@ -34,6 +34,19 @@ export function microsoftClient({ argv = [], env = process.env, readConfig = rea
   return { client_id: clientId, tenant };
 }
 
+export function sharepointHostOf({ argv = [], env = process.env, readConfig = readConfigFile } = {}) {
+  const host = flagValue(argv, '--sharepoint') ?? env.MICROSOFT_SHAREPOINT_HOST ?? readConfig(microsoftConfigPath(env)).sharepointHost;
+  if (!host) {
+    return null;
+  }
+  const bare = host.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!/^[\w-]+\.sharepoint\.com$/i.test(bare)) {
+    throw new Error(`${host} is not a SharePoint Online host such as acme.sharepoint.com.`);
+  }
+  return bare.toLowerCase();
+}
+
+
 const formPost = (url, fields, fetchImpl) =>
   fetchImpl(url, {
     method: 'POST',
@@ -42,8 +55,8 @@ const formPost = (url, fields, fetchImpl) =>
     signal: AbortSignal.timeout(30 * 1000),
   });
 
-export async function requestDeviceCode(client, fetchImpl = fetch) {
-  const response = await formPost(`${loginUrl(client.tenant)}/devicecode`, { client_id: client.client_id, scope: microsoftScopes.join(' ') }, fetchImpl);
+export async function requestDeviceCode(client, fetchImpl = fetch, scope = microsoftScopes.join(' ')) {
+  const response = await formPost(`${loginUrl(client.tenant)}/devicecode`, { client_id: client.client_id, scope }, fetchImpl);
   const device = await response.json();
   if (!response.ok || !device.device_code) {
     throw new Error(`Microsoft refused the sign-in request: ${device.error_description ?? device.error ?? response.status}`);
@@ -90,11 +103,18 @@ export async function signedInAs(accessToken, fetchImpl = fetch) {
 
 if (isMainModule(import.meta.url)) {
   try {
-    const client = microsoftClient({ argv: process.argv.slice(2) });
+    const argv = process.argv.slice(2);
+    const client = microsoftClient({ argv });
+    const sharepointHost = sharepointHostOf({ argv });
     const device = await requestDeviceCode(client);
     process.stdout.write(`${device.message ?? `Visit ${device.verification_uri} and enter ${device.user_code}.`}\n`);
-    const signIn = await waitForSignIn(client, device);
+    let signIn = await waitForSignIn(client, device);
     const account = await signedInAs(signIn.access_token);
+    if (sharepointHost) {
+      const sharepointDevice = await requestDeviceCode(client, fetch, sharepointScope(sharepointHost));
+      process.stdout.write(`Now allow SharePoint on ${sharepointHost}. ${sharepointDevice.message ?? `Visit ${sharepointDevice.verification_uri} and enter ${sharepointDevice.user_code}.`}\n`);
+      signIn = await waitForSignIn(client, sharepointDevice);
+    }
     execFileSync('security', [
       'add-generic-password', '-U', '-a', process.env.USER, '-s', microsoftKeychainItem,
       '-l', 'Microsoft (reply waiter)', '-w', JSON.stringify({ ...client, refresh_token: signIn.refresh_token }),

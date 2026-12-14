@@ -162,6 +162,10 @@ const fromTool = (tool, args, response) => {
 };
 
 export function microsoftPost({ tool, shell, command, args, response }) {
+  const sharepoint = sharepointPost({ tool, shell, command, args, response });
+  if (sharepoint) {
+    return sharepoint;
+  }
   if (shell) {
     return fromShell(command, response);
   }
@@ -183,8 +187,18 @@ export function saveRotatedCredential(credential, { env = process.env, run = exe
   }
 }
 
-export async function microsoftAccessToken(credential, { fetchImpl = fetch, now = Date.now, saveCredential = saveRotatedCredential } = {}) {
-  const cached = accessTokens.get(credential);
+const consentErrors = new Set(['invalid_grant', 'interaction_required', 'consent_required', 'invalid_scope']);
+
+const refusedSignIn = async response => {
+  const answer = await response.json().catch(() => ({}));
+  const error = new Error(`Microsoft sign-in answered ${response.status}${answer.error ? ` (${answer.error})` : ''}`);
+  error.signInNeeded = response.status === 400 && consentErrors.has(answer.error);
+  return error;
+};
+
+export async function microsoftAccessToken(credential, { fetchImpl = fetch, now = Date.now, saveCredential = saveRotatedCredential, scope = microsoftScopes.join(' ') } = {}) {
+  const cacheKey = `${scope}\n${credential}`;
+  const cached = accessTokens.get(cacheKey);
   if (cached && cached.expiresAt > now() + 60 * 1000) {
     return cached.token;
   }
@@ -196,15 +210,15 @@ export async function microsoftAccessToken(credential, { fetchImpl = fetch, now 
       client_id: signIn.client_id,
       grant_type: 'refresh_token',
       refresh_token: signIn.refresh_token,
-      scope: microsoftScopes.join(' '),
+      scope,
     }),
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Microsoft sign-in answered ${response.status}`);
+    throw await refusedSignIn(response);
   }
   const issued = await response.json();
-  accessTokens.set(credential, { token: issued.access_token, expiresAt: now() + (issued.expires_in ?? 3600) * 1000 });
+  accessTokens.set(cacheKey, { token: issued.access_token, expiresAt: now() + (issued.expires_in ?? 3600) * 1000 });
   if (issued.refresh_token && issued.refresh_token !== signIn.refresh_token) {
     saveCredential(JSON.stringify({ ...signIn, refresh_token: issued.refresh_token }));
   }
@@ -344,14 +358,132 @@ export async function outlookReplies(thread, credential, fetchImpl = fetch) {
     }));
 }
 
+const sharepointRest =
+  /(https:\/\/[\w-]+\.sharepoint\.com(?:\/(?:sites|teams)\/[^/\s"'?]+)?)\/_api\/web\/(lists(?:\([^)]*\)|\/[^/\s"'?]+\([^)]*\)))\/(?:items|GetItemById)\((\d+)\)\/Comments(?:\((\d+)\)\/replies)?/i;
+const sharepointPostTool = /^mcp__.*sharepoint.*__(?=.*(?:comment|reply))(?!.*(?:search|(?<![a-z])(?:read|list|get)|delete|like))/i;
+
+const stringsIn = (value, found = []) => {
+  if (typeof value === 'string') {
+    found.push(value);
+    const trimmed = value.trim();
+    const inner = trimmed.startsWith('{') || trimmed.startsWith('[') ? parsedJson(trimmed) : null;
+    if (inner !== null) {
+      stringsIn(inner, found);
+    }
+  } else if (Array.isArray(value)) {
+    value.forEach(item => stringsIn(item, found));
+  } else if (value && typeof value === 'object') {
+    Object.values(value).forEach(item => stringsIn(item, found));
+  }
+  return found;
+};
+
+export const sharepointRoute = text => {
+  const match = sharepointRest.exec(text ?? '');
+  if (!match) {
+    return null;
+  }
+  const [, siteUrl, listPath, itemId, rootId] = match;
+  return { siteUrl, host: new URL(siteUrl).host, listPath, itemId, rootId: rootId ?? null };
+};
+
+const isSharepointComment = node => (typeof node.id === 'string' || typeof node.id === 'number') && typeof node.text === 'string';
+
+const sharepointThread = (route, response) => {
+  const comment = objectsIn(response).find(isSharepointComment);
+  if (!route || !comment) {
+    return null;
+  }
+  const commentId = String(comment.id);
+  const parentId = comment.parentId != null && String(comment.parentId) !== '0' ? String(comment.parentId) : null;
+  return {
+    service: 'sharepoint',
+    commentId,
+    threadId: route.rootId ?? parentId ?? commentId,
+    siteUrl: route.siteUrl,
+    host: route.host,
+    listPath: route.listPath,
+    itemId: route.itemId,
+    postedAt: secondBefore(comment.createdDate),
+    where: `${route.siteUrl} (page item ${route.itemId})`,
+  };
+};
+
+export function sharepointPost({ tool, shell, command, args, response }) {
+  if (shell) {
+    return curlPost.test(command) ? sharepointThread(sharepointRoute(command), response) : null;
+  }
+  if (!sharepointPostTool.test(tool)) {
+    return null;
+  }
+  const route = [...stringsIn(args), ...stringsIn(response)].map(sharepointRoute).find(Boolean);
+  return sharepointThread(route, response);
+}
+
+export const sharepointScope = host => `https://${host}/AllSites.Read offline_access`;
+
+const sharepointGet = async (url, thread, credential, fetchImpl) => {
+  let token;
+  try {
+    token = await microsoftAccessToken(credential, { fetchImpl, scope: sharepointScope(thread.host) });
+  } catch (error) {
+    if (error.signInNeeded) {
+      throw new Error(`SharePoint access for ${thread.host} was not granted to this sign-in, so treat it as 403`);
+    }
+    throw error;
+  }
+  const response = await fetchImpl(url, {
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json;odata=nometadata' },
+    signal: AbortSignal.timeout(30 * 1000),
+  });
+  if (!response.ok) {
+    throw new Error(`SharePoint answered ${response.status}`);
+  }
+  return response.json();
+};
+
+export async function sharepointReplies(thread, credential, fetchImpl = fetch) {
+  const replies = [];
+  let next = `${thread.siteUrl}/_api/web/${thread.listPath}/items(${thread.itemId})/Comments(${thread.threadId})/replies`;
+  while (next) {
+    const page = await sharepointGet(next, thread, credential, fetchImpl);
+    replies.push(...(page.value ?? page.d?.results ?? []));
+    next = page['odata.nextLink'] ?? page['@odata.nextLink'] ?? null;
+  }
+  return replies.map(reply => ({
+    id: String(reply.id),
+    body: reply.text ?? '',
+    createdAt: reply.createdDate,
+    author: reply.author?.name ?? reply.author?.email ?? 'Someone',
+    byApp: false,
+  }));
+}
+
+export const sharepointSignInNotice = host =>
+  [
+    `reply-waiter: replies to your SharePoint comments on ${host} won't wake this session.`,
+    `The Microsoft sign-in has no SharePoint access there. Add the SharePoint permission AllSites.Read to your Entra app, then run \`node microsoft-sign-in.mjs --sharepoint ${host}\` from the reply-waiter folder once.`,
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+
+export async function sharepointAccessNotice(thread, credential, fetchImpl = fetch) {
+  try {
+    await microsoftAccessToken(credential, { fetchImpl, scope: sharepointScope(thread.host) });
+    return null;
+  } catch (error) {
+    return error.signInNeeded ? sharepointSignInNotice(thread.host) : null;
+  }
+}
+
 const signInHelp =
   'No Microsoft sign-in: register an Entra app, then run `node microsoft-sign-in.mjs` from the reply-waiter folder once (it reads the app id from MICROSOFT_CLIENT_ID or ~/.config/reply-waiter/microsoft.json)';
 
 const microsoftCredential = { env: microsoftCredentialEnv, keychain: microsoftKeychainItem };
 
 export const microsoftServices = {
-  names: { teams: 'Microsoft Teams', outlook: 'Outlook' },
-  credentials: { teams: microsoftCredential, outlook: microsoftCredential },
-  help: { teams: signInHelp, outlook: signInHelp },
-  replies: { teams: teamsReplies, outlook: outlookReplies },
+  names: { teams: 'Microsoft Teams', outlook: 'Outlook', sharepoint: 'SharePoint' },
+  credentials: { teams: microsoftCredential, outlook: microsoftCredential, sharepoint: microsoftCredential },
+  help: { teams: signInHelp, outlook: signInHelp, sharepoint: signInHelp },
+  replies: { teams: teamsReplies, outlook: outlookReplies, sharepoint: sharepointReplies },
+  accessNotices: { sharepoint: sharepointAccessNotice },
 };

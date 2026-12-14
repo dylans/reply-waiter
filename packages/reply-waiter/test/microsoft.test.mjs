@@ -7,8 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { firstReply, missingKeyNotice, postedComment, repliesFor, runThreadHook, serviceCredential, wakeMessage } from '../reply-waiter.mjs';
-import { microsoftAccessToken, outlookReplies, plainBody, saveRotatedCredential, teamsReplies } from '../microsoft-graph.mjs';
-import { microsoftClient, requestDeviceCode, waitForSignIn } from '../microsoft-sign-in.mjs';
+import { microsoftAccessToken, outlookReplies, plainBody, saveRotatedCredential, sharepointAccessNotice, sharepointReplies, teamsReplies } from '../microsoft-graph.mjs';
+import { microsoftClient, requestDeviceCode, sharepointHostOf, waitForSignIn } from '../microsoft-sign-in.mjs';
 import { presets } from '../presets.mjs';
 import { startWatch, threadStore } from '../thread-routing.mjs';
 
@@ -438,4 +438,137 @@ test('the device code sign-in asks for read-only scopes with offline access and 
 test('a declined sign-in stops instead of waiting', async () => {
   const fetchImpl = async () => ({ ok: false, status: 400, json: async () => ({ error: 'authorization_declined' }) });
   await assert.rejects(waitForSignIn({ client_id: 'x' }, { device_code: 'dc', interval: 1 }, { fetchImpl, pause: async () => {} }), /authorization_declined/);
+});
+
+const pageComments = "https://acme.sharepoint.com/sites/launch/_api/web/lists(guid'0b7c1c55-1f4e-4a6f-9a59-6c3b0f6f4d11')/items(7)/Comments";
+
+const spComment = ({ id, text, at, name = 'Sam', parentId = '0' }) => ({
+  id: String(id),
+  parentId,
+  text,
+  createdDate: at,
+  author: { name, email: `${name.toLowerCase()}@example.com`, loginName: `i:0#.f|membership|${name.toLowerCase()}@example.com` },
+});
+
+test('a SharePoint page comment posted through curl to the REST API starts watching it', () => {
+  const thread = postedComment({
+    tool_name: 'Bash',
+    tool_input: { command: `curl -s -X POST "${pageComments}" -H "Accept: application/json;odata=verbose" -d '{"text":"Is the launch date final?"}'` },
+    tool_response: { stdout: JSON.stringify({ d: spComment({ id: 12, text: 'Is the launch date final?', at: '2026-12-14T09:00:00Z', name: 'Agent' }) }) },
+  });
+
+  assert.equal(thread.service, 'sharepoint');
+  assert.equal(thread.commentId, '12');
+  assert.equal(thread.threadId, '12');
+  assert.equal(thread.host, 'acme.sharepoint.com');
+  assert.equal(thread.siteUrl, 'https://acme.sharepoint.com/sites/launch');
+  assert.equal(thread.listPath, "lists(guid'0b7c1c55-1f4e-4a6f-9a59-6c3b0f6f4d11')");
+  assert.equal(thread.itemId, '7');
+  assert.equal(thread.postedAt, '2026-12-14T08:59:59.000Z');
+});
+
+test('a SharePoint reply watches the comment it answered, through curl or an MCP tool that names the REST path', () => {
+  const viaCurl = postedComment({
+    tool_name: 'Bash',
+    tool_input: { command: `curl -X POST "https://acme.sharepoint.com/sites/launch/_api/web/lists/GetByTitle('Site%20Pages')/GetItemById(7)/Comments(12)/replies" --data '{"text":"Done"}'` },
+    tool_response: { stdout: JSON.stringify(spComment({ id: 15, text: 'Done', at: '2026-12-14T09:05:00Z', parentId: '12' })) },
+  });
+  assert.equal(viaCurl.threadId, '12');
+  assert.equal(viaCurl.commentId, '15');
+  assert.equal(viaCurl.listPath, "lists/GetByTitle('Site%20Pages')");
+
+  const viaMcp = postedComment({
+    tool_name: 'mcp__sharepoint__reply_to_comment',
+    tool_input: { url: `${pageComments}(12)/replies`, text: 'Done' },
+    tool_response: [{ type: 'text', text: JSON.stringify(spComment({ id: 16, text: 'Done', at: '2026-12-14T09:06:00Z' })) }],
+  });
+  assert.equal(viaMcp.service, 'sharepoint');
+  assert.equal(viaMcp.threadId, '12');
+});
+
+test('reading SharePoint comments starts nothing', () => {
+  const listed = { value: [spComment({ id: 12, text: 'x', at: '2026-12-14T09:00:00Z' })] };
+  assert.equal(postedComment({ tool_name: 'Bash', tool_input: { command: `curl -s "${pageComments}"` }, tool_response: { stdout: JSON.stringify(listed) } }), null);
+  assert.equal(postedComment({ tool_name: 'mcp__sharepoint__list_comments', tool_input: { url: pageComments }, tool_response: listed }), null);
+});
+
+const sharepointThread = {
+  service: 'sharepoint',
+  commentId: '12',
+  threadId: '12',
+  siteUrl: 'https://acme.sharepoint.com/sites/launch',
+  host: 'acme.sharepoint.com',
+  listPath: "lists(guid'0b7c1c55-1f4e-4a6f-9a59-6c3b0f6f4d11')",
+  itemId: '7',
+  postedAt: '2026-12-14T08:59:59Z',
+  where: 'https://acme.sharepoint.com/sites/launch (page item 7)',
+};
+
+test('SharePoint replies come from the comment\'s replies with a SharePoint token, and wake on someone other than the agent', async () => {
+  const { fetchImpl, calls } = graph([
+    [
+      /Comments\(12\)\/replies/,
+      {
+        value: [
+          spComment({ id: 15, text: 'Follow-up', at: '2026-12-14T09:05:00Z', name: 'Agent', parentId: '12' }),
+          spComment({ id: 18, text: 'Yes, March 3', at: '2026-12-14T09:20:00Z', name: 'Sam', parentId: '12' }),
+        ],
+      },
+    ],
+  ]);
+  const replies = await sharepointReplies(sharepointThread, freshCredential(), fetchImpl);
+  const tokenCall = calls.find(call => call.url.startsWith('https://login.microsoftonline.com/'));
+  assert.equal(new URLSearchParams(tokenCall.options.body).get('scope'), 'https://acme.sharepoint.com/AllSites.Read offline_access');
+  const read = calls.find(call => call.url.includes('/replies'));
+  assert.equal(read.url, "https://acme.sharepoint.com/sites/launch/_api/web/lists(guid'0b7c1c55-1f4e-4a6f-9a59-6c3b0f6f4d11')/items(7)/Comments(12)/replies");
+  assert.equal(read.options.headers.accept, 'application/json;odata=nometadata');
+  const reply = firstReply(replies, sharepointThread, ['12', '15']);
+  assert.equal(reply.author, 'Sam');
+  assert.equal(wakeMessage(sharepointThread, reply), 'SharePoint: Sam replied to your comment on https://acme.sharepoint.com/sites/launch (page item 7):\nYes, March 3\nCarry on with the work that was waiting on this reply.');
+
+  const quiet = graph([[/replies/, { value: [] }]]);
+  assert.equal(firstReply(await sharepointReplies(sharepointThread, freshCredential(), quiet.fetchImpl), sharepointThread, ['12']), null);
+});
+
+const refusingSharePoint = answer => async url =>
+  String(url).startsWith('https://login.microsoftonline.com/')
+    ? { ok: false, status: answer.status, json: async () => answer.body }
+    : assert.fail('read SharePoint without a token');
+
+test('a sign-in without SharePoint consent gets the sign-in-again notice and drops the watch instead of crashing', async () => {
+  const consent = refusingSharePoint({ status: 400, body: { error: 'invalid_grant', error_description: 'AADSTS65001: The user or administrator has not consented', error_codes: [65001] } });
+  const notice = await sharepointAccessNotice(sharepointThread, freshCredential(), consent);
+  assert.match(notice, /^reply-waiter: replies to your SharePoint comments on acme\.sharepoint\.com won't wake this session\./);
+  assert.match(notice, /AllSites\.Read/);
+  assert.match(notice, /microsoft-sign-in\.mjs --sharepoint acme\.sharepoint\.com/);
+  await assert.rejects(sharepointReplies(sharepointThread, freshCredential(), consent), / 403$/);
+
+  const outage = refusingSharePoint({ status: 503, body: {} });
+  assert.equal(await sharepointAccessNotice(sharepointThread, freshCredential(), outage), null);
+  await assert.rejects(sharepointReplies(sharepointThread, freshCredential(), outage), /Microsoft sign-in answered 503$/);
+});
+
+test('a SharePoint reply wakes the session that commented', async () => {
+  const outcome = await runThreadHook({
+    session: 'a',
+    thread: sharepointThread,
+    store: freshStore(),
+    now: () => Date.parse('2026-12-14T09:30:00Z'),
+    pause: async () => {},
+    credentialFor: service => (service === 'sharepoint' ? 'credential' : undefined),
+    agentCommentIds: () => ['12'],
+    fetchActivity: async polled => {
+      assert.equal(polled.service, 'sharepoint');
+      return { replies: [{ id: '18', body: 'Yes, March 3', createdAt: '2026-12-14T09:20:00Z', author: 'Sam', byApp: false }] };
+    },
+  });
+  assert.match(outcome.message, /^SharePoint: Sam replied to your comment on https:\/\/acme\.sharepoint\.com\/sites\/launch/);
+});
+
+test('the sign-in takes an optional SharePoint host from a flag, the environment or the config file', () => {
+  assert.equal(sharepointHostOf({ argv: ['--sharepoint', 'https://Acme.sharepoint.com/sites/launch'], env: {}, readConfig: () => ({}) }), 'acme.sharepoint.com');
+  assert.equal(sharepointHostOf({ env: { MICROSOFT_SHAREPOINT_HOST: 'acme.sharepoint.com' }, readConfig: () => ({}) }), 'acme.sharepoint.com');
+  assert.equal(sharepointHostOf({ env: {}, readConfig: () => ({ sharepointHost: 'acme.sharepoint.com' }) }), 'acme.sharepoint.com');
+  assert.equal(sharepointHostOf({ env: {}, readConfig: () => ({}) }), null);
+  assert.throws(() => sharepointHostOf({ argv: ['--sharepoint', 'example.com'], env: {}, readConfig: () => ({}) }), /not a SharePoint Online host/);
 });

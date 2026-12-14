@@ -1272,6 +1272,14 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
+  const accessNotice = thread && microsoftServices.accessNotices[thread.service];
+  const noAccess = accessNotice ? await accessNotice(thread, serviceCredential(thread.service)) : null;
+  if (noAccess) {
+    if (claimNotice(sessionId, `${thread.service}-${thread.host}`)) {
+      wakeSession(noAccess);
+    }
+    process.exit(0);
+  }
   const outcome = await runThreadHook({
     session: sessionId,
     thread,
