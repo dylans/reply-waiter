@@ -1,0 +1,26 @@
+{
+  "projects": [
+    {
+      "project": "acme/web",
+      "folder": "~/code/web"
+    },
+    {
+      "host": "gitlab.example.com",
+      "project": "acme/api",
+      "folder": "~/code/api",
+      "mineOnly": true
+    }
+  ],
+  "ignoreAuthors": [
+    "alerts-bot"
+  ],
+  "events": {
+    "opened": true,
+    "ready": true,
+    "issue": true,
+    "comment": true,
+    "review": true,
+    "pipeline": true
+  },
+  "pollSeconds": 120
+}

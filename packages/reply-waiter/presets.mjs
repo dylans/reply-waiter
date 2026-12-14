@@ -17,15 +17,16 @@ export const eventKinds = {
   meeting: 'Meeting note naming my customer',
   deploy: 'Deploy finished or failed (a failure wakes unless deploy is off)',
   issue: 'New, returning, spiking or assigned error in a project I work on',
+  opened: 'New or ready merge request, or new issue, in a GitLab project I work on',
 };
 
 export const modes = ['wake', 'batch', 'off'];
 
 export const presets = {
-  engineer: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'batch', issue: 'wake' },
-  product: { feedback: 'off', attention: 'off', review: 'off', reply: 'wake', comment: 'wake', closed: 'wake', green: 'off', thread: 'off', edited: 'off', figma: 'batch', meeting: 'wake', deploy: 'off', issue: 'off' },
-  designer: { feedback: 'off', attention: 'off', review: 'batch', reply: 'wake', comment: 'batch', closed: 'batch', green: 'off', thread: 'batch', edited: 'off', figma: 'wake', meeting: 'off', deploy: 'off', issue: 'off' },
-  infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'wake', issue: 'wake' },
+  engineer: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'batch', issue: 'wake', opened: 'wake' },
+  product: { feedback: 'off', attention: 'off', review: 'off', reply: 'wake', comment: 'wake', closed: 'wake', green: 'off', thread: 'off', edited: 'off', figma: 'batch', meeting: 'wake', deploy: 'off', issue: 'off', opened: 'off' },
+  designer: { feedback: 'off', attention: 'off', review: 'batch', reply: 'wake', comment: 'batch', closed: 'batch', green: 'off', thread: 'batch', edited: 'off', figma: 'wake', meeting: 'off', deploy: 'off', issue: 'off', opened: 'batch' },
+  infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'wake', issue: 'wake', opened: 'wake' },
 };
 
 const urgentKinds = new Set(['feedback', 'attention', 'reply', 'green', 'issue']);

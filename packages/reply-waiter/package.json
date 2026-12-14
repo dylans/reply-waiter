@@ -19,6 +19,7 @@
     "presets.mjs",
     "granola-watcher.mjs",
     "sentry-watcher.mjs",
+    "gitlab-watcher.mjs",
     "google-sign-in.mjs",
     "deploy-watcher.mjs",
     "deploy-commands.mjs",
