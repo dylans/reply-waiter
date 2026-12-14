@@ -6,11 +6,25 @@ Hooks that bring a coding agent back when a person answers it, or when something
 
 When something the session waits on changes, the hook prints what happened and exits with code 2, which wakes the session with that text.
 
-![A reply on a Linear issue wakes the session](docs/screenshots/linear-reply-wake.png)
+A Claude Code session finishes its turn and goes idle, with pull request #57 open and its review still to come:
 
-![Review feedback and green checks on a pull request wake the session](docs/screenshots/github-review-and-green-wake.png)
+![A Claude Code session idle after its turn](docs/screenshots/claude-code-idle.png)
 
-The text in both comes from the hooks' own message code; `node docs/screenshots/render.mjs` redraws them.
+Sam then requests changes and the checks turn green. The GitHub watcher wakes the session with this message, which Claude Code shows as "Stop hook feedback":
+
+```text
+GitHub: changes on your pull requests:
+- #57 Add CSV export to the reports page (https://github.com/acme/web/pull/57/changes): all checks passed after a failing or pending run
+GitHub: new feedback on your pull requests:
+- #57 Add CSV export to the reports page (https://github.com/acme/web/pull/57/changes): sam: changes requested, 2 inline at 3f9c2a7b1d ("Two small things: put the date in the file name, and test the empty report.")
+Fix what needs attention, answer the feedback on your pull requests, review the new ones and update the state of anything that closed, as your instructions say.
+```
+
+Claude picks it up without being asked again, and makes the changes:
+
+![The wake arrives and Claude starts on the review](docs/screenshots/claude-code-wake.png)
+
+Both images are a real Claude Code session in a terminal, woken by the watcher's own message code fed from local fixture data. `docs/screenshots/captures/` keeps the terminal captures, and `node docs/screenshots/render.mjs` redraws the images from them.
 
 | Package | Folder | What it is |
 |---|---|---|
