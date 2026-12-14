@@ -11,6 +11,9 @@
       "mineOnly": true
     }
   ],
+  "ignoreAuthors": [
+    "alerts-bot"
+  ],
   "events": {
     "opened": true,
     "ready": true,

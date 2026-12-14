@@ -441,7 +441,7 @@ What wakes a session, each on by default and switched off with `false` under `ev
 - `review`: an approval, a withdrawn approval, requested changes, or a review requested from you.
 - `pipeline`: a failed pipeline on a merge request you wrote, once per pipeline. Branch pipelines outside merge requests never wake anyone.
 
-The first look only remembers what is already open, so an existing backlog never wakes anyone. A project with `"mineOnly": true` only follows merge requests you wrote, are assigned to or are asked to review, and only issues assigned to you.
+The first look only remembers what is already open, so an existing backlog never wakes anyone. A project with `"mineOnly": true` only follows merge requests you wrote, are assigned to or are asked to review, and only issues assigned to you. `ignoreAuthors` lists GitLab user names whose merge requests, comments and issues never wake anyone, such as a bot that files alert issues another watcher already covers.
 
 Which session: each project names a `folder`. The newest live session working in that folder or below it gets the update; with no such session it goes to the digest (`node ~/.claude/hooks/reply-waiter.mjs digest`). With a profile (see [Role presets](#role-presets)), the `opened` kind covers new and ready merge requests and new issues, `feedback` covers comments and reviews, and `attention` covers failed pipelines.
 

@@ -226,16 +226,18 @@ test('a profile can batch or switch off a kind', () => {
 
 test('check reads each host once for who I am, skips projects with no token and reports failures', async () => {
   const urls = [];
-  const fetchImpl = async url => {
+  const fetchImpl = async (url, options) => {
     urls.push(url);
+    assert.equal(options.headers.authorization, 'Bearer glpat-test');
     if (url.endsWith('/api/v4/user')) return { ok: true, json: async () => ({ username: 'me' }) };
     if (url.includes('acme%2Fapi')) return { ok: false, status: 404 };
+    if (url.includes('/merge_requests?')) return { ok: true, json: async () => [request(80, { created_at: fresh })] };
     return { ok: true, json: async () => [] };
   };
   const errors = [];
   const result = await check({
-    config: { ...config, projects: [...config.projects, { ...project, host: 'gitlab.example.com' }] },
-    state: {},
+    config: { ...config, ignoreAuthors: ['sam'], projects: [...config.projects, { ...project, host: 'gitlab.example.com' }] },
+    state: { 'gitlab.com/acme/web': { since, requests: {}, issues: [] } },
     now,
     tokenFor: host => (host === 'gitlab.com' ? 'glpat-test' : undefined),
     fetchImpl,
@@ -244,6 +246,7 @@ test('check reads each host once for who I am, skips projects with no token and 
   assert.equal(urls.filter(url => url.endsWith('/user')).length, 1);
   assert.deepEqual(errors, ['acme/api: GitLab answered 404']);
   assert.ok(result.state['gitlab.com/acme/web']);
+  assert.deepEqual(result.events, []);
   assert.ok(!urls.some(url => url.includes('gitlab.example.com')));
 });
 
@@ -263,4 +266,21 @@ test('the wake message names each update and the dry run reports routing without
   const result = await dryRun({ config: { ...config, projects: [project] }, hours: 1, now, tokenFor: () => 'glpat-test', fetchImpl, sessions: { web: { seenAt: live, cwd: '/work/web' } } });
   assert.deepEqual(result.events.map(item => item.ref), ['!50']);
   assert.deepEqual(Object.keys(result.routed), ['web']);
+});
+
+test('ignored authors never wake, and a comment headline drops HTML', async () => {
+  const state = { since, requests: { 70: { notes: [], failedPipeline: null } }, issues: [] };
+  const data = {
+    requests: [request(70), request(71, { created_at: fresh, author: { username: 'Deploy-Bot' } })],
+    issues: [{ iid: 72, created_at: fresh, author: { username: 'deploy-bot' } }],
+    notes: {
+      70: [note(700, { author: { username: 'deploy-bot' } }), note(701, { body: '<!-- marker --><details><summary>Plan</summary>\nRan plan for 3 projects' })],
+    },
+  };
+  const result = await run(data, state, { ignoreAuthors: ['deploy-bot'] });
+  assert.deepEqual(kinds(result), ['comment !70']);
+  assert.equal(result.events[0].detail, 'sam: Plan');
+  const file = path.join(scratch(), 'gitlab.json');
+  fs.writeFileSync(file, JSON.stringify({ projects: [{ project: 'acme/web', folder: '/work/web' }], ignoreAuthors: ['Deploy-Bot'] }));
+  assert.deepEqual(readConfig(file).ignoreAuthors, ['deploy-bot']);
 });

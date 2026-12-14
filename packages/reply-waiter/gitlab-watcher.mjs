@@ -57,6 +57,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   const chosen = config.events ?? {};
   return {
     projects,
+    ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
     events: Object.fromEntries(eventKinds.map(kind => [kind, chosen[kind] !== false])),
     pollSeconds: config.pollSeconds ?? defaultPollSeconds,
   };
@@ -70,7 +71,7 @@ export const hostToken = (host, env = process.env, readKeychain = keychainSecret
 const apiBase = project => `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
 
 export const gitlabFetch = (token, fetchImpl = fetch) => async url => {
-  const response = await fetchImpl(url, { headers: { 'private-token': token }, signal: AbortSignal.timeout(30 * 1000) });
+  const response = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30 * 1000) });
   if (!response.ok) {
     throw new Error(`GitLab answered ${response.status}`);
   }
@@ -99,13 +100,15 @@ const issueRef = (project, issue) => ({
 });
 
 const headline = body => {
-  const line = String(body ?? '').split('\n').map(text => text.trim()).find(Boolean) ?? '';
+  const plain = String(body ?? '').replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]+>/g, ' ');
+  const line = plain.split('\n').map(text => text.replace(/\s+/g, ' ').trim()).find(Boolean) ?? '';
   return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 };
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-export async function projectEvents({ project, get, me, state, events, now }) {
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [] }) {
+  const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
   const updatedAfter = new Date(Date.parse(since ?? now) - overlapMs).toISOString();
@@ -148,11 +151,11 @@ export async function projectEvents({ project, get, me, state, events, now }) {
       failedPipeline: before?.failedPipeline ?? null,
     };
     if (state) {
-      if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request)) {
+      if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request) && !ignored(request.author)) {
         raise('opened', ref, `opened by ${request.author?.username ?? 'someone'}`);
       }
       for (const note of notes) {
-        if (seenNotes.has(note.id) || note.author?.username === me || (!before && !after(note.created_at, since))) {
+        if (seenNotes.has(note.id) || note.author?.username === me || ignored(note.author) || (!before && !after(note.created_at, since))) {
           continue;
         }
         const who = note.author?.username ?? 'someone';
@@ -183,7 +186,7 @@ export async function projectEvents({ project, get, me, state, events, now }) {
       continue;
     }
     seenIssues.add(id);
-    if (!state || !after(issue.created_at, since) || issue.author?.username === me) {
+    if (!state || !after(issue.created_at, since) || issue.author?.username === me || ignored(issue.author)) {
       continue;
     }
     if (project.mineOnly && !usernamesOf(issue.assignees).includes(me)) {
@@ -213,7 +216,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       nextState[key] = result.state;
     } catch (error) {
