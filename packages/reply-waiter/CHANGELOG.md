@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.4.1
+
+### Patch Changes
+
+- f00a519: sentry-watcher keeps one waiting copy per session. Before, every turn started a copy that waited up to 24 hours, so a busy session piled up hundreds of them.
+
 ## 0.4.0
 
 ### Minor Changes
