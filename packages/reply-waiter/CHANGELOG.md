@@ -1,5 +1,12 @@
 # @dylans/reply-waiter
 
+## 0.7.1
+
+### Patch Changes
+
+- 191ab5a: Long-running watchers exit quietly when their code changes. Each hook hashes its own file and the local modules it imports, and when an install replaces one, it releases its locks and exits 0 without waking anyone, so the next turn starts the new code instead of the old process holding the lock for up to a day.
+- cf4194b: Every GitLab call now sends its token one way, through a shared helper: Bearer first, retried once as a private token on a 401. The deploy watcher's GitLab deployments and merge lookups and the 👀 review claim on merge requests now work with the token `glab auth login` saves.
+
 ## 0.7.0
 
 ### Minor Changes
