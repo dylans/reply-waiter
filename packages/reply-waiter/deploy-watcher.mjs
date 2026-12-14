@@ -5,7 +5,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
-import { KubectlProblem, checkDeploy, gitlabBase, makeGhJson, makeKubectl, needsSha, providerNames, shortSha } from './deploy-providers.mjs';
+import {
+  KubectlProblem,
+  SetupProblem,
+  checkDeploy,
+  commandOnlyProviders,
+  gitlabBase,
+  makeCli,
+  makeGhJson,
+  makeKubectl,
+  needsSha,
+  providerNames,
+  shortSha,
+  signedInCli,
+} from './deploy-providers.mjs';
 import { digestLines, modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
 import {
@@ -49,7 +62,19 @@ export function readConfig(file = configPath(), home = os.homedir()) {
 const credentialItems = {
   vercel: { env: 'VERCEL_TOKEN', keychain: 'reply-waiter-vercel' },
   netlify: { env: 'NETLIFY_AUTH_TOKEN', keychain: 'reply-waiter-netlify' },
+  render: { env: 'RENDER_API_KEY', keychain: 'reply-waiter-render' },
+  'cloudflare-pages': { env: 'CLOUDFLARE_API_TOKEN', keychain: 'reply-waiter-cloudflare' },
+  fly: { env: 'FLY_API_TOKEN', keychain: 'reply-waiter-fly', cli: true },
+  'cloudflare-workers': { env: 'CLOUDFLARE_API_TOKEN', keychain: 'reply-waiter-cloudflare', cli: true },
 };
+
+function railwayCredential(env, readKeychain) {
+  const account = env.RAILWAY_API_TOKEN || readKeychain('reply-waiter-railway');
+  if (account) {
+    return { authorization: `Bearer ${account}` };
+  }
+  return env.RAILWAY_TOKEN ? { 'project-access-token': env.RAILWAY_TOKEN } : undefined;
+}
 
 const hostnameOf = host => {
   try {
@@ -63,8 +88,14 @@ export function deployCredential(provider, target = {}, { env = process.env, rea
   if (provider === 'gitlab') {
     return serviceCredential('gitlab', env, readKeychain, () => readGlab(hostnameOf(target.host ?? 'https://gitlab.com')));
   }
+  if (provider === 'railway') {
+    return railwayCredential(env, readKeychain);
+  }
   const item = credentialItems[provider];
-  return item ? env[item.env] || readKeychain(item.keychain) || undefined : 'ambient';
+  if (!item) {
+    return 'ambient';
+  }
+  return env[item.env] || readKeychain(item.keychain) || (item.cli ? signedInCli : undefined);
 }
 
 export const rememberedCredentials = (credentialFor = deployCredential) => {
@@ -82,6 +113,11 @@ const credentialHelp = {
   vercel: 'set VERCEL_TOKEN or save a Vercel access token in Keychain as reply-waiter-vercel',
   netlify: 'set NETLIFY_AUTH_TOKEN or save a Netlify personal access token in Keychain as reply-waiter-netlify',
   gitlab: 'sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+  render: 'set RENDER_API_KEY or save a Render API key in Keychain as reply-waiter-render',
+  railway: 'set RAILWAY_API_TOKEN or RAILWAY_TOKEN, or save a Railway account or workspace token in Keychain as reply-waiter-railway',
+  'cloudflare-pages': 'set CLOUDFLARE_API_TOKEN or save a Cloudflare API token with Pages Read in Keychain as reply-waiter-cloudflare',
+  fly: 'run `fly auth login`, set FLY_API_TOKEN, or save a read-only Fly.io token in Keychain as reply-waiter-fly',
+  'cloudflare-workers': 'run `wrangler login`, set CLOUDFLARE_API_TOKEN, or save a Cloudflare API token in Keychain as reply-waiter-cloudflare',
 };
 
 export const missingCredentialNotice = provider =>
@@ -95,8 +131,22 @@ const sameRepo = (target, repo) => Boolean(target.repo) && target.repo.toLowerCa
 
 const gitlabHost = (target, host) => target.host ?? `https://${host}`;
 
+const commandTargetKeys = { fly: 'app', render: 'service', railway: 'service', 'cloudflare-workers': 'worker', 'cloudflare-pages': 'project' };
+
+const presentFields = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null && value !== undefined));
+
+function commandTarget(request, config) {
+  const key = commandTargetKeys[request.type];
+  const known = config.targets.find(target => target.provider === request.type && (!target[key] || !request[key] || target[key] === request[key]));
+  const { type, sha = null, ...fields } = request;
+  return [{ target: { ...known, provider: type, ...presentFields(fields) }, sha, environment: known?.environment ?? null }];
+}
+
 const targetsFor = (request, config) => {
-  const forRepo = config.targets.filter(target => sameRepo(target, request.repo));
+  if (commandTargetKeys[request.type]) {
+    return commandTarget(request, config);
+  }
+  const forRepo = config.targets.filter(target => sameRepo(target, request.repo) && !commandOnlyProviders.has(target.provider));
   if (request.type === 'push') {
     return forRepo
       .filter(target => target.branches.includes(request.branch))
@@ -246,6 +296,11 @@ const kubectlNotice = (watch, problem) => {
   return `reply-waiter can't read ${what} on ${clusterName(watch.target)}: ${why}. This deploy won't wake the session; tell the person once, then carry on.`;
 };
 
+const setupNotice = (watch, problem) => {
+  const fix = problem.reason === 'no-account' ? '' : ` To fix it, ${credentialHelp[watch.provider]}.`;
+  return `reply-waiter can't read ${providerNames[watch.provider]} deploys: ${problem.message}.${fix} This deploy won't wake the session; tell the person once, then carry on.`;
+};
+
 const lostAccess = error => / 40[13]$/.test(error?.message ?? '');
 
 export async function pollWatches({ store, tools, now }) {
@@ -289,6 +344,9 @@ export async function pollWatches({ store, tools, now }) {
       if (error instanceof KubectlProblem) {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-${current.target.context ?? 'current'}-${error.reason}`, detail: kubectlNotice(current, error) });
+      } else if (error instanceof SetupProblem) {
+        finished.push(watch.id);
+        events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-${error.reason}`, detail: setupNotice(current, error) });
       } else if (lostAccess(error)) {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-access`, detail: `reply-waiter lost access to ${providerNames[current.provider]} (${error.message}). This deploy won't wake the session; tell the person once, then carry on.` });
@@ -315,6 +373,8 @@ const refOf = (watch, status) =>
   status.ref ??
   watch.target.promotion ??
   watch.target.deployment ??
+  watch.target.app ??
+  watch.target.worker ??
   (watch.target.name ? `${watch.target.kind ?? 'kustomization'}/${watch.target.name}` : null) ??
   (watch.merge ? `${watch.merge.repo}#${watch.merge.pull}` : 'the latest change');
 
@@ -488,6 +548,7 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
     tools: {
       gh: makeGhJson(),
       kubectl: makeKubectl(),
+      cli: makeCli(),
       fetchImpl: fetch,
       credentialFor: rememberedCredentials(),
       onError: (error, watch) => reporter.reportOnce(`${watch.provider}:${error.message}`, error, { service: watch.provider }),

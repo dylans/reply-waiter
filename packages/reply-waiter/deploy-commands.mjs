@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 export const commandSegments = command =>
@@ -222,10 +223,110 @@ function netlifyDeploy(words, { output }) {
   return [{ type: 'netlify', deployment, environment: hasFlag(words, ['--prod', '-p']) ? 'production' : 'draft' }];
 }
 
-export function deployRequests(command, { cwd, git, output = '' }) {
+export const readTextFile = file => {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+};
+
+const topLevelToml = text => String(text ?? '').split(/^\s*\[/m)[0];
+
+export const tomlString = (text, key) => new RegExp(`^\\s*${key}\\s*=\\s*["']([^"']+)["']`, 'm').exec(topLevelToml(text))?.[1] ?? null;
+
+export function jsonName(text) {
+  if (!text) {
+    return null;
+  }
+  const withoutComments = text.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/,(\s*[}\]])/g, '$1');
+  try {
+    const name = JSON.parse(withoutComments).name;
+    return typeof name === 'string' ? name : null;
+  } catch {
+    return /"name"\s*:\s*"([^"]+)"/.exec(text)?.[1] ?? null;
+  }
+}
+
+const wranglerConfigs = ['wrangler.jsonc', 'wrangler.json', 'wrangler.toml'];
+
+function wranglerName(words, { cwd, readText }) {
+  const named = flagValue(words, ['--config', '-c']);
+  for (const file of named ? [named] : wranglerConfigs) {
+    const text = readText(path.resolve(cwd, file));
+    if (text) {
+      return file.endsWith('.toml') ? tomlString(text, 'name') : jsonName(text);
+    }
+  }
+  return null;
+}
+
+const flyValueFlags = ['-a', '--app', '-c', '--config', '--image', '-i', '--strategy', '--region', '-r', '--build-arg', '--env', '-e', '--dockerfile', '--label', '--wait-timeout', '--vm-size', '--file-local', '--file-literal', '--file-secret', '--build-secret', '--build-target', '--image-label', '--release-command-timeout', '--primary-region', '--ha', '--exclude-regions', '--only-regions', '--process-groups'];
+
+function flyDeploy(words, { cwd, output, readText }) {
+  if (words[1] !== 'deploy' || /Visit your newly deployed app|^Error:? /m.test(output)) {
+    return [];
+  }
+  const [directory] = positionals(words.slice(2), flyValueFlags);
+  const where = directory ? path.resolve(cwd, directory) : cwd;
+  const config = flagValue(words, ['-c', '--config']);
+  const app = flagValue(words, ['-a', '--app']) ?? tomlString(readText(config ? path.resolve(cwd, config) : path.join(where, 'fly.toml')), 'app');
+  return app ? [{ type: 'fly', app, cli: words[0] }] : [];
+}
+
+function renderDeploy(words, { output }) {
+  if (words[1] !== 'deploys' || words[2] !== 'create' || (hasFlag(words, ['--wait']) && output.trim())) {
+    return [];
+  }
+  const [named] = positionals(words.slice(3), ['--commit', '--image', '-o', '--output']);
+  const service = named ?? /\bsrv-[a-z0-9]+/.exec(output)?.[0];
+  if (!service) {
+    return [];
+  }
+  return [{ type: 'render', service, deployment: /\bdep-[a-z0-9]+/.exec(output)?.[0] ?? null }];
+}
+
+const railwayFinished = /Deploy complete|Deploy crashed|Deploy failed|"status"\s*:\s*"(success|failed|crashed)"/;
+
+function railwayUp(words, { output }) {
+  if (words[1] !== 'up' || (!hasFlag(words, ['--detach', '-d']) && railwayFinished.test(output))) {
+    return [];
+  }
+  const deployment = /"deploymentId"\s*:\s*"([^"]+)"/.exec(output)?.[1] ?? null;
+  const service = /\/service\/([A-Za-z0-9-]+)/.exec(output)?.[1] ?? null;
+  return deployment || service ? [{ type: 'railway', deployment, service }] : [];
+}
+
+const pagesDashboard = /dash\.cloudflare\.com\/([0-9a-f]{32})\/pages\/view\/[^/\s]+\/([0-9a-f-]{36})/;
+
+function wranglerCommand(words, { cwd, git, output, readText }) {
+  const env = flagValue(words, ['--env', '-e']);
+  if (words[1] === 'deploy') {
+    if (/Current Version ID|\[ERROR\]|✘/.test(output)) {
+      return [];
+    }
+    const name = flagValue(words, ['--name']) ?? wranglerName(words, { cwd, readText });
+    return name ? [{ type: 'cloudflare-workers', worker: env ? `${name}-${env}` : name, cwd }] : [];
+  }
+  if (words[1] === 'pages' && ['deploy', 'publish'].includes(words[2])) {
+    if (/Deployment complete! Take a peek|Deployment failed!|\[ERROR\]|✘/.test(output)) {
+      return [];
+    }
+    const project = flagValue(words, ['--project-name']) ?? wranglerName(words, { cwd, readText });
+    if (!project) {
+      return [];
+    }
+    const [, account = null, deployment = null] = pagesDashboard.exec(output) ?? [];
+    const sha = deployment ? null : flagValue(words, ['--commit-hash']) ?? git.revParse(cwd, 'HEAD');
+    return [{ type: 'cloudflare-pages', project, account, deployment, sha }];
+  }
+  return [];
+}
+
+export function deployRequests(command, { cwd, git, output = '', readText = readTextFile }) {
   return commandSegments(command).flatMap(segment => {
     const words = programWords(segment);
-    const context = { cwd, git, output };
+    const context = { cwd, git, output, readText };
     if (words[0] === 'git' && words.includes('push')) {
       return gitPush(words, context);
     }
@@ -249,6 +350,18 @@ export function deployRequests(command, { cwd, git, output = '' }) {
     }
     if (words[0] === 'netlify') {
       return netlifyDeploy(words, context);
+    }
+    if (words[0] === 'fly' || words[0] === 'flyctl') {
+      return flyDeploy(words, context);
+    }
+    if (words[0] === 'render') {
+      return renderDeploy(words, context);
+    }
+    if (words[0] === 'railway') {
+      return railwayUp(words, context);
+    }
+    if (words[0] === 'wrangler') {
+      return wranglerCommand(words, context);
     }
     return [];
   });

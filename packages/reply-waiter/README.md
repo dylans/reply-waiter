@@ -6,7 +6,7 @@ Hooks that bring a coding agent back when a person answers it:
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 - **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
-- **Deploy status (Claude Code):** wakes the session when a deploy it started, by merging, pushing or running a deploy command, finishes or fails, on GitHub, GitLab, Vercel, Netlify, Flux or Kargo. See [Deploy status](#deploy-status-deploys-a-session-started).
+- **Deploy status (Claude Code):** wakes the session when a deploy it started, by merging, pushing or running a deploy command, finishes or fails, on GitHub, GitLab, Vercel, Netlify, Fly.io, Render, Railway, Cloudflare Workers and Pages, Flux or Kargo. See [Deploy status](#deploy-status-deploys-a-session-started).
 
 With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
@@ -401,6 +401,11 @@ What starts a watch, read from the command and its output:
 | `git push` to a branch listed in a target's `branches` | Every target for that repository and branch, on the pushed commit. |
 | `glab ci run` | The GitLab deployments from that pipeline, for a repository with a `gitlab` target. |
 | `vercel` or `vercel deploy`, `netlify deploy` | The deployment the command printed. |
+| `fly deploy` (or `flyctl`) | The app's newest release since the command, app from `--app` or `fly.toml`. |
+| `render deploys create <service>` | The deploy it printed, else the service's newest deploy since the command. |
+| `railway up` | The deployment from `--json` output, else the newest deployment of the service in its logs link. |
+| `wrangler deploy` | The Worker's newest deployment since the command, name from `--name` or the Wrangler config file, with `-<env>` added for `--env`. |
+| `wrangler pages deploy` | The deployment it printed, else the project's deployment of the commit it uploaded. |
 | `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
 | `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
 | `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
@@ -414,6 +419,11 @@ When it is done, per provider:
 | GitLab (`gitlab`) | `GET /projects/:id/deployments`, optionally one `environment` | `success` | `failed` or `canceled`, with the job's failure reason |
 | Vercel (`vercel`) | `GET /v6/deployments?projectId=…&meta-githubCommitSha=…`, or `/v13/deployments/<url>` | `READY` | `ERROR` or `CANCELED` |
 | Netlify (`netlify`) | `GET /api/v1/sites/<site>/deploys`, or `/deploys/<id>` | `ready` | `error` or `rejected` |
+| Fly.io (`fly`) | `flyctl releases --app <app> --json` | `Status` `complete` | `failed` (with its error) or `interrupted` |
+| Render (`render`) | `GET /v1/services/<service>/deploys`, or `/deploys/<id>` | `live` (or `deactivated`: it went live, then was replaced) | `build_failed`, `update_failed`, `pre_deploy_failed` or `canceled` |
+| Railway (`railway`) | GraphQL `deployment(id)` or `deployments(input: {serviceId, environmentId})` | `SUCCESS` or `SLEEPING` (`SKIPPED` finishes with a note) | `FAILED`, `CRASHED` or `REMOVED` |
+| Cloudflare Workers (`cloudflare-workers`) | `wrangler deployments list --name <worker> --json` | a deployment newer than the command | never seen: a failed `wrangler deploy` makes no deployment, so its own output is the only record |
+| Cloudflare Pages (`cloudflare-pages`) | `GET /client/v4/accounts/<account>/pages/projects/<project>/deployments` | `latest_stage` is `deploy` with `success` | any stage `failure` or `canceled` |
 | Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
 | Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
 
@@ -424,10 +434,11 @@ Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPL
 - `provider`, and `environment`, the name a wake uses (`dev`, `production`);
 - `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
 - `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
+- `app` (Fly.io), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
 - for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
 - for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
 
-Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster and team. Merges and pushes need a target for their repository.
+Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io and Workers releases don't carry a commit, so those targets only follow `fly deploy` and `wrangler deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
 
 Credentials:
 
@@ -437,14 +448,19 @@ Credentials:
 | GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN`, else `glab`'s sign-in for that host |
 | Vercel | `reply-waiter-vercel` | `VERCEL_TOKEN`. Make one at vercel.com → Account Settings → Tokens, scoped to the team. |
 | Netlify | `reply-waiter-netlify` | `NETLIFY_AUTH_TOKEN`. Make one at app.netlify.com → User settings → Applications → Personal access tokens. |
+| Fly.io | `reply-waiter-fly` | `FLY_API_TOKEN`, else `flyctl`'s own sign-in (`fly auth login`). A read-only token: `fly tokens create readonly`. |
+| Render | `reply-waiter-render` | `RENDER_API_KEY`. Make one at dashboard.render.com → Account Settings → API Keys. |
+| Railway | `reply-waiter-railway` | `RAILWAY_API_TOKEN` (account or workspace token), else `RAILWAY_TOKEN` (project token). Make one at railway.com → Account Settings → Tokens. |
+| Cloudflare Pages, Workers | `reply-waiter-cloudflare` | `CLOUDFLARE_API_TOKEN`, with Pages Read for Pages and Workers Scripts Read for Workers. Workers also use `wrangler login`. |
 | Flux, Kargo | none | none: uses your kubeconfig, read-only (`kubectl get` only) |
 
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-vercel -l "VERCEL_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_AUTH_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Without a credential, the deploy isn't watched and the session is told once how to add one. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl` or `wrangler` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that started it. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 
