@@ -26,7 +26,7 @@ Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems
 
 ### Nothing goes unread
 
-This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar, GitLab, Jira and Confluence.
+This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Jira and Confluence.
 
 - Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
@@ -47,7 +47,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs ~/.claude/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -66,7 +66,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN` | Usually nothing: when neither is set, the hook uses `glab`'s own sign-in (`glab auth login`). For a separate read-only token: gitlab.com → Preferences → Access tokens → personal access token with **read_api** only, named `Claude reply waiter (<your machine>)`. |
 | Figma | `reply-waiter-figma` | `FIGMA_TOKEN` | figma.com → Settings → Security → Personal access tokens, with **file_comments:read** only. Name it `Claude reply waiter (<your machine>)`. |
 | Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
-| Gmail and Google Calendar | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API and Google Calendar API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata and Calendar events and saves the result in Keychain. A Workspace admin may have to allow the client. |
+| Gmail, Google Calendar, and Docs, Sheets and Slides comments | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API, Google Calendar API and Google Drive API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata, Calendar events and Drive, and saves the result in Keychain with the scopes Google granted. A Workspace admin may have to allow the client. |
 | Jira and Confluence | `reply-waiter-atlassian` | `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` | id.atlassian.com/manage-profile/security/api-tokens → Create API token, named `Claude reply waiter (<your machine>)`. The hook signs in with your Atlassian email and that token, so the Keychain item holds both as `you@example.com:<token>`. Use **Create API token**, not the scoped kind: a scoped token answers only through `api.atlassian.com`, which the hook reaches only when the tool gave a cloud id. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
@@ -128,6 +128,16 @@ The agent sends or replies with a Gmail tool (drafts are skipped). The hook watc
 ### Google Calendar
 
 The agent creates an event with guests through a Calendar `create_event` tool. The hook watches the guests' answers and wakes the session on the first accept, decline or maybe, with any note the guest added. The organizer and guests who haven't answered are ignored. Events without guests are not watched.
+
+### Google Docs, Sheets and Slides
+
+The agent comments or replies on a Doc, Sheet or Slides file through a Google Drive, Docs, Sheets, Slides or Workspace MCP tool whose name contains `comment` (reads, lists, resolves and deletes are skipped), or with a `curl` or `fetch` POST to `googleapis.com/drive/v3/files/<id>/comments` or `…/comments/<comment>/replies`. The hook takes the file from the tool's arguments (`document_id`, `spreadsheet_id`, `presentation_id`, `file_id` or a Docs link) and the comment from the response, then reads that one comment with `GET drive/v3/files/<id>/comments/<comment>?includeDeleted=false` every 30 seconds.
+
+It wakes the session on the first reply in that thread from someone other than the agent, and on someone resolving or reopening the comment, with the note they left. Deleted replies are ignored. Like other replies, these always wake; presets do not apply. Drive comments always poll.
+
+Reading comments needs `drive.readonly`. `drive.file` reaches only files this sign-in created or opened, and `drive.metadata.readonly` does not cover comments, so neither works for a file the agent commented on through another connector. Google lists `drive.readonly` as a restricted scope, as it does `gmail.metadata`, so the same Desktop client works. If the client's consent screen is in Testing mode, Google expires its refresh tokens after 7 days; sign in again when the waiter stops answering.
+
+If your saved Google sign-in predates Drive comments, or you unchecked Drive on the consent page, the hook says once per session that it needs a new sign-in and watches nothing. Run `node google-sign-in.mjs <client_secret.json>` again after enabling the Google Drive API; Gmail and Calendar keep working with the old sign-in until then.
 
 The claude.ai Gmail and Calendar connectors keep their sign-in on claude.ai, where a local hook can't reach it, so the waiter needs its own Google sign-in above.
 

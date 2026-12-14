@@ -18,6 +18,7 @@ import {
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
+import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -311,6 +312,9 @@ export function postedComment(input) {
     if (slackPostCommand.test(command)) {
       return slackComment(input);
     }
+    if (driveCommentCommand.test(command)) {
+      return driveCommentFromCommand(input);
+    }
     return gitlabComment(input);
   }
   if (figmaPostTool.test(tool)) {
@@ -330,6 +334,9 @@ export function postedComment(input) {
   }
   if (/notion/i.test(tool) && /__notion-create-comment$/.test(tool)) {
     return notionComment(input);
+  }
+  if (driveCommentTool.test(tool)) {
+    return driveCommentFromTool(input);
   }
   return null;
 }
@@ -670,6 +677,9 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'confluence') {
     return confluenceReplies(thread, credential, fetchImpl);
   }
+  if (thread.service === 'drive') {
+    return driveReplies(thread, credential, fetchImpl);
+  }
   return notionReplies(thread, credential, fetchImpl);
 }
 
@@ -847,7 +857,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', gmail: 'Gmail', figma: 'Figma', gitlab: 'GitLab', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -860,6 +870,7 @@ const credentialSource = {
   calendar: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
   jira: { read: atlassianCredential },
   confluence: { read: atlassianCredential },
+  drive: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -915,6 +926,8 @@ const keyHelp = {
     'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
   jira: atlassianKeyHelp,
   confluence: atlassianKeyHelp,
+  drive:
+    'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
   slack:
     'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
 };
@@ -1219,6 +1232,12 @@ if (isMainModule(import.meta.url)) {
   if (thread && !serviceCredential(thread.service)) {
     if (claimNotice(sessionId, thread.service)) {
       wakeSession(missingKeyNotice(thread.service));
+    }
+    process.exit(0);
+  }
+  if (thread?.service === 'drive' && !driveSignInCurrent(serviceCredential('drive'))) {
+    if (claimNotice(sessionId, 'drive-scope')) {
+      wakeSession(driveScopeNotice());
     }
     process.exit(0);
   }
