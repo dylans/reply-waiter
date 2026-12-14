@@ -67,6 +67,8 @@ The returned object:
 | `touchSession(sessions, session, { at, ...fields })` | Records that a session was seen at `at`, keeping earlier values for fields given as `undefined` or `null`. Returns a new map. |
 | `isLive(sessions, session, now, since, idleMs = claimIdleMs)` | Seen within `idleMs` (a day by default). `since` stands in when the session was never seen. |
 | `claimIdleMs` | 24 hours. |
+| `insideFolder(cwd, folder)` | `cwd` is `folder` or a folder inside it. `/work/app` is not inside `/work/ap`. |
+| `sessionFor({ folder, repo }, sessions, now)` | The newest live session whose `repo` matches, or whose `cwd` is inside `folder`. `null` when none is. |
 | `unreadAfterMs` | 30 minutes: how long something may stay unread before another session takes it over. |
 | `isOverdue(at, now, afterMs = unreadAfterMs)` | `at` is at least `afterMs` old. Times are ISO strings or milliseconds. |
 | `overdueItems(items, now, { afterMs, at, done })` | The items whose `at(item)` is overdue and that are not `done(item)`. |

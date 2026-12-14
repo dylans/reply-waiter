@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,9 @@ import {
   serviceCredential,
   wakeMessage,
 } from './reply-waiter.mjs';
+import { codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
+
+export { queueArgs };
 
 const pollMs = 30 * 1000;
 const threadLifetimeMs = 24 * 60 * 60 * 1000;
@@ -78,9 +81,14 @@ export async function nextReply({
   pause = pauseFor,
   now = Date.now,
   onFetchError = () => {},
+  interrupt = () => null,
 }) {
   const watched = threads.filter(thread => credentialFor(thread.service));
   while (watched.length > 0 && now() < deadline) {
+    const other = interrupt();
+    if (other) {
+      return { other };
+    }
     for (const thread of watched) {
       const replies = await fetchReplies(thread, credentialFor(thread.service)).catch(error => {
         onFetchError(error, thread.service);
@@ -106,20 +114,6 @@ const writeSent = (sessionId, sent) => jsonFiles().writeJson('codex-sent', sessi
 
 export const queueMessage = (thread, reply) =>
   [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
-
-export const queueArgs = (sessionId, message, env = process.env) => [
-  'queue',
-  '--thread',
-  sessionId,
-  '--message',
-  message,
-  ...(env.REPLY_WAITER_CODEX_RESUME === '1' ? ['--resume'] : []),
-];
-
-const runCodexQueue = args => {
-  const result = spawnSync(process.env.REPLY_WAITER_CODEX_BIN ?? 'codex', args, { encoding: 'utf8' });
-  return { status: result.status ?? 1, stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
-};
 
 export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueue, now = Date.now }) {
   const key = `${thread.service}:${thread.threadId}:${reply.id}`;
@@ -187,7 +181,14 @@ async function onPostToolUse(input, sessionId) {
   }
 }
 
+const peerAtStop = sessionId => codexPeerStop({ session: sessionId, queue: queueMode() });
+
 async function onStop(sessionId) {
+  const peer = peerAtStop(sessionId);
+  if (peer) {
+    process.stdout.write(continueWith(peer));
+    return;
+  }
   const threads = liveThreads(readPending(sessionId));
   if (threads.length === 0) {
     return;
@@ -210,8 +211,11 @@ async function onStop(sessionId) {
     agentCommentIds: () => readAgentComments(sessionId),
     deadline: Date.now() + waitSeconds * 1000,
     onFetchError: reportFetchError,
+    interrupt: () => peerAtStop(sessionId),
   });
-  if (found) {
+  if (found?.other) {
+    process.stdout.write(continueWith(found.other));
+  } else if (found) {
     removePending(sessionId, found.thread);
     process.stdout.write(continueWith(wakeMessage(found.thread, found.reply)));
   }
@@ -230,6 +234,11 @@ if (isMainModule(import.meta.url)) {
   }
   const sessionId = input.session_id ?? 'session';
   const event = process.argv[2] ?? input.hook_event_name;
+  try {
+    registerPeerSession({ session: input.session_id, cwd: input.cwd, tool: 'codex', mode: queueMode() ? 'queue' : 'block' });
+  } catch (error) {
+    reporter.reportOnce(`peer-register:${error.message}`, error, { service: 'peer' });
+  }
   if (event === 'stop' || event === 'Stop') {
     await onStop(sessionId);
   } else {

@@ -5,10 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './wake-engine/index.mjs';
 import { reviewUsage, runReview } from './review-claims.mjs';
+import { runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'review-claims.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'review-claims.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'peer-messages.mjs'];
 
 export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
 
@@ -77,10 +78,12 @@ if (isMainModule(import.meta.url)) {
   try {
     if (command === 'review') {
       process.stdout.write(`${await runReview(args, { ghUser: githubUser() })}\n`);
+    } else if (command === 'send') {
+      process.stdout.write(`${runSend(args)}\n`);
     } else if (command === 'install') {
       process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
     } else {
-      throw new Error(`${usage}\n${reviewUsage}`);
+      throw new Error(`${usage}\n${reviewUsage}\n${sendUsage}`);
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
