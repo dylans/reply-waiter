@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const providerNames = {
   'github-deployments': 'GitHub Deployments',
@@ -8,7 +10,14 @@ export const providerNames = {
   netlify: 'Netlify',
   flux: 'Flux',
   kargo: 'Kargo',
+  fly: 'Fly.io',
+  render: 'Render',
+  railway: 'Railway',
+  'cloudflare-workers': 'Cloudflare Workers',
+  'cloudflare-pages': 'Cloudflare Pages',
 };
+
+export const commandOnlyProviders = new Set(['fly', 'cloudflare-workers']);
 
 export const shortSha = sha => (sha ? String(sha).slice(0, 7) : null);
 
@@ -325,6 +334,241 @@ async function netlifyCheck(watch, { fetchImpl, credentialFor }) {
   return netlifyStatus(deploys.find(deploy => deploy.commit_ref === watch.sha));
 }
 
+export const signedInCli = 'signed-in-cli';
+
+export class SetupProblem extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+const signedOutText = /auth login|wrangler login|not authenticated|not logged in|no access token|unauthorized|CLOUDFLARE_API_TOKEN/i;
+
+export function makeCli(run = execFileSync) {
+  return (command, args, { cwd, env = {} } = {}) => {
+    let text;
+    try {
+      text = run(command, args, {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60 * 1000,
+        ...(cwd ? { cwd } : {}),
+        env: { ...process.env, ...env },
+      });
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        throw new SetupProblem('missing', `${path.basename(command)} is not installed or not on PATH`);
+      }
+      if (signedOutText.test(`${error?.stderr ?? ''} ${error?.stdout ?? ''}`)) {
+        throw new SetupProblem('signed-out', `${path.basename(command)} is not signed in`);
+      }
+      throw new Error(`${path.basename(command)} ${args[0]} failed: ${String(error?.stderr ?? error?.message ?? '').trim().split('\n').at(-1)}`);
+    }
+    return JSON.parse(text || 'null');
+  };
+}
+
+const startedSince = since => (since ? Date.parse(since) - 60 * 1000 : 0);
+
+const newestSince = (items, createdOf, since) =>
+  (items ?? [])
+    .filter(item => Date.parse(createdOf(item) ?? 0) >= startedSince(since))
+    .sort((a, b) => Date.parse(createdOf(b) ?? 0) - Date.parse(createdOf(a) ?? 0))[0] ?? null;
+
+const tokenEnv = (name, credential) => (credential && credential !== signedInCli ? { [name]: credential } : {});
+
+export function chooseFlyRelease(releases, since) {
+  return newestSince(releases, release => release.CreatedAt, since);
+}
+
+export function flyStatus(release, app) {
+  if (!release) {
+    return pending;
+  }
+  const fields = { ref: `${app} v${release.Version}`, url: `https://fly.io/apps/${app}` };
+  if (release.Status === 'complete') {
+    return succeeded(fields);
+  }
+  if (release.Status === 'failed') {
+    return failed(release.Metadata?.PostDeploymentInfo?.Error || release.Description || 'release failed', fields);
+  }
+  if (release.Status === 'interrupted') {
+    return failed('was interrupted', fields);
+  }
+  return pending;
+}
+
+async function flyCheck(watch, { cli, credentialFor }) {
+  const { target } = watch;
+  const releases = cli(target.cli ?? 'flyctl', ['releases', '--app', target.app, '--json'], { env: tokenEnv('FLY_API_TOKEN', credentialFor('fly', target)) });
+  return flyStatus(chooseFlyRelease(releases, watch.startedAt), target.app);
+}
+
+const renderFailures = {
+  build_failed: 'build failed',
+  update_failed: 'update failed',
+  pre_deploy_failed: 'pre-deploy command failed',
+  canceled: 'was canceled',
+};
+
+export function renderStatus(deploy) {
+  if (!deploy) {
+    return pending;
+  }
+  const fields = { sha: deploy.commit?.id ?? null, ref: deploy.id ?? null };
+  if (deploy.status === 'live') {
+    return succeeded(fields);
+  }
+  if (deploy.status === 'deactivated') {
+    return succeeded({ ...fields, detail: 'went live, then a newer deploy replaced it' });
+  }
+  if (renderFailures[deploy.status]) {
+    return failed(renderFailures[deploy.status], fields);
+  }
+  return pending;
+}
+
+const renderApi = 'https://api.render.com/v1';
+
+async function renderCheck(watch, { fetchImpl, credentialFor }) {
+  const { target } = watch;
+  const headers = { authorization: `Bearer ${credentialFor('render', target)}`, accept: 'application/json' };
+  const service = `${renderApi}/services/${encodeURIComponent(target.service)}/deploys`;
+  if (target.deployment) {
+    return renderStatus(await jsonFrom(await fetchImpl(`${service}/${encodeURIComponent(target.deployment)}`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Render'));
+  }
+  const listed = await jsonFrom(await fetchImpl(`${service}?limit=20`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Render');
+  const deploys = (listed ?? []).map(item => item.deploy).filter(Boolean);
+  const chosen = watch.sha ? deploys.find(deploy => deploy.commit?.id === watch.sha) : newestSince(deploys, deploy => deploy.createdAt, watch.startedAt);
+  return renderStatus(chosen);
+}
+
+export function railwayStatus(deployment) {
+  if (!deployment) {
+    return pending;
+  }
+  const fields = { sha: deployment.meta?.commitHash ?? null, url: deployment.staticUrl ? `https://${deployment.staticUrl}` : null };
+  if (['SUCCESS', 'SLEEPING'].includes(deployment.status)) {
+    return succeeded(fields);
+  }
+  if (deployment.status === 'SKIPPED') {
+    return succeeded({ ...fields, detail: 'skipped, nothing new to deploy' });
+  }
+  if (deployment.status === 'FAILED') {
+    return failed('build or deploy failed', fields);
+  }
+  if (deployment.status === 'CRASHED') {
+    return failed('crashed after it started', fields);
+  }
+  if (['REMOVED', 'REMOVING'].includes(deployment.status)) {
+    return failed('was removed before it went live', fields);
+  }
+  return pending;
+}
+
+const railwayApi = 'https://backboard.railway.com/graphql/v2';
+
+const railwayFields = 'id status createdAt staticUrl meta';
+
+export const railwayQueries = {
+  one: `query deployment($id: String!) { deployment(id: $id) { ${railwayFields} } }`,
+  list: `query deployments($input: DeploymentListInput!, $first: Int) { deployments(input: $input, first: $first) { edges { node { ${railwayFields} } } } }`,
+};
+
+async function railwayQuery(query, variables, { fetchImpl, credentialFor }, target) {
+  const response = await fetchImpl(railwayApi, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...credentialFor('railway', target) },
+    body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(30 * 1000),
+  });
+  const { data, errors } = await jsonFrom(response, 'Railway');
+  if (errors?.length) {
+    if (errors.some(error => /not authorized|unauthorized|unauthenticated/i.test(error.message ?? ''))) {
+      throw new Error('Railway answered 403');
+    }
+    throw new Error(`Railway answered ${errors[0].message}`);
+  }
+  return data;
+}
+
+async function railwayCheck(watch, tools) {
+  const { target } = watch;
+  if (target.deployment) {
+    return railwayStatus((await railwayQuery(railwayQueries.one, { id: target.deployment }, tools, target))?.deployment);
+  }
+  const input = { serviceId: target.service, ...(target.environmentId ? { environmentId: target.environmentId } : {}) };
+  const data = await railwayQuery(railwayQueries.list, { input, first: 20 }, tools, target);
+  const deployments = (data?.deployments?.edges ?? []).map(edge => edge.node);
+  const chosen = watch.sha ? deployments.find(deployment => deployment.meta?.commitHash === watch.sha) : newestSince(deployments, deployment => deployment.createdAt, watch.startedAt);
+  return railwayStatus(chosen);
+}
+
+export function chooseWorkerDeployment(deployments, since) {
+  return newestSince(deployments, deployment => deployment.created_on, since);
+}
+
+export function workersStatus(deployment, worker) {
+  if (!deployment) {
+    return pending;
+  }
+  const version = deployment.versions?.[0]?.version_id;
+  return succeeded({ ref: version ? `${worker} version ${version.slice(0, 8)}` : worker });
+}
+
+const localWrangler = (cwd, exists) => {
+  const local = cwd ? path.join(cwd, 'node_modules', '.bin', 'wrangler') : null;
+  return local && exists(local) ? local : 'wrangler';
+};
+
+async function workersCheck(watch, { cli, credentialFor, exists = fs.existsSync }) {
+  const { target } = watch;
+  const env = { ...tokenEnv('CLOUDFLARE_API_TOKEN', credentialFor('cloudflare-workers', target)), ...(target.account ? { CLOUDFLARE_ACCOUNT_ID: target.account } : {}) };
+  const deployments = cli(localWrangler(target.cwd, exists), ['deployments', 'list', '--name', target.worker, '--json'], { cwd: target.cwd, env });
+  return workersStatus(chooseWorkerDeployment(deployments, watch.startedAt), target.worker);
+}
+
+export function pagesStatus(deployment) {
+  if (!deployment) {
+    return pending;
+  }
+  const stage = deployment.latest_stage ?? {};
+  const fields = { url: deployment.url ?? null, sha: deployment.deployment_trigger?.metadata?.commit_hash ?? null, environment: deployment.environment ?? null };
+  if (stage.status === 'failure') {
+    return failed(`${stage.name ?? 'deploy'} stage failed`, fields);
+  }
+  if (stage.status === 'canceled') {
+    return failed('was canceled', fields);
+  }
+  if (stage.name === 'deploy' && stage.status === 'success') {
+    return succeeded(fields);
+  }
+  if (stage.status === 'skipped') {
+    return succeeded({ ...fields, detail: `${stage.name ?? 'deploy'} stage skipped` });
+  }
+  return pending;
+}
+
+const cloudflareApi = 'https://api.cloudflare.com/client/v4';
+
+async function pagesCheck(watch, { fetchImpl, credentialFor }) {
+  const { target } = watch;
+  if (!target.account) {
+    throw new SetupProblem('no-account', 'it needs the Cloudflare account id: set `account` on the cloudflare-pages target in deploy.json');
+  }
+  const headers = { authorization: `Bearer ${credentialFor('cloudflare-pages', target)}` };
+  const base = `${cloudflareApi}/accounts/${encodeURIComponent(target.account)}/pages/projects/${encodeURIComponent(target.project)}/deployments`;
+  if (target.deployment) {
+    const { result } = await jsonFrom(await fetchImpl(`${base}/${encodeURIComponent(target.deployment)}`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Cloudflare');
+    return pagesStatus(result);
+  }
+  const { result = [] } = await jsonFrom(await fetchImpl(`${base}?per_page=25`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Cloudflare');
+  const forCommit = watch.sha ? (result ?? []).filter(deployment => deployment.deployment_trigger?.metadata?.commit_hash === watch.sha) : result;
+  return pagesStatus(newestSince(forCommit, deployment => deployment.created_on, watch.sha ? null : watch.startedAt));
+}
+
 const checks = {
   'github-deployments': githubDeploymentsCheck,
   'github-actions': githubActionsCheck,
@@ -333,6 +577,11 @@ const checks = {
   netlify: netlifyCheck,
   flux: fluxCheck,
   kargo: kargoCheck,
+  fly: flyCheck,
+  render: renderCheck,
+  railway: railwayCheck,
+  'cloudflare-workers': workersCheck,
+  'cloudflare-pages': pagesCheck,
 };
 
 const findsDeployBySha = {
