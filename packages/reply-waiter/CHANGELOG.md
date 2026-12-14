@@ -1,5 +1,15 @@
 # @dylans/reply-waiter
 
+## 0.7.0
+
+### Minor Changes
+
+- 9bcbc64: Granola filters can each name a folder, so a matching meeting note wakes only a session working there. A new GitLab watcher wakes the session working on a project for new and ready merge requests, new issues, comments and reviews on merge requests, and failed pipelines on your own merge requests, with an option to follow only the merge requests that involve you.
+
+### Patch Changes
+
+- 3b29479: Following a GitLab thread works with the token `glab auth login` saves: requests send it as a Bearer header, and a token GitLab refuses that way is retried once as a private token.
+
 ## 0.6.0
 
 ### Minor Changes
