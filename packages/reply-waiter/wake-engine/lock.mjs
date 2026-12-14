@@ -33,31 +33,41 @@ const createExclusive = (file, pid) => {
   }
 };
 
-export function claimLock(file, pid = process.pid) {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (createExclusive(file, pid)) {
-      return true;
-    }
-    const holder = readHolder(file);
-    if (holder === pid) {
-      return true;
-    }
-    if (holder && isRunning(holder)) {
-      return false;
-    }
-    const stale = `${file}.stale-${pid}`;
-    try {
-      fs.renameSync(file, stale);
-    } catch {
-      continue;
-    }
-    if (readHolder(stale) !== holder) {
-      fs.renameSync(stale, file);
-      return false;
-    }
-    fs.rmSync(stale);
+const claimTakeover = (guard, pid) => {
+  if (createExclusive(guard, pid)) {
+    return true;
   }
-  return false;
+  const holder = readHolder(guard);
+  if (holder && isRunning(holder)) {
+    return false;
+  }
+  fs.rmSync(guard, { force: true });
+  return createExclusive(guard, pid);
+};
+
+export function claimLock(file, pid = process.pid) {
+  if (createExclusive(file, pid)) {
+    return true;
+  }
+  const holder = readHolder(file);
+  if (holder === pid) {
+    return true;
+  }
+  if (holder && isRunning(holder)) {
+    return false;
+  }
+  const guard = `${file}.takeover`;
+  if (!claimTakeover(guard, pid)) {
+    return false;
+  }
+  try {
+    if (readHolder(file) === holder || Number.isNaN(readHolder(file))) {
+      fs.rmSync(file, { force: true });
+    }
+    return createExclusive(file, pid);
+  } finally {
+    releaseLock(guard, pid);
+  }
 }
 
 export function releaseLock(file, pid = process.pid) {

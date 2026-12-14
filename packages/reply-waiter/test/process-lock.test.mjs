@@ -83,6 +83,45 @@ test('a dead holder lock is taken over by exactly one of eight claimants', () =>
     assert.equal(claims.filter(Boolean).length, 1);
   }));
 
+test('a claimant that saw a dead holder never clobbers a lock that changed hands while it looked', () =>
+  withLockFile(async file => {
+    fs.writeFileSync(file, String(deadPid()));
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)']);
+    const [first, second, third] = [process.pid, process.ppid, sleeper.pid];
+    const { readFileSync, renameSync } = fs;
+    const claims = {};
+    let secondRan = false;
+    let thirdRan = false;
+    fs.readFileSync = (target, ...rest) => {
+      const content = readFileSync(target, ...rest);
+      if (target === file && !secondRan) {
+        secondRan = true;
+        fs.readFileSync = readFileSync;
+        claims.second = claimLock(file, second);
+        fs.readFileSync = patchedRead;
+      }
+      return content;
+    };
+    const patchedRead = fs.readFileSync;
+    fs.renameSync = (from, to) => {
+      if (to === file && !thirdRan) {
+        thirdRan = true;
+        claims.third = claimLock(file, third);
+      }
+      return renameSync(from, to);
+    };
+    try {
+      claims.first = claimLock(file, first);
+    } finally {
+      fs.readFileSync = readFileSync;
+      fs.renameSync = renameSync;
+      sleeper.kill();
+    }
+    const owners = Object.entries(claims).filter(([, owns]) => owns).map(([name]) => name);
+    assert.equal(owners.length, 1, `owners: ${owners.join(', ')}`);
+    assert.equal(Number(fs.readFileSync(file, 'utf8')), { first, second, third }[owners[0]]);
+  }));
+
 test('release leaves a lock another process now holds', () =>
   withLockFile(file => {
     fs.writeFileSync(file, String(process.ppid));
