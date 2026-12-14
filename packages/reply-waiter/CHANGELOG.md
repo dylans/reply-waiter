@@ -1,5 +1,15 @@
 # @dylans/reply-waiter
 
+## 0.5.0
+
+### Minor Changes
+
+- 8a7d3eb: New deploy watcher: a merge, push or deploy command starts a watch on GitHub Deployments, GitHub Actions, GitLab, Vercel, Netlify, Flux or Kargo, and the session wakes when that deploy finishes or fails. A failed deploy wakes under every preset that does not switch deploys off.
+- 07c4c7b: A message the agent posts in Discord now wakes the session when someone replies to it, mentions the agent, or writes in the same thread. It reads a bot token from DISCORD_BOT_TOKEN or the reply-waiter-discord Keychain item.
+- 078004d: A reply to a comment the agent left in Google Docs, Sheets or Slides, or someone resolving or reopening it, wakes the session. The Google sign-in now asks for read-only Drive access, and a sign-in saved before this gets a one-time notice to sign in again.
+- d7d029f: A reply to a comment the agent posted in Jira or Confluence now wakes the session. It reads an Atlassian email and API token from `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` or the Keychain item `reply-waiter-atlassian`.
+- 64ec417: A reply in a Microsoft Teams thread or chat, a new email from someone else in an Outlook conversation, or a reply to a SharePoint page comment now wakes the session that posted it. Sign in once with `node microsoft-sign-in.mjs` using your own Entra app, adding `--sharepoint <host>` for SharePoint.
+
 ## 0.4.1
 
 ### Patch Changes
