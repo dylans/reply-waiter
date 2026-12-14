@@ -409,16 +409,19 @@ const gitlabNote = (note, discussionId, threadId) => ({
 
 const gitlabProject = thread => `${thread.host}/api/v4/projects/${encodeURIComponent(thread.project)}`;
 
+export async function gitlabFetch(url, token, fetchImpl = fetch) {
+  const send = headers => fetchImpl(url, { headers, signal: AbortSignal.timeout(30 * 1000) });
+  const bearer = await send({ authorization: `Bearer ${token}` });
+  return bearer.status === 401 ? send({ 'private-token': token }) : bearer;
+}
+
 export async function gitlabDiscussions(thread, token, fetchImpl = fetch) {
   const replies = [];
   const discussions = [];
   const base = `${gitlabProject(thread)}/${thread.kind}/${thread.iid}/discussions`;
   let page = '1';
   while (page) {
-    const response = await fetchImpl(`${base}?per_page=100&page=${page}`, {
-      headers: { 'private-token': token },
-      signal: AbortSignal.timeout(30 * 1000),
-    });
+    const response = await gitlabFetch(`${base}?per_page=100&page=${page}`, token, fetchImpl);
     if (!response.ok) {
       throw new Error(`GitLab answered ${response.status}`);
     }
@@ -446,7 +449,7 @@ export async function gitlabReplies(thread, token, fetchImpl = fetch) {
 }
 
 const gitlabGet = async (url, token, fetchImpl) => {
-  const response = await fetchImpl(url, { headers: { 'private-token': token }, signal: AbortSignal.timeout(30 * 1000) });
+  const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
     throw new Error(`GitLab answered ${response.status}`);
   }
