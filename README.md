@@ -1,6 +1,6 @@
 # reply-waiter
 
-Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Gmail, Google Calendar, Jira or Confluence, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
+Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Gmail, Google Calendar, Jira or Confluence, a Google Docs, Sheets or Slides comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
 
 | Package | Folder | What it is |
 |---|---|---|
