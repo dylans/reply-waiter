@@ -1,5 +1,17 @@
 # @dylans/reply-waiter
 
+## 0.6.0
+
+### Minor Changes
+
+- ef6d4d4: Wake on Amadan: a reply in a discussion the agent posted in, a review verdict on its branch, and that branch's CI failing or turning green, read through the amadan CLI and its own sign-in, on amadan.net or a self-hosted hub.
+- ea25905: The deploy watcher now follows Fly.io, Render, Railway, Cloudflare Workers and Cloudflare Pages deploys, started by `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, or a merge or push for Render, Railway and Pages.
+
+### Patch Changes
+
+- f7ae387: Taking over a lock whose holder died could leave two owners: a claimant that renamed a live lock away to check it could put it back over a lock another process had just taken. Takeover now goes through a separate takeover lock and never moves a live lock.
+- 53ad8f6: The npm package now ships drive-comments.mjs. 0.5.0 left it out, so an npm install of 0.5.0 fails to load reply-waiter.mjs.
+
 ## 0.5.0
 
 ### Minor Changes
