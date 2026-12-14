@@ -20,6 +20,7 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
+import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -312,6 +313,10 @@ export function postedComment(input) {
   const tool = input.tool_name ?? '';
   if (atlassianService(input)) {
     return atlassianComment(input);
+  }
+  const microsoft = microsoftPost({ tool, shell: shellTools.test(tool), command: commandOf(input), args: argsOf(input), response: input.tool_response });
+  if (microsoft) {
+    return microsoft;
   }
   if (shellTools.test(tool)) {
     const command = commandOf(input);
@@ -698,6 +703,9 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'drive') {
     return driveReplies(thread, credential, fetchImpl);
   }
+  if (thread.service in microsoftServices.replies) {
+    return microsoftServices.replies[thread.service](thread, credential, fetchImpl);
+  }
   return notionReplies(thread, credential, fetchImpl);
 }
 
@@ -863,7 +871,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -875,7 +883,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', discord: 'Discord', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', discord: 'Discord', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -890,6 +898,7 @@ const credentialSource = {
   jira: { read: atlassianCredential },
   confluence: { read: atlassianCredential },
   drive: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
+  ...microsoftServices.credentials,
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -951,6 +960,7 @@ const keyHelp = {
     'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
   discord:
     'No Discord bot token: set DISCORD_BOT_TOKEN or save a bot token in Keychain as reply-waiter-discord; the bot needs View Channel and Read Message History in the channel and the Message Content intent',
+  ...microsoftServices.help,
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -1259,6 +1269,14 @@ if (isMainModule(import.meta.url)) {
   if (thread?.service === 'drive' && !driveSignInCurrent(serviceCredential('drive'))) {
     if (claimNotice(sessionId, 'drive-scope')) {
       wakeSession(driveScopeNotice());
+    }
+    process.exit(0);
+  }
+  const accessNotice = thread && microsoftServices.accessNotices[thread.service];
+  const noAccess = accessNotice ? await accessNotice(thread, serviceCredential(thread.service)) : null;
+  if (noAccess) {
+    if (claimNotice(sessionId, `${thread.service}-${thread.host}`)) {
+      wakeSession(noAccess);
     }
     process.exit(0);
   }
