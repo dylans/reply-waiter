@@ -17,6 +17,7 @@ import {
 } from './thread-routing.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -299,6 +300,9 @@ const calendarInvite = input => {
 
 export function postedComment(input) {
   const tool = input.tool_name ?? '';
+  if (atlassianService(input)) {
+    return atlassianComment(input);
+  }
   if (shellTools.test(tool)) {
     const command = commandOf(input);
     if (figmaPostCommand.test(command)) {
@@ -660,6 +664,12 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'calendar') {
     return calendarReplies(thread, credential, fetchImpl);
   }
+  if (thread.service === 'jira') {
+    return jiraReplies(thread, credential, fetchImpl);
+  }
+  if (thread.service === 'confluence') {
+    return confluenceReplies(thread, credential, fetchImpl);
+  }
   return notionReplies(thread, credential, fetchImpl);
 }
 
@@ -837,7 +847,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { calendar: 'Google Calendar', gmail: 'Gmail', figma: 'Figma', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', gmail: 'Gmail', figma: 'Figma', gitlab: 'GitLab', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -848,6 +858,8 @@ const credentialSource = {
   slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
   gmail: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
   calendar: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
+  jira: { read: atlassianCredential },
+  confluence: { read: atlassianCredential },
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -879,8 +891,14 @@ export function serviceCredential(
   readGlab = glabToken,
 ) {
   const source = credentialSource[service];
+  if (source.read) {
+    return source.read(env, readKeychain);
+  }
   return env[source.env] || readKeychain(source.keychain) || (service === 'gitlab' ? readGlab() : undefined);
 }
+
+const atlassianKeyHelp =
+  'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
 
 const keyHelp = {
   linear:
@@ -895,6 +913,8 @@ const keyHelp = {
     'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
   calendar:
     'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
+  jira: atlassianKeyHelp,
+  confluence: atlassianKeyHelp,
   slack:
     'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
 };

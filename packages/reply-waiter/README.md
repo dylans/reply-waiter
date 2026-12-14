@@ -2,7 +2,7 @@
 
 Hooks that bring a coding agent back when a person answers it:
 
-- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion or GitLab.
+- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion, GitLab, Jira or Confluence.
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 - **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
@@ -26,7 +26,7 @@ Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems
 
 ### Nothing goes unread
 
-This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar and GitLab.
+This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar, GitLab, Jira and Confluence.
 
 - Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
@@ -47,7 +47,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs ~/.claude/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -67,6 +67,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | Figma | `reply-waiter-figma` | `FIGMA_TOKEN` | figma.com → Settings → Security → Personal access tokens, with **file_comments:read** only. Name it `Claude reply waiter (<your machine>)`. |
 | Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
 | Gmail and Google Calendar | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API and Google Calendar API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata and Calendar events and saves the result in Keychain. A Workspace admin may have to allow the client. |
+| Jira and Confluence | `reply-waiter-atlassian` | `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` | id.atlassian.com/manage-profile/security/api-tokens → Create API token, named `Claude reply waiter (<your machine>)`. The hook signs in with your Atlassian email and that token, so the Keychain item holds both as `you@example.com:<token>`. Use **Create API token**, not the scoped kind: a scoped token answers only through `api.atlassian.com`, which the hook reaches only when the tool gave a cloud id. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -77,6 +78,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-notion -l "NOTION_TO
 security add-generic-password -U -a "$USER" -s reply-waiter-gitlab -l "GITLAB_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-figma -l "FIGMA_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-slack -l "SLACK_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-atlassian -l "Atlassian email:token (reply waiter)" -w "you@example.com:$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
 ### GitLab
@@ -109,6 +111,15 @@ The agent comments through a Figma MCP tool whose name contains `comment` (reads
 ### Slack
 
 The agent posts through a Slack MCP tool that sends, posts or replies (scheduled messages and drafts are skipped), or with `curl` to `chat.postMessage`. The hook takes the channel and timestamp from the response, or from a message link in it, and watches that thread with `conversations.replies`. Bot messages are ignored. Only replies in the thread wake the session; other messages in the channel never do. Slack threads always poll.
+
+### Jira and Confluence
+
+The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`).
+
+- **Jira:** comments aren't threaded, so the hook reads the issue's comments newest first (`GET /rest/api/3/issue/<KEY>/comment?orderBy=-created`) and wakes on the first newer comment that the agent didn't post and an app account didn't post.
+- **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and wakes on the first reply from someone else. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
+
+Jira and Confluence always poll; they don't go through a Wake server. Replies are the `reply` kind, so they wake under every preset.
 
 ### Gmail
 
@@ -145,7 +156,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
