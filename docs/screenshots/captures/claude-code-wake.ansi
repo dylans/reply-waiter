@@ -1,0 +1,76 @@
+[38;5;246m✻[39m [38;5;246mCrunched for 16s · done 2:52 PM[39m
+
+[38;5;231m⏺[39m Stop hook feedback
+
+[38;5;114m⏺[39m [1mBash[0m(cat > src/reports/exportCsv.ts <<'EOF'
+      export type ReportRow = { date: string; region: string; revenue: number };…)
+[38;5;246m  ⎿  [39mok 1 - writes a header line and one line per row
+     ok 2 - an empty report still writes the header row
+     ok 3 - puts the date in the file name
+     [2m… +2 lines (ctrl+o to expand)[0m
+[38;5;246m  ⎿  [39mUpdated [1msrc/reports/exportCsv.ts[0m [38;5;72m+7[39m [38;5;174m-3[39m
+     [2m  3 [0m [38;5;81mconst[39m header = [[38;5;186m'date'[39m, [38;5;186m'region'[39m, [38;5;186m'revenue'[39m];
+     [2m  4 [0m
+     [2m  5 [0m [38;5;197mexport[39m [38;5;81mfunction[39m [38;5;148mtoCsv[39m([38;5;148mrows[38;5;208m: [38;5;148mReportRow[38;5;208m[][39m): [38;5;148mstring[39m {
+     [38;5;167m[48;5;52m  6 -[38;5;231m  return rows.map((row) => [row.date, row.region, row.revenue].join(',')).join('\n');                  [39m[49m
+     [38;5;77m[48;5;22m  6 +[38;5;231m  [38;5;81m[48;5;28mconst[38;5;231m[48;5;22m [48;5;28mlines = [header.[38;5;148mjoin[38;5;231m([38;5;186m','[38;5;231m), ...[48;5;22mrows.[38;5;148mmap[38;5;231m(([38;5;215mrow[38;5;231m) => [row.date, row.region, row.revenue].[38;5;148mjoin[38;5;231m([38;5;186m','[38;5;231m))[48;5;28m][39m[49m
+     [38;5;77m[48;5;22m    +[38;5;231m;                                                                                                      [39m[49m
+     [38;5;77m[48;5;22m  7 +[38;5;231m  [38;5;218mreturn[38;5;231m lines.[38;5;148mjoin[38;5;231m([38;5;186m'\n'[38;5;231m);                                                                             [39m[49m
+     [2m [0m [2m8[0m  }
+     [2m [0m [2m9[0m
+     [38;5;167m[48;5;52m  9 -[38;5;231mexport function exportFileName(): string {                                                             [39m[49m
+     [38;5;167m[48;5;52m 10 -[38;5;231m  return 'report.csv';                                                                                 [39m[49m
+     [38;5;77m[48;5;22m 10 +[38;5;218mexport[38;5;231m [38;5;81mfunction[38;5;231m [38;5;148mexportFileName[38;5;231m([38;5;148m[48;5;28mnow[38;5;215m: [38;5;148mDate[38;5;215m = [38;5;218mnew[38;5;215m [38;5;148mDate[38;5;215m([48;5;22m)[38;5;231m[48;5;28m)[48;5;22m: [38;5;148mstring[38;5;231m {                                       [39m[49m
+     [38;5;77m[48;5;22m 11 +[38;5;231m  [38;5;81mconst[38;5;231m yyyy = now.[38;5;148mgetFullYear[38;5;231m();                                                                      [39m[49m
+     [38;5;77m[48;5;22m 12 +[38;5;231m  [38;5;81mconst[38;5;231m mm = [38;5;148mString[38;5;231m(now.[38;5;148mgetMonth[38;5;231m() + [38;5;183m1[38;5;231m).[38;5;148mpadStart[38;5;231m([38;5;183m2[38;5;231m, [38;5;186m'0'[38;5;231m);                                              [39m[49m
+     [38;5;77m[48;5;22m 13 +[38;5;231m  [38;5;81mconst[38;5;231m dd = [38;5;148mString[38;5;231m(now.[38;5;148mgetDate[38;5;231m()).[38;5;148mpadStart[38;5;231m([38;5;183m2[38;5;231m, [38;5;186m'0'[38;5;231m);                                                   [39m[49m
+     [38;5;77m[48;5;22m 14 +[38;5;231m  [38;5;218mreturn[38;5;231m [38;5;186m`reports-[38;5;231m${yyyy}[38;5;186m-[38;5;231m${mm}[38;5;186m-[38;5;231m${dd}[38;5;186m.csv`[38;5;231m;                                                            [39m[49m
+     [2m 15[0m  }
+[38;5;246m [39m [38;5;246m⎿[39m [38;5;246m [39mUpdated [1msrc/reports/exportCsv.test.ts[0m [38;5;72m+14[39m [38;5;174m-3[39m
+     [2m [0m [2m1[0m  [38;5;197mimport[39m assert [38;5;197mfrom[39m [38;5;186m'node:assert/strict'[39m;
+     [2m [0m [2m2[0m  [38;5;197mimport[39m test [38;5;197mfrom[39m [38;5;186m'node:test'[39m;
+     [38;5;167m[48;5;52m  3 -[38;5;231mimport { toCsv } from './exportCsv.ts';                                                                [39m[49m
+     [38;5;77m[48;5;22m  3 +[38;5;218mimport[38;5;231m { [48;5;28mexportFileName, [48;5;22mtoCsv } [38;5;218mfrom[38;5;231m [38;5;186m'./exportCsv.ts'[38;5;231m;                                                [39m[49m
+     [2m [0m [2m4[0m
+     [38;5;167m[48;5;52m  5 -[38;5;231mtest('writes one line per row', () => {                                                                [39m[49m
+     [38;5;167m[48;5;52m  6 -[38;5;231m  assert.equal(toCsv([{ date: '2026-12-01', region: 'West', revenue: 120 }]), '2026-12-01,West,120');  [39m[49m
+     [38;5;77m[48;5;22m  5 +[38;5;148mtest[38;5;231m([38;5;186m'writes [48;5;28ma header line and [48;5;22mone line per row'[38;5;231m, () => {                                              [39m[49m
+     [38;5;77m[48;5;22m  6 +[38;5;231m  assert.[38;5;148mequal[38;5;231m(                                                                                        [39m[49m
+     [38;5;77m[48;5;22m  7 +[38;5;231m    [38;5;148mtoCsv[38;5;231m([{ [38;5;148mdate[38;5;231m: [38;5;186m'2026-12-01'[38;5;231m, [38;5;148mregion[38;5;231m: [38;5;186m'West'[38;5;231m, [38;5;148mrevenue[38;5;231m: [38;5;183m120[38;5;231m }]),                                     [39m[49m
+     [38;5;77m[48;5;22m  8 +[38;5;231m    [38;5;186m'date,region,revenue\n2026-12-01,West,120'[38;5;231m,                                                        [39m[49m
+     [38;5;77m[48;5;22m  9 +[38;5;231m  );                                                                                                   [39m[49m
+     [2m 10[0m  });
+     [38;5;77m[48;5;22m 11 +[38;5;231m                                                                                                       [39m[49m
+     [38;5;77m[48;5;22m 12 +[38;5;148mtest[38;5;231m([38;5;186m'an empty report still writes the header row'[38;5;231m, () => {                                            [39m[49m
+     [38;5;77m[48;5;22m 13 +[38;5;231m  assert.[38;5;148mequal[38;5;231m([38;5;148mtoCsv[38;5;231m([]), [38;5;186m'date,region,revenue'[38;5;231m);                                                      [39m[49m
+     [38;5;77m[48;5;22m 14 +[38;5;231m});                                                                                                    [39m[49m
+     [38;5;77m[48;5;22m 15 +[38;5;231m                                                                                                       [39m[49m
+     [38;5;77m[48;5;22m 16 +[38;5;148mtest[38;5;231m([38;5;186m'puts the date in the file name'[38;5;231m, () => {                                                         [39m[49m
+     [38;5;77m[48;5;22m 17 +[38;5;231m  assert.[38;5;148mequal[38;5;231m([38;5;148mexportFileName[38;5;231m([38;5;218mnew[38;5;231m [38;5;148mDate[38;5;231m([38;5;183m2026[38;5;231m, [38;5;183m11[38;5;231m, [38;5;183m14[38;5;231m)), [38;5;186m'reports-2026-12-14.csv'[38;5;231m);                      [39m[49m
+     [38;5;77m[48;5;22m 18 +[38;5;231m});                                                                                                    [39m[49m
+[38;5;246m [39m [38;5;246m⎿[39m [38;5;246m (files[39m [38;5;246mthat[39m [38;5;246mchanged[39m [38;5;246mwhile[39m [38;5;246mthis[39m [38;5;246mcommand[39m [38;5;246mran,[39m [38;5;246mby[39m [38;5;246mthe[39m [38;5;246mcommand[39m [38;5;246mor[39m [38;5;246mby[39m [38;5;246manother[39m [38;5;246mprocess;[39m [38;5;246ma[39m [38;5;246mconvenience[39m [38;5;246mview,[39m [38;5;246mnot[39m [38;5;246ma[39m
+     [38;5;246mreview[39m [38;5;246mor[39m [38;5;246maudit[39m [38;5;246mof[39m [38;5;246mthe[39m [38;5;246mcommand)[39m
+[38;5;246m [39m [38;5;246m⎿[39m [38;5;246m Allowed[39m [38;5;246mby[39m [38;5;246mauto[39m [38;5;246mmode[39m
+
+[38;5;231m⏺[39m I made both changes sam asked for on #57, and all 3 report tests pass.
+
+  - [1mDate in the file name:[0m [38;5;153mexportFileName()[39m now returns names like [38;5;153mreports-2026-12-14.csv[39m, as sam's inline comment
+    suggested. It uses the local date. You can pass in a date, which is how the test checks it.
+  - [1mEmpty report:[0m [38;5;153mtoCsv([])[39m now returns the header row [38;5;153mdate,region,revenue[39m, and a new test covers this. sam's inline
+    comment asked for that.
+
+  To make the empty report write a header, every export now starts with the header row. Before, the [38;5;153mheader[39m list in the
+  file was never used, so non-empty exports had no header either. I updated the first test to expect the header.
+
+  Two things are still open:
+  - [1mNot[0m [1mcommitted:[0m the changes are only in your working copy of [38;5;153mcsv-export[39m.
+  - [1mNo[0m [1mreply[0m [1mto[0m [1msam:[0m this repo has no GitHub connection, so I couldn't comment on the PR. You'll need to answer sam's
+    review yourself.
+
+  Want me to commit these changes on [38;5;153mcsv-export[39m?
+
+[38;5;246m✻[39m [38;5;246mCogitated for 13s · done 2:53 PM[39m
+
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m❯ 
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
