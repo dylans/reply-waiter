@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gitlabFetch } from './gitlab-fetch.mjs';
 
 export const providerNames = {
   'github-deployments': 'GitHub Deployments',
@@ -293,10 +294,7 @@ async function gitlabCheck(watch, { fetchImpl, credentialFor }) {
   const { target } = watch;
   const query = new URLSearchParams({ order_by: 'created_at', sort: 'desc', per_page: '50', ...(target.environment ? { environment: target.environment } : {}) });
   const deployments = await jsonFrom(
-    await fetchImpl(`${gitlabBase(target)}/deployments?${query}`, {
-      headers: { 'private-token': credentialFor('gitlab', target) },
-      signal: AbortSignal.timeout(30 * 1000),
-    }),
+    await gitlabFetch(`${gitlabBase(target)}/deployments?${query}`, credentialFor('gitlab', target), fetchImpl),
     'GitLab',
   );
   return gitlabDeploymentStatus(deployments, { sha: watch.sha, pipeline: target.pipeline ?? null, environment: target.environment ?? null });
