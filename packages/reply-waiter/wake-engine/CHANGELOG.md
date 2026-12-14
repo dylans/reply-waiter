@@ -1,5 +1,11 @@
 # @dylans/agent-wake-engine
 
+## 0.2.1
+
+### Patch Changes
+
+- f7ae387: Taking over a lock whose holder died could leave two owners: a claimant that renamed a live lock away to check it could put it back over a lock another process had just taken. Takeover now goes through a separate takeover lock and never moves a live lock.
+
 ## 0.2.0
 
 ### Minor Changes
