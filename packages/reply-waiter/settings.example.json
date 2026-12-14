@@ -66,6 +66,12 @@
             "command": "node \"$HOME/.claude/hooks/deploy-watcher.mjs\"",
             "asyncRewake": true,
             "timeout": 7500
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/peer-messages.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
           }
         ]
       }

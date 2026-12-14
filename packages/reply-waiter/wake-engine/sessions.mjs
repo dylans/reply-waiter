@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { ageOf } from './time.mjs';
 
 export const claimIdleMs = 24 * 60 * 60 * 1000;
@@ -10,3 +11,20 @@ export function touchSession(sessions, session, { at, ...fields } = {}) {
 
 export const isLive = (sessions, session, now, since, idleMs = claimIdleMs) =>
   ageOf(sessions[session]?.seenAt ?? since ?? 0, now) <= idleMs;
+
+export const insideFolder = (cwd, folder) => {
+  const resolved = path.resolve(folder);
+  return cwd === resolved || cwd.startsWith(`${resolved}${path.sep}`);
+};
+
+export function sessionFor(project, sessions, now) {
+  const live = Object.entries(sessions)
+    .filter(([session]) => isLive(sessions, session, now))
+    .sort(([, a], [, b]) => Date.parse(b.seenAt) - Date.parse(a.seenAt));
+  const match = live.find(
+    ([, entry]) =>
+      (project.repo && entry.repo && entry.repo.toLowerCase() === project.repo.toLowerCase()) ||
+      (project.folder && entry.cwd && insideFolder(entry.cwd, project.folder)),
+  );
+  return match ? match[0] : null;
+}

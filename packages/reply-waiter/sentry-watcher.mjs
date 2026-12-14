@@ -10,13 +10,14 @@ import { accessToken } from './reply-waiter.mjs';
 import {
   claimLock,
   exitWhenCodeChanges,
-  isLive,
+  insideFolder,
   isMainModule,
   mailbox,
   readHookInput,
   readJsonFile,
   releaseLock,
   safeName,
+  sessionFor,
   stateFiles,
   touchSession,
   unreadAfterMs,
@@ -203,22 +204,7 @@ export const sessionPlace = (cwd, folders = {}, repoOf = sessionRepo) => ({
   cwd: path.resolve(cwd),
 });
 
-export const insideFolder = (cwd, folder) => {
-  const resolved = path.resolve(folder);
-  return cwd === resolved || cwd.startsWith(`${resolved}${path.sep}`);
-};
-
-export function sessionFor(project, sessions, now) {
-  const live = Object.entries(sessions)
-    .filter(([session]) => isLive(sessions, session, now))
-    .sort(([, a], [, b]) => Date.parse(b.seenAt) - Date.parse(a.seenAt));
-  const match = live.find(
-    ([, entry]) =>
-      (project.repo && entry.repo && entry.repo.toLowerCase() === project.repo.toLowerCase()) ||
-      (project.folder && entry.cwd && insideFolder(entry.cwd, project.folder)),
-  );
-  return match ? match[0] : null;
-}
+export { insideFolder, sessionFor };
 
 export function routeEvents({ events, projects, sessions, now }) {
   const byKey = new Map(projects.map(project => [projectKey(project), project]));
