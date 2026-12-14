@@ -6,6 +6,7 @@ Hooks that bring a coding agent back when a person answers it:
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 - **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
+- **Deploy status (Claude Code):** wakes the session when a deploy it started, by merging, pushing or running a deploy command, finishes or fails, on GitHub, GitLab, Vercel, Netlify, Flux or Kargo. See [Deploy status](#deploy-status-deploys-a-session-started).
 
 With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
@@ -220,12 +221,12 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 | Title or description changed on the same head (`edited`) | batch | off | off | batch |
 | Figma comment on my file (`figma`) | off | batch | wake | off |
 | Meeting note naming my customer (`meeting`) | off | wake | off | off |
-| Failed deploy or ops ticket (`deploy`) | batch | off | off | wake |
+| Deploy finished or failed (`deploy`); a failure wakes unless this is off | batch | off | off | wake |
 
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
 - Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, and the Granola watcher applies `meeting`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, the Granola watcher applies `meeting`, and the deploy watcher applies `deploy`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
@@ -303,6 +304,67 @@ How it learns about changes, set by `source`:
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
 Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+
+## Deploy status: deploys a session started
+
+`deploy-watcher.mjs` wakes the session when a deploy it started finishes or fails, with a line such as `dev deploy of 1a2b3c4 failed: health check timed out (Vercel, https://…)`. It has two hook entries in `settings.example.json`: a `post` entry under `PostToolUse` that notes deploys from shell commands, and a `Stop` entry that waits for them.
+
+What starts a watch, read from the command and its output:
+
+| Command | What is watched |
+|---|---|
+| `gh pr merge`, `glab mr merge` | Once merged, every target for that repository whose `branches` include the base branch, on the merge commit. Auto-merge works: the watch waits for the merge. |
+| `git push` to a branch listed in a target's `branches` | Every target for that repository and branch, on the pushed commit. |
+| `glab ci run` | The GitLab deployments from that pipeline, for a repository with a `gitlab` target. |
+| `vercel` or `vercel deploy`, `netlify deploy` | The deployment the command printed. |
+| `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
+| `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
+| `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
+
+When it is done, per provider:
+
+| Provider (`provider`) | Read with | Finished | Failed |
+|---|---|---|---|
+| GitHub Deployments (`github-deployments`) | `gh api repos/O/R/deployments?sha=…` and its `/statuses` | latest status `success` | `failure` or `error`, with its description |
+| GitHub Actions (`github-actions`) | `gh run list --commit SHA`, optionally one `workflow` | every run completed | a run ended `failure`, `timed_out`, `cancelled` or `startup_failure` |
+| GitLab (`gitlab`) | `GET /projects/:id/deployments`, optionally one `environment` | `success` | `failed` or `canceled`, with the job's failure reason |
+| Vercel (`vercel`) | `GET /v6/deployments?projectId=…&meta-githubCommitSha=…`, or `/v13/deployments/<url>` | `READY` | `ERROR` or `CANCELED` |
+| Netlify (`netlify`) | `GET /api/v1/sites/<site>/deploys`, or `/deploys/<id>` | `ready` | `error` or `rejected` |
+| Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
+| Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
+
+Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest.
+
+Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPLY_WAITER_DEPLOY_CONFIG` moves it). Each entry under `targets` is one deploy to watch:
+
+- `provider`, and `environment`, the name a wake uses (`dev`, `production`);
+- `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
+- `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
+- for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
+- for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
+
+Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster and team. Merges and pushes need a target for their repository.
+
+Credentials:
+
+| Provider | Keychain item (`-s`) | Environment override |
+|---|---|---|
+| GitHub | none | none: uses your `gh auth login` |
+| GitLab | `reply-waiter-gitlab` | `GITLAB_TOKEN`, else `glab`'s sign-in for that host |
+| Vercel | `reply-waiter-vercel` | `VERCEL_TOKEN`. Make one at vercel.com → Account Settings → Tokens, scoped to the team. |
+| Netlify | `reply-waiter-netlify` | `NETLIFY_AUTH_TOKEN`. Make one at app.netlify.com → User settings → Applications → Personal access tokens. |
+| Flux, Kargo | none | none: uses your kubeconfig, read-only (`kubectl get` only) |
+
+```bash
+security add-generic-password -U -a "$USER" -s reply-waiter-vercel -l "VERCEL_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_AUTH_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
+```
+
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+
+One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that started it. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
+
+Then copy `deploy-watcher.mjs`, `deploy-commands.mjs`, `deploy-providers.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add both entries from `settings.example.json`. Nothing is ever written to a provider or a cluster.
 
 ## Optional: a Wake server
 

@@ -1,0 +1,13 @@
+{
+  "pollSeconds": 60,
+  "targets": [
+    { "environment": "dev", "repo": "acme/web", "branches": ["main"], "provider": "github-deployments" },
+    { "environment": "dev", "repo": "acme/web", "branches": ["main"], "provider": "github-actions", "workflow": "Deploy" },
+    { "environment": "preview", "repo": "acme/web", "branches": ["main"], "provider": "vercel", "project": "prj_example123", "team": "team_example456" },
+    { "environment": "production", "repo": "acme/site", "branches": ["main"], "provider": "netlify", "site": "00000000-0000-0000-0000-000000000000" },
+    { "environment": "staging", "repo": "acme/api", "host": "https://gitlab.example.com", "branches": ["main"], "provider": "gitlab" },
+    { "environment": "dev", "repo": "acme/platform", "branches": ["main"], "provider": "flux", "kind": "kustomization", "name": "apps", "namespace": "apps", "context": "kind-dev" },
+    { "environment": "prod", "repo": "acme/platform", "branches": ["main"], "provider": "flux", "kind": "helmrelease", "name": "web", "context": "example-prod", "kubeconfig": "~/.kube/example-prod.yaml" },
+    { "environment": "uat", "provider": "kargo", "project": "storefront", "stage": "uat", "context": "example-prod", "kubeconfig": "~/.kube/example-prod.yaml" }
+  ]
+}
