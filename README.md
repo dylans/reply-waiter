@@ -1,6 +1,16 @@
 # reply-waiter
 
-Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira or Confluence, a Google Docs, Sheets or Slides comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
+Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams or Outlook, a Google Docs, Sheets, Slides or SharePoint comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
+
+## In action
+
+When something the session waits on changes, the hook prints what happened and exits with code 2, which wakes the session with that text.
+
+![A reply on a Linear issue wakes the session](docs/screenshots/linear-reply-wake.png)
+
+![Review feedback and green checks on a pull request wake the session](docs/screenshots/github-review-and-green-wake.png)
+
+The text in both comes from the hooks' own message code; `node docs/screenshots/render.mjs` redraws them.
 
 | Package | Folder | What it is |
 |---|---|---|
