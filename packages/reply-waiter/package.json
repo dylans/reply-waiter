@@ -26,6 +26,7 @@
     "atlassian.mjs",
     "microsoft-graph.mjs",
     "microsoft-sign-in.mjs",
+    "drive-comments.mjs",
     "*.example.json",
     "wake-engine/*.mjs",
     "wake-engine/README.md",
