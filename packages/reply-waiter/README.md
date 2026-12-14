@@ -528,6 +528,10 @@ One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by d
 
 Then copy `deploy-watcher.mjs`, `deploy-commands.mjs`, `deploy-providers.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add both entries from `settings.example.json`. Nothing is ever written to a provider or a cluster.
 
+## Updating the hooks
+
+Copying new hook files over old ones is enough. Each watcher that is still polling notices within 30 seconds that its file, or a module it imports, has changed, lets go of its locks and exits quietly, and the next turn's `Stop` hook starts the new code. Nothing wakes for this.
+
 ## Optional: a Wake server
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.

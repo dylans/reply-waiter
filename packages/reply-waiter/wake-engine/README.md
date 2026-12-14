@@ -153,3 +153,7 @@ reportUncaught(reporter);
 ## License
 
 Apache License 2.0.
+
+## New code takes over from running hooks
+
+A hook that polls for hours keeps running the code it started with, so copying in a fix changes nothing until it exits. `exitWhenCodeChanges(import.meta.url, { lockDir })` hashes the hook's own file and every local module it imports, checks them every 30 seconds, and when one changes, releases the `.lock` and `.pid` files in `lockDir` that this process holds and exits 0, which wakes nobody. The next hook run starts the new code. The check's timer never keeps a finished hook alive.

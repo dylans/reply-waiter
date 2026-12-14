@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
+import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   firstReply,
@@ -219,6 +219,7 @@ async function onStop(sessionId) {
 
 if (isMainModule(import.meta.url)) {
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   if (process.argv[2] === 'watch') {
     await watch(process.argv[3]);
     process.exit(0);

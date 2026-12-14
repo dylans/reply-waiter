@@ -24,6 +24,7 @@ import { digestLines, modeFor, muteKind, readProfile, recordOff } from './preset
 import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
 import {
   claimLock,
+  exitWhenCodeChanges,
   isMainModule,
   mailbox,
   readHookInput,
@@ -537,6 +538,7 @@ if (runsAsScript && process.argv[2] === 'post') {
 if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
   const reporter = errorReporter({ hook: 'deploy-watcher' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const input = readHookInput();
   const config = readConfig();
   fs.mkdirSync(stateDir(), { recursive: true });

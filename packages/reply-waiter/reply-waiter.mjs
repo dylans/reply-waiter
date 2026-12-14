@@ -23,7 +23,7 @@ import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, dri
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
-import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -1217,6 +1217,7 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'digest') {
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'reply-waiter' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const reportedNull = tags => error => reporter.report(error, tags).then(() => null);
   const input = readHookInput();
   if (process.env.REPLY_WAITER_LOG) {
