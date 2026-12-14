@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { claimLock, isMainModule, readHookInput, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -723,6 +723,7 @@ if (runsAsScript && process.argv[2] === 'handled') {
 if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bind', 'unbind'].includes(process.argv[2])) {
   const reporter = errorReporter({ hook: 'github-watcher' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const profile = readProfile();
   const found = readConfig(configPath(), profile);
   if (!found) {

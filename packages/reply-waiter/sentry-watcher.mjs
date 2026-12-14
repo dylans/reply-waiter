@@ -9,6 +9,7 @@ import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { accessToken } from './reply-waiter.mjs';
 import {
   claimLock,
+  exitWhenCodeChanges,
   isLive,
   isMainModule,
   mailbox,
@@ -363,6 +364,7 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'sentry-watcher' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
   if (!config) {
     process.exit(0);

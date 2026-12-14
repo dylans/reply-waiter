@@ -8,6 +8,7 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { insideFolder, sessionFor } from './sentry-watcher.mjs';
 import {
   claimLock,
+  exitWhenCodeChanges,
   isMainModule,
   mailbox,
   readHookInput,
@@ -238,6 +239,7 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'granola-watcher' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
   const key = process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
   if (!config || !key) {

@@ -9,6 +9,7 @@ import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
 import {
   claimLock,
+  exitWhenCodeChanges,
   isMainModule,
   mailbox,
   readHookInput,
@@ -370,6 +371,7 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'dry-run') {
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'gitlab-watcher' });
   reportUncaught(reporter);
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
   if (!config) {
     process.exit(0);
