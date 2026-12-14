@@ -57,6 +57,12 @@
           },
           {
             "type": "command",
+            "command": "node \"$HOME/.claude/hooks/gitlab-watcher.mjs\"",
+            "asyncRewake": true,
+            "timeout": 86400
+          },
+          {
+            "type": "command",
             "command": "node \"$HOME/.claude/hooks/deploy-watcher.mjs\"",
             "asyncRewake": true,
             "timeout": 7500

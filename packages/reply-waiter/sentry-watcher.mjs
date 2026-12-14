@@ -202,7 +202,7 @@ export const sessionPlace = (cwd, folders = {}, repoOf = sessionRepo) => ({
   cwd: path.resolve(cwd),
 });
 
-const insideFolder = (cwd, folder) => {
+export const insideFolder = (cwd, folder) => {
   const resolved = path.resolve(folder);
   return cwd === resolved || cwd.startsWith(`${resolved}${path.sep}`);
 };

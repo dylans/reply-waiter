@@ -1,0 +1,427 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { errorReporter, reportUncaught } from './error-report.mjs';
+import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { glabToken, keychainSecret } from './reply-waiter.mjs';
+import { sessionFor } from './sentry-watcher.mjs';
+import {
+  claimLock,
+  isMainModule,
+  mailbox,
+  readHookInput,
+  readJsonFile,
+  releaseLock,
+  safeName,
+  stateFiles,
+  touchSession,
+  unreadAfterMs,
+  wakeSession,
+  writeJsonFile,
+} from './wake-engine/index.mjs';
+
+export const eventKinds = ['opened', 'ready', 'issue', 'comment', 'review', 'pipeline'];
+const defaultPollSeconds = 120;
+const giveUpAfterMs = 24 * 60 * 60 * 1000;
+const overlapMs = 2 * 60 * 1000;
+const keptNotes = 300;
+const keptIssues = 500;
+const reviewNote = /^(approved this merge request|unapproved this merge request|requested changes)/i;
+const readyNote = /^marked this merge request as \*\*ready\*\*/i;
+const reviewRequest = /^requested review from (.+)$/i;
+
+const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
+
+const configPath = () =>
+  process.env.REPLY_WAITER_GITLAB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'gitlab.json');
+
+const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
+
+const hostOf = value => String(value ?? 'gitlab.com').replace(/^https?:\/\//, '').replace(/\/+$/, '');
+
+export function readConfig(file = configPath(), home = os.homedir()) {
+  const config = readJsonFile(file, null);
+  const projects = (config?.projects ?? [])
+    .filter(project => project?.project && project?.folder)
+    .map(project => ({
+      host: hostOf(project.host),
+      project: String(project.project),
+      folder: path.resolve(expandHome(project.folder, home)),
+      repo: null,
+      mineOnly: project.mineOnly === true,
+    }));
+  if (projects.length === 0) {
+    return null;
+  }
+  const chosen = config.events ?? {};
+  return {
+    projects,
+    events: Object.fromEntries(eventKinds.map(kind => [kind, chosen[kind] !== false])),
+    pollSeconds: config.pollSeconds ?? defaultPollSeconds,
+  };
+}
+
+export const projectKey = project => `${project.host}/${project.project}`;
+
+export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
+  env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
+
+const apiBase = project => `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
+
+export const gitlabFetch = (token, fetchImpl = fetch) => async url => {
+  const response = await fetchImpl(url, { headers: { 'private-token': token }, signal: AbortSignal.timeout(30 * 1000) });
+  if (!response.ok) {
+    throw new Error(`GitLab answered ${response.status}`);
+  }
+  return response.json();
+};
+
+const usernamesOf = people => (people ?? []).map(person => person?.username).filter(Boolean);
+
+export const isMine = (request, me) =>
+  request.author?.username === me || usernamesOf(request.assignees).includes(me) || usernamesOf(request.reviewers).includes(me);
+
+const isDraft = request => request.draft === true || request.work_in_progress === true;
+
+const requestRef = (project, request) => ({
+  project: projectKey(project),
+  ref: `!${request.iid}`,
+  title: request.title ?? 'Untitled merge request',
+  url: request.web_url ?? null,
+});
+
+const issueRef = (project, issue) => ({
+  project: projectKey(project),
+  ref: `#${issue.iid}`,
+  title: issue.title ?? 'Untitled issue',
+  url: issue.web_url ?? null,
+});
+
+const headline = body => {
+  const line = String(body ?? '').split('\n').map(text => text.trim()).find(Boolean) ?? '';
+  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
+};
+
+const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
+
+export async function projectEvents({ project, get, me, state, events, now }) {
+  const base = apiBase(project);
+  const since = state?.since ?? null;
+  const updatedAfter = new Date(Date.parse(since ?? now) - overlapMs).toISOString();
+  const requestQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'updated_at', sort: 'desc' });
+  if (since) {
+    requestQuery.set('updated_after', updatedAfter);
+  }
+  const requests = (await get(`${base}/merge_requests?${requestQuery}`)) ?? [];
+  const issueQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'created_at', sort: 'desc' });
+  if (since) {
+    issueQuery.set('created_after', updatedAfter);
+  }
+  const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
+
+  const known = state?.requests ?? {};
+  const nextRequests = { ...known };
+  const seenIssues = new Set(state?.issues ?? []);
+  const found = [];
+  const raise = (kind, ref, detail) => {
+    if (events[kind]) {
+      found.push({ kind, ...ref, detail });
+    }
+  };
+
+  for (const request of requests) {
+    const id = String(request.iid);
+    const before = known[id];
+    const mine = isMine(request, me);
+    if (project.mineOnly && !mine) {
+      continue;
+    }
+    const ref = requestRef(project, request);
+    const authoredByMe = request.author?.username === me;
+    const notes = (await get(`${base}/merge_requests/${request.iid}/notes?sort=asc&order_by=created_at&per_page=100`)) ?? [];
+    const seenNotes = new Set(before?.notes ?? []);
+    const pipelines = authoredByMe ? ((await get(`${base}/merge_requests/${request.iid}/pipelines?per_page=5`)) ?? []) : [];
+    const latest = pipelines[0] ?? null;
+    const record = {
+      notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
+      failedPipeline: before?.failedPipeline ?? null,
+    };
+    if (state) {
+      if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request)) {
+        raise('opened', ref, `opened by ${request.author?.username ?? 'someone'}`);
+      }
+      for (const note of notes) {
+        if (seenNotes.has(note.id) || note.author?.username === me || (!before && !after(note.created_at, since))) {
+          continue;
+        }
+        const who = note.author?.username ?? 'someone';
+        const body = String(note.body ?? '').trim();
+        if (!note.system) {
+          raise('comment', ref, `${who}: ${headline(body)}`);
+        } else if (readyNote.test(body)) {
+          raise('ready', ref, `marked ready by ${who}`);
+        } else if (reviewNote.test(body)) {
+          raise('review', ref, `${who} ${headline(body)}`);
+        } else if (me && reviewRequest.exec(body)?.[1].split(/[\s,]+/).includes(`@${me}`)) {
+          raise('review', ref, `${who} asked you to review`);
+        }
+      }
+      if (latest?.status === 'failed' && latest.id !== record.failedPipeline) {
+        raise('pipeline', ref, `pipeline ${latest.id} failed${latest.ref ? ` on ${latest.ref}` : ''}${latest.web_url ? ` ${latest.web_url}` : ''}`);
+      }
+    }
+    if (latest?.status === 'failed') {
+      record.failedPipeline = latest.id;
+    }
+    nextRequests[id] = record;
+  }
+
+  for (const issue of issues) {
+    const id = String(issue.iid);
+    if (seenIssues.has(id)) {
+      continue;
+    }
+    seenIssues.add(id);
+    if (!state || !after(issue.created_at, since) || issue.author?.username === me) {
+      continue;
+    }
+    if (project.mineOnly && !usernamesOf(issue.assignees).includes(me)) {
+      continue;
+    }
+    raise('issue', issueRef(project, issue), `opened by ${issue.author?.username ?? 'someone'}`);
+  }
+
+  return {
+    events: found,
+    state: { since: now, requests: nextRequests, issues: [...seenIssues].slice(-keptIssues) },
+  };
+}
+
+export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {} }) {
+  const all = [];
+  const nextState = { ...state };
+  const logins = new Map();
+  for (const project of config.projects) {
+    const token = tokenFor(project.host);
+    if (!token) {
+      continue;
+    }
+    const get = gitlabFetch(token, fetchImpl);
+    try {
+      if (!logins.has(project.host)) {
+        logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
+      }
+      const key = projectKey(project);
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now });
+      all.push(...result.events);
+      nextState[key] = result.state;
+    } catch (error) {
+      onError(error, project);
+    }
+  }
+  return { events: all, state: nextState };
+}
+
+const kindFor = event => {
+  if (event.kind === 'pipeline') {
+    return 'attention';
+  }
+  if (event.kind === 'comment' || event.kind === 'review') {
+    return 'feedback';
+  }
+  return 'opened';
+};
+
+export function routeEvents({ events, projects, sessions, now }) {
+  const byKey = new Map(projects.map(project => [projectKey(project), project]));
+  const routed = new Map();
+  const unrouted = [];
+  for (const event of events) {
+    const project = byKey.get(event.project);
+    const target = project ? sessionFor(project, sessions, now) : null;
+    if (!target) {
+      unrouted.push(event);
+      continue;
+    }
+    routed.set(target, [...(routed.get(target) ?? []), event]);
+  }
+  return { routed, unrouted };
+}
+
+const label = { opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
+
+const describe = event => `- ${event.project} ${event.ref} ${event.title} (${label[event.kind]}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
+
+export function wakeMessage(events) {
+  if (events.length === 0) {
+    return null;
+  }
+  return [
+    `GitLab: ${events.length === 1 ? 'an update' : `${events.length} updates`} in a project this session works on:`,
+    ...events.map(describe),
+    'Read each one and act on what needs you.',
+  ].join('\n');
+}
+
+export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/gitlab-watcher.mjs mute opened (or feedback, attention).';
+
+export function wakeWithHint(events, profile) {
+  const message = wakeMessage(events);
+  return message && profile ? `${message}\n${muteHint}` : message;
+}
+
+export function gitlabStore(dir) {
+  const sessionsFile = path.join(dir, 'gitlab-sessions.json');
+  return {
+    dir,
+    box: mailbox({ files: stateFiles({ dir, pattern: 'gitlab-{kind}-{id}.json' }), fields: ['events'] }),
+    sessions: () => readJsonFile(sessionsFile, {}),
+    saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
+    state: () => readJsonFile(path.join(dir, 'gitlab-watcher.json'), {}),
+    saveState: state => writeJsonFile(path.join(dir, 'gitlab-watcher.json'), state),
+  };
+}
+
+const digestEntry = event => ({ kind: kindFor(event), key: event.url ?? `${event.project}${event.ref}`, summary: `${event.project} ${event.ref}: ${label[event.kind]}` });
+
+export function deliver({ events, config, store, session, profile, now, waitMs = unreadAfterMs }) {
+  const off = [];
+  const kept = [];
+  const batched = new Set();
+  for (const event of events) {
+    const mode = modeFor(profile, kindFor(event)) ?? 'wake';
+    if (mode === 'off') {
+      off.push(event);
+    } else {
+      kept.push(event);
+      if (mode === 'batch') {
+        batched.add(event);
+      }
+    }
+  }
+  recordOff(store.dir, off.map(digestEntry), now);
+  const { routed, unrouted } = routeEvents({ events: kept, projects: config.projects, sessions: store.sessions(), now });
+  recordOff(store.dir, unrouted.map(digestEntry), now);
+  let own = [];
+  for (const [target, share] of routed) {
+    const later = share.filter(event => batched.has(event));
+    const soon = share.filter(event => !batched.has(event));
+    if (later.length > 0) {
+      store.box.add('batch', target, { events: later }, now);
+    }
+    if (soon.length === 0) {
+      continue;
+    }
+    if (target === session) {
+      own = soon;
+    } else {
+      store.box.add('pending', target, { events: soon }, now);
+    }
+  }
+  return [...own, ...(store.box.take('pending', session)?.events ?? []), ...store.box.takeDue('batch', session, { now, waitMs }).events];
+}
+
+export async function dryRun({ config, hours = 24, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, sessions = {} }) {
+  const since = new Date(Date.parse(now) - hours * 60 * 60 * 1000).toISOString();
+  const state = Object.fromEntries(config.projects.map(project => [projectKey(project), { since, requests: {}, issues: [] }]));
+  const errors = [];
+  const result = await check({ config, state, now, tokenFor, fetchImpl, onError: (error, project) => errors.push(`${projectKey(project)}: ${error.message}`) });
+  const { routed, unrouted } = routeEvents({ events: result.events, projects: config.projects, sessions, now });
+  return { events: result.events, routed: Object.fromEntries(routed), unrouted, errors };
+}
+
+const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
+
+if (isMainModule(import.meta.url) && process.argv[2] === 'dry-run') {
+  const config = readConfig();
+  if (!config) {
+    process.stderr.write('No GitLab projects configured.\n');
+    process.exit(1);
+  }
+  const store = gitlabStore(stateDir());
+  const result = await dryRun({ config, hours: Number(process.argv[3] ?? 24), sessions: store.sessions() });
+  const lines = [
+    `${result.events.length} events in the last ${Number(process.argv[3] ?? 24)} hours`,
+    ...result.events.map(event => {
+      const target = Object.entries(result.routed).find(([, share]) => share.includes(event))?.[0];
+      return `${describe(event)} -> ${target ? `session ${target}` : 'digest (no live session in its folder)'}`;
+    }),
+    ...result.errors.map(error => `error ${error}`),
+  ];
+  process.stdout.write(`${lines.join('\n')}\n`);
+  process.exit(0);
+}
+
+if (isMainModule(import.meta.url)) {
+  const reporter = errorReporter({ hook: 'gitlab-watcher' });
+  reportUncaught(reporter);
+  const config = readConfig();
+  if (!config) {
+    process.exit(0);
+  }
+  const input = readHookInput();
+  const session = input.session_id ?? 'session';
+  const profile = readProfile();
+  const store = gitlabStore(stateDir());
+  fs.mkdirSync(stateDir(), { recursive: true });
+  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  const waiting = [...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
+  if (waiting.length > 0) {
+    wakeSession(wakeWithHint(waiting, profile));
+  }
+  const lock = path.join(stateDir(), 'gitlab-watcher.lock');
+  if (!claimLock(lock)) {
+    const own = path.join(stateDir(), `gitlab-session-${safeName(session)}.lock`);
+    if (!claimLock(own)) {
+      process.exit(0);
+    }
+    try {
+      const giveUpAt = Date.now() + giveUpAfterMs;
+      while (Date.now() < giveUpAt) {
+        const share = store.box.take('pending', session);
+        if (share) {
+          releaseLock(own);
+          wakeSession(wakeWithHint(share.events, profile));
+        }
+        await pauseFor(15 * 1000);
+      }
+    } finally {
+      releaseLock(own);
+    }
+    process.exit(0);
+  }
+  try {
+    const giveUpAt = Date.now() + giveUpAfterMs;
+    while (Date.now() < giveUpAt) {
+      const now = new Date().toISOString();
+      const result = await check({
+        config,
+        state: store.state(),
+        now,
+        onError: (error, project) => reporter.reportOnce(`${projectKey(project)}:${error.message}`, error, { service: 'gitlab' }),
+      }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
+      if (result) {
+        store.saveState(result.state);
+        const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
+        if (message) {
+          releaseLock(lock);
+          wakeSession(message);
+        }
+      }
+      await pauseFor(config.pollSeconds * 1000);
+    }
+  } finally {
+    releaseLock(lock);
+  }
+}

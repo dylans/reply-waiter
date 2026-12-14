@@ -369,7 +369,18 @@ Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `pres
 - `people`: a name or email of an attendee, invitee or the organizer;
 - `keywords`: words in the title or the summary.
 
-Matching ignores case. With no filters, or no key, it does nothing. Each note wakes the session once.
+Matching ignores case. With no filters, or no key, it does nothing. Each note wakes a session once.
+
+Which session: filters at the top of the file match for any session, as before. To keep meetings with one team out of sessions working on something else, put filters under `filters`, each with a `folder`. A note that matches only folder filters wakes the newest live session working in that folder or below it, and goes to the digest when no such session is running. A note that also matches a top-level filter wakes whichever session is watching.
+
+```json
+{
+  "filters": [
+    { "folder": "~/code/web", "people": ["acme.example"] },
+    { "folder": "~/code/api", "titles": ["pricing"] }
+  ]
+}
+```
 
 With a profile (see [Role presets](#role-presets)), the `meeting` kind decides what a matching note does. The product preset wakes the session, with a line that says how to mute it (`node ~/.claude/hooks/granola-watcher.mjs mute meeting`). The engineer, designer and infra presets switch meeting notes off: each one goes into the digest instead of waking anyone. An override of `batch` holds the note until the end of a turn, or 30 minutes at most. Without a profile, every matching note wakes the session, as before.
 
@@ -379,7 +390,7 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+Then copy `granola-watcher.mjs` with the same files as the Sentry watcher (below) to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## The hooks' own errors (GlitchTip or Sentry)
 
@@ -416,6 +427,29 @@ How it learns about changes, set by `source`:
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
 Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+
+## GitLab: merge requests, issues and pipelines in projects you work on
+
+`gitlab-watcher.mjs` watches GitLab projects and wakes the session working on one when something there needs it. It runs in the background after each turn, like the GitHub watcher. One watcher per machine reads every project and hands each update to the right session.
+
+What wakes a session, each on by default and switched off with `false` under `events`:
+
+- `opened`: a merge request someone else opened. A draft waits until it is marked ready.
+- `ready`: a draft merge request marked ready.
+- `issue`: an issue someone else opened.
+- `comment`: a comment on a merge request, by someone else.
+- `review`: an approval, a withdrawn approval, requested changes, or a review requested from you.
+- `pipeline`: a failed pipeline on a merge request you wrote, once per pipeline. Branch pipelines outside merge requests never wake anyone.
+
+The first look only remembers what is already open, so an existing backlog never wakes anyone. A project with `"mineOnly": true` only follows merge requests you wrote, are assigned to or are asked to review, and only issues assigned to you.
+
+Which session: each project names a `folder`. The newest live session working in that folder or below it gets the update; with no such session it goes to the digest (`node ~/.claude/hooks/reply-waiter.mjs digest`). With a profile (see [Role presets](#role-presets)), the `opened` kind covers new and ready merge requests and new issues, `feedback` covers comments and reviews, and `attention` covers failed pipelines.
+
+Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defaults to `gitlab.com`. The token is `REPLY_WAITER_GITLAB_TOKEN` or `GITLAB_TOKEN`, else the Keychain item `reply-waiter-gitlab`, else the token `glab auth login` saved for that host. It needs `read_api`. Only merge requests, their notes and pipelines, and issues are read; nothing is written to GitLab.
+
+To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
+
+Then copy `gitlab-watcher.mjs` with the same files as the Sentry watcher to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`.
 
 ## Deploy status: deploys a session started
 

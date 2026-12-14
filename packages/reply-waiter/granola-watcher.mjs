@@ -5,7 +5,21 @@ import path from 'node:path';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { claimLock, isMainModule, mailbox, releaseLock, stateFiles, unreadAfterMs, wakeSession } from './wake-engine/index.mjs';
+import { insideFolder, sessionFor } from './sentry-watcher.mjs';
+import {
+  claimLock,
+  isMainModule,
+  mailbox,
+  readHookInput,
+  readJsonFile,
+  releaseLock,
+  safeName,
+  stateFiles,
+  touchSession,
+  unreadAfterMs,
+  wakeSession,
+  writeJsonFile,
+} from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
@@ -27,20 +41,27 @@ const configPath = () =>
 
 const lowered = list => (Array.isArray(list) ? list.map(item => String(item).toLowerCase()).filter(Boolean) : []);
 
-export function readConfig(file = configPath()) {
+const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
+
+const filterOf = (entry, home) => ({
+  folder: typeof entry.folder === 'string' && entry.folder ? path.resolve(expandHome(entry.folder, home)) : null,
+  titles: lowered(entry.titles),
+  people: lowered(entry.people),
+  keywords: lowered(entry.keywords),
+});
+
+const hasTerms = filter => filter.titles.length + filter.people.length + filter.keywords.length > 0;
+
+export function readConfig(file = configPath(), home = os.homedir()) {
   const config = fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null;
   if (!config) {
     return null;
   }
-  const filters = {
-    titles: lowered(config.titles),
-    people: lowered(config.people),
-    keywords: lowered(config.keywords),
-  };
-  if (Object.values(filters).every(list => list.length === 0)) {
+  const filters = [filterOf(config, home), ...(Array.isArray(config.filters) ? config.filters.map(entry => filterOf(entry ?? {}, home)) : [])].filter(hasTerms);
+  if (filters.length === 0) {
     return null;
   }
-  return { ...filters, pollSeconds: config.pollSeconds ?? defaultPollSeconds };
+  return { filters, pollSeconds: config.pollSeconds ?? defaultPollSeconds };
 }
 
 const peopleOf = note => [
@@ -49,15 +70,28 @@ const peopleOf = note => [
   note.calendar_event?.organiser,
 ];
 
-export function matchReasons(note, config) {
+export function matchReasons(note, filter) {
   const title = `${note.title ?? ''} ${note.calendar_event?.event_title ?? ''}`.toLowerCase();
   const people = peopleOf(note).filter(Boolean).map(person => String(person).toLowerCase());
   const text = `${title} ${note.summary_text ?? ''}`.toLowerCase();
   return [
-    ...config.titles.filter(title_ => title.includes(title_)).map(match => `title has "${match}"`),
-    ...config.people.filter(person => people.some(attendee => attendee.includes(person))).map(match => `with ${match}`),
-    ...config.keywords.filter(keyword => text.includes(keyword)).map(match => `mentions "${match}"`),
+    ...filter.titles.filter(title_ => title.includes(title_)).map(match => `title has "${match}"`),
+    ...filter.people.filter(person => people.some(attendee => attendee.includes(person))).map(match => `with ${match}`),
+    ...filter.keywords.filter(keyword => text.includes(keyword)).map(match => `mentions "${match}"`),
   ];
+}
+
+export function noteMatch(note, config) {
+  const hits = config.filters.map(filter => ({ filter, reasons: matchReasons(note, filter) })).filter(({ reasons }) => reasons.length > 0);
+  if (hits.length === 0) {
+    return null;
+  }
+  const anywhere = hits.some(({ filter }) => !filter.folder);
+  return {
+    note,
+    reasons: [...new Set(hits.flatMap(({ reasons }) => reasons))],
+    folders: anywhere ? null : [...new Set(hits.map(({ filter }) => filter.folder))],
+  };
 }
 
 const granolaGet = async (url, key, fetchImpl) => {
@@ -116,31 +150,68 @@ export async function check({ config, key, state, now = () => new Date().toISOSt
   const since = state.since ?? new Date(Date.parse(startedAt) - 60 * 60 * 1000).toISOString();
   const seen = state.seen ?? [];
   const notes = await newNotes({ key, since, seen, fetchImpl });
-  const matches = notes
-    .map(note => ({ note, reasons: matchReasons(note, config) }))
-    .filter(({ reasons }) => reasons.length > 0);
+  const matches = notes.map(note => noteMatch(note, config)).filter(Boolean);
   return {
     matches,
     state: { since: startedAt, seen: [...seen, ...notes.map(note => note.id)].slice(-500) },
   };
 }
 
-export const granolaStore = dir => ({ dir, box: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}.json' }), fields: ['notes'] }) });
+export const granolaStore = dir => {
+  const sessionsFile = path.join(dir, 'granola-sessions.json');
+  return {
+    dir,
+    box: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}.json' }), fields: ['notes'] }),
+    pending: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}-{id}.json' }), fields: ['notes'] }),
+    sessions: () => readJsonFile(sessionsFile, {}),
+    saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
+  };
+};
 
 const noteRef = ({ note, reasons }) => ({ note: { id: note.id, title: note.title ?? null, web_url: note.web_url ?? null }, reasons });
 
-export function routeMatches({ matches, profile, store, now = new Date().toISOString(), waitMs = unreadAfterMs }) {
+const offEntry = ({ note, reasons }) => ({ kind: 'meeting', key: note.web_url ?? note.id, summary: `${note.title ?? 'Untitled'}: ${reasons.join(', ')}` });
+
+export function targetFor(match, { session, sessions, now }) {
+  if (!match.folders) {
+    return session;
+  }
+  const cwd = sessions[session]?.cwd;
+  if (cwd && match.folders.some(folder => insideFolder(cwd, folder))) {
+    return session;
+  }
+  for (const folder of match.folders) {
+    const found = sessionFor({ folder, repo: null }, sessions, now);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+export function routeMatches({ matches, profile, store, session = 'session', now = new Date().toISOString(), waitMs = unreadAfterMs }) {
   const mode = modeFor(profile, 'meeting') ?? 'wake';
   if (mode === 'off') {
-    recordOff(
-      store.dir,
-      matches.map(({ note, reasons }) => ({ kind: 'meeting', key: note.web_url ?? note.id, summary: `${note.title ?? 'Untitled'}: ${reasons.join(', ')}` })),
-      now,
-    );
-  } else if (mode === 'batch') {
-    store.box.add('batch', 'granola', { notes: matches.map(noteRef) }, now);
+    recordOff(store.dir, matches.map(offEntry), now);
+    return [...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
   }
-  return [...(mode === 'wake' ? matches : []), ...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
+  const sessions = store.sessions?.() ?? {};
+  const own = [];
+  const unrouted = [];
+  for (const match of matches) {
+    const target = targetFor(match, { session, sessions, now });
+    if (!target) {
+      unrouted.push(match);
+    } else if (target !== session) {
+      store.pending.add('pending', target, { notes: [noteRef(match)] }, now);
+    } else if (mode === 'batch') {
+      store.box.add('batch', 'granola', { notes: [noteRef(match)] }, now);
+    } else {
+      own.push(match);
+    }
+  }
+  recordOff(store.dir, unrouted.map(offEntry), now);
+  return [...own, ...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
 }
 
 export const takeHeldMatches = store => store.box.take('batch', 'granola')?.notes ?? [];
@@ -172,15 +243,35 @@ if (isMainModule(import.meta.url)) {
   if (!config || !key) {
     process.exit(0);
   }
+  const input = readHookInput();
+  const session = input.session_id ?? 'session';
   const profile = readProfile();
   const store = granolaStore(stateDir());
-  const held = takeHeldMatches(store);
+  fs.mkdirSync(stateDir(), { recursive: true });
+  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  const held = [...takeHeldMatches(store), ...(store.pending.take('pending', session)?.notes ?? [])];
   if (held.length > 0) {
     wakeSession(wakeWithHint(held, profile));
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
-  fs.mkdirSync(stateDir(), { recursive: true });
   if (!claimLock(lock)) {
+    const own = path.join(stateDir(), `granola-session-${safeName(session)}.lock`);
+    if (!claimLock(own)) {
+      process.exit(0);
+    }
+    try {
+      const giveUpAt = Date.now() + giveUpAfterMs;
+      while (Date.now() < giveUpAt) {
+        const share = store.pending.take('pending', session);
+        if (share) {
+          releaseLock(own);
+          wakeSession(wakeWithHint(share.notes, profile));
+        }
+        await pauseFor(15 * 1000);
+      }
+    } finally {
+      releaseLock(own);
+    }
     process.exit(0);
   }
   try {
@@ -191,7 +282,7 @@ if (isMainModule(import.meta.url)) {
       );
       if (result) {
         writeState(result.state);
-        const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store }), profile);
+        const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile);
         if (message) {
           releaseLock(lock);
           wakeSession(message);

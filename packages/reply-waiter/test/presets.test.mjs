@@ -24,6 +24,7 @@ const table = {
   meeting: { engineer: 'off', product: 'wake', designer: 'off', infra: 'off' },
   deploy: { engineer: 'batch', product: 'off', designer: 'off', infra: 'wake' },
   issue: { engineer: 'wake', product: 'off', designer: 'off', infra: 'wake' },
+  opened: { engineer: 'wake', product: 'off', designer: 'batch', infra: 'wake' },
 };
 
 const pull = (number, author) => ({ number, title: `PR ${number}`, user: { login: author }, head: { sha: `h${number}`, ref: `b${number}` } });
@@ -66,7 +67,7 @@ test('setup asks the preset and the four questions, then writes a profile from t
   assert.deepEqual(readProfile(file), profile);
   assert.deepEqual(profile, {
     preset: 'engineer',
-    overrides: { closed: 'wake', review: 'batch' },
+    overrides: { closed: 'wake', review: 'batch', opened: 'batch' },
     repos: ['acme/app', 'acme/site'],
     reviewAuthors: ['sam', 'ana'],
   });

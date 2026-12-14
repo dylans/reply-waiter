@@ -1,6 +1,26 @@
 {
-  "titles": ["acme", "planning"],
-  "people": ["alex", "sam@example.com"],
-  "keywords": ["pricing"],
+  "titles": [
+    "planning"
+  ],
+  "filters": [
+    {
+      "folder": "~/code/web",
+      "people": [
+        "acme.example"
+      ],
+      "titles": [
+        "acme"
+      ]
+    },
+    {
+      "folder": "~/code/api",
+      "people": [
+        "sam@example.com"
+      ],
+      "keywords": [
+        "pricing"
+      ]
+    }
+  ],
   "pollSeconds": 300
 }
