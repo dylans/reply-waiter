@@ -15,7 +15,7 @@ export const eventKinds = {
   edited: 'The title or description of my PR changed without a new commit',
   figma: 'Figma comment on my file',
   meeting: 'Meeting note naming my customer',
-  deploy: 'Failed deploy or ops ticket',
+  deploy: 'Deploy finished or failed (a failure wakes unless deploy is off)',
   issue: 'New, returning, spiking or assigned error in a project I work on',
 };
 

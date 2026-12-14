@@ -1,0 +1,499 @@
+#!/usr/bin/env node
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { errorReporter, reportUncaught } from './error-report.mjs';
+import { deployRequests, gitTools } from './deploy-commands.mjs';
+import { KubectlProblem, checkDeploy, gitlabBase, makeGhJson, makeKubectl, needsSha, providerNames, shortSha } from './deploy-providers.mjs';
+import { digestLines, modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
+import {
+  claimLock,
+  isMainModule,
+  mailbox,
+  readHookInput,
+  readJsonFile,
+  releaseLock,
+  safeName,
+  stateFiles,
+  unreadAfterMs,
+  wakeSession,
+} from './wake-engine/index.mjs';
+
+export const giveUpAfterMs = 2 * 60 * 60 * 1000;
+const defaultPollSeconds = 60;
+const waiterEveryMs = 15 * 1000;
+const defaultBranches = ['main', 'master'];
+const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
+
+const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
+
+const configPath = () =>
+  process.env.REPLY_WAITER_DEPLOY_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'deploy.json');
+
+const expandHome = (file, home) => (file?.startsWith('~/') ? path.join(home, file.slice(2)) : file);
+
+export function readConfig(file = configPath(), home = os.homedir()) {
+  const config = readJsonFile(file, null) ?? {};
+  const targets = (config.targets ?? [])
+    .filter(target => target && providerNames[target.provider])
+    .map(target => ({
+      ...target,
+      branches: target.branches ?? (target.branch ? [target.branch] : defaultBranches),
+      ...(target.kubeconfig ? { kubeconfig: expandHome(target.kubeconfig, home) } : {}),
+    }));
+  return { targets, pollSeconds: config.pollSeconds ?? defaultPollSeconds };
+}
+
+const credentialItems = {
+  vercel: { env: 'VERCEL_TOKEN', keychain: 'reply-waiter-vercel' },
+  netlify: { env: 'NETLIFY_AUTH_TOKEN', keychain: 'reply-waiter-netlify' },
+};
+
+const hostnameOf = host => {
+  try {
+    return new URL(host).hostname;
+  } catch {
+    return 'gitlab.com';
+  }
+};
+
+export function deployCredential(provider, target = {}, { env = process.env, readKeychain = keychainSecret, readGlab = glabToken } = {}) {
+  if (provider === 'gitlab') {
+    return serviceCredential('gitlab', env, readKeychain, () => readGlab(hostnameOf(target.host ?? 'https://gitlab.com')));
+  }
+  const item = credentialItems[provider];
+  return item ? env[item.env] || readKeychain(item.keychain) || undefined : 'ambient';
+}
+
+export const rememberedCredentials = (credentialFor = deployCredential) => {
+  const known = new Map();
+  return (provider, target = {}) => {
+    const key = `${provider} ${target.host ?? ''}`;
+    if (!known.has(key)) {
+      known.set(key, credentialFor(provider, target));
+    }
+    return known.get(key);
+  };
+};
+
+const credentialHelp = {
+  vercel: 'set VERCEL_TOKEN or save a Vercel access token in Keychain as reply-waiter-vercel',
+  netlify: 'set NETLIFY_AUTH_TOKEN or save a Netlify personal access token in Keychain as reply-waiter-netlify',
+  gitlab: 'sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+};
+
+export const missingCredentialNotice = provider =>
+  [
+    `reply-waiter: ${providerNames[provider]} deploys won't wake this session.`,
+    `To change that, ${credentialHelp[provider]}, then start a new session.`,
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+
+const sameRepo = (target, repo) => Boolean(target.repo) && target.repo.toLowerCase() === String(repo).toLowerCase();
+
+const gitlabHost = (target, host) => target.host ?? `https://${host}`;
+
+const targetsFor = (request, config) => {
+  const forRepo = config.targets.filter(target => sameRepo(target, request.repo));
+  if (request.type === 'push') {
+    return forRepo
+      .filter(target => target.branches.includes(request.branch))
+      .map(target => ({ target: target.provider === 'gitlab' ? { ...target, host: gitlabHost(target, request.host) } : target, sha: request.sha }));
+  }
+  if (request.type === 'merge') {
+    const merge = { via: request.via, repo: request.repo, pull: request.pull, ...(request.via === 'gitlab' ? { host: `https://${request.host}` } : {}) };
+    return forRepo.map(target => ({ target: target.provider === 'gitlab' ? { ...target, host: gitlabHost(target, request.host) } : target, merge }));
+  }
+  if (request.type === 'pipeline') {
+    return forRepo
+      .filter(target => target.provider === 'gitlab' && target.branches.includes(request.branch))
+      .map(target => ({ target: { ...target, host: gitlabHost(target, request.host), pipeline: request.pipeline } }));
+  }
+  if (request.type === 'flux') {
+    const known = config.targets.find(
+      target =>
+        target.provider === 'flux' &&
+        target.name === request.name &&
+        (!request.namespace || !target.namespace || target.namespace === request.namespace) &&
+        (!request.context || !target.context || target.context === request.context),
+    );
+    return [{ target: { ...known, provider: 'flux', kind: request.kind, name: request.name, namespace: request.namespace ?? known?.namespace ?? null, context: request.context ?? known?.context ?? null, kubeconfig: request.kubeconfig ?? known?.kubeconfig ?? null }, environment: known?.environment ?? request.context ?? null }];
+  }
+  if (request.type === 'kargo') {
+    const known = config.targets.find(
+      target =>
+        target.provider === 'kargo' &&
+        (!request.project || !target.project || target.project === request.project) &&
+        (!request.stage || !target.stage || target.stage === request.stage),
+    );
+    return [{ target: { ...known, provider: 'kargo', project: request.project ?? known?.project ?? null, stage: request.stage ?? known?.stage ?? null, promotion: request.promotion, context: request.context ?? known?.context ?? null, kubeconfig: request.kubeconfig ?? known?.kubeconfig ?? null }, environment: known?.environment ?? null }];
+  }
+  const known = config.targets.find(target => target.provider === request.type);
+  return [{ target: { provider: request.type, deployment: request.deployment, team: request.team ?? known?.team ?? null }, environment: request.environment }];
+};
+
+const watchId = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20);
+
+export function watchesFor(requests, { config, session, now, credentialFor = rememberedCredentials() }) {
+  const watches = [];
+  const missing = new Set();
+  for (const request of requests) {
+    for (const { target, sha = null, merge = null, environment } of targetsFor(request, config)) {
+      if (!credentialFor(target.provider, target)) {
+        missing.add(target.provider);
+        continue;
+      }
+      watches.push({
+        id: watchId([session, target, sha, merge]),
+        session,
+        provider: target.provider,
+        environment: environment === undefined ? (target.environment ?? null) : environment,
+        target,
+        sha,
+        merge,
+        baseline: null,
+        startedAt: new Date(now).toISOString(),
+        giveUpAt: new Date(now + giveUpAfterMs).toISOString(),
+      });
+    }
+  }
+  return { watches, notices: [...missing].map(provider => ({ key: `credential-${provider}`, text: missingCredentialNotice(provider) })) };
+}
+
+const outputOf = response =>
+  typeof response === 'string' ? response : [response?.stdout, response?.stderr, response?.output].filter(value => typeof value === 'string').join('\n');
+
+const commandOf = input => {
+  const args = typeof input.tool_input === 'string' ? readJson(input.tool_input) : (input.tool_input ?? {});
+  const command = args?.command ?? args?.cmd;
+  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
+};
+
+const readJson = text => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+};
+
+export function watchesFromInput(input, { config, git = gitTools(), credentialFor, now = Date.now() }) {
+  if (!shellTools.test(input.tool_name ?? '')) {
+    return { watches: [], notices: [] };
+  }
+  const requests = deployRequests(commandOf(input), { cwd: input.cwd ?? process.cwd(), git, output: outputOf(input.tool_response) });
+  return watchesFor(requests, { config, session: input.session_id ?? 'session', now, credentialFor });
+}
+
+export function deployStore(dir) {
+  const files = stateFiles({ dir, pattern: 'deploy-{kind}-{id}.json' });
+  return {
+    dir,
+    files,
+    markers: stateFiles({ dir, pattern: 'deploy-{kind}-{id}' }),
+    box: mailbox({ files, fields: ['deploys'] }),
+    watches: () => files.filesOf('watch').map(file => readJsonFile(file, null)).filter(Boolean),
+    saveWatch: watch => files.writeJson('watch', watch.id, watch),
+    removeWatch: id => files.remove('watch', id),
+    sharedLock: path.join(dir, 'deploy-watcher.lock'),
+    sessionLock: session => path.join(dir, `deploy-session-${safeName(session)}.lock`),
+  };
+}
+
+export const claimNotice = (store, session, key) => store.markers.claimOnce('notice', `${safeName(session)}-${safeName(key)}`, new Date().toISOString());
+
+async function resolveGithubMerge(merge, { gh }) {
+  const pull = gh(['pr', 'view', merge.pull, '--repo', merge.repo, '--json', 'state,mergeCommit,baseRefName']);
+  if (pull?.state === 'MERGED' && pull.mergeCommit?.oid) {
+    return { state: 'merged', sha: pull.mergeCommit.oid, branch: pull.baseRefName };
+  }
+  return { state: pull?.state === 'CLOSED' ? 'closed' : 'open' };
+}
+
+async function resolveGitlabMerge(merge, { fetchImpl, credentialFor }) {
+  const target = { host: merge.host, repo: merge.repo };
+  const headers = { 'private-token': credentialFor('gitlab', target) };
+  const url = /^\d+$/.test(merge.pull)
+    ? `${gitlabBase(target)}/merge_requests/${merge.pull}`
+    : `${gitlabBase(target)}/merge_requests?${new URLSearchParams({ source_branch: merge.pull, order_by: 'updated_at', per_page: '1' })}`;
+  const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(30 * 1000) });
+  if (!response.ok) {
+    throw new Error(`GitLab answered ${response.status}`);
+  }
+  const found = await response.json();
+  const request = Array.isArray(found) ? found[0] : found;
+  if (request?.state === 'merged') {
+    return { state: 'merged', sha: request.merge_commit_sha ?? request.squash_commit_sha ?? request.sha, branch: request.target_branch };
+  }
+  return { state: request?.state === 'closed' ? 'closed' : 'open' };
+}
+
+const resolveMerge = (merge, tools, cache) => {
+  const key = JSON.stringify(merge);
+  if (!cache.has(key)) {
+    cache.set(key, merge.via === 'gitlab' ? resolveGitlabMerge(merge, tools) : resolveGithubMerge(merge, tools));
+  }
+  return cache.get(key);
+};
+
+const clusterName = target => target.context ?? 'the current kubectl context';
+
+const kubectlNotice = (watch, problem) => {
+  const what = watch.provider === 'kargo' ? 'Kargo promotions' : `Flux ${watch.target.kind ?? 'kustomization'} ${watch.target.name}`;
+  const why = problem.reason === 'no-crd' ? `${watch.provider === 'kargo' ? 'Kargo' : 'Flux'} is not installed there` : problem.message;
+  return `reply-waiter can't read ${what} on ${clusterName(watch.target)}: ${why}. This deploy won't wake the session; tell the person once, then carry on.`;
+};
+
+const lostAccess = error => / 40[13]$/.test(error?.message ?? '');
+
+export async function pollWatches({ store, tools, now }) {
+  const events = [];
+  const finished = [];
+  const cache = new Map();
+  for (const watch of store.watches()) {
+    if (Date.parse(watch.giveUpAt) <= Date.parse(now)) {
+      finished.push(watch.id);
+      events.push({ ...eventBase(watch), outcome: 'gave-up', detail: 'no result after 2 hours' });
+      continue;
+    }
+    let current = watch;
+    try {
+      if (watch.merge && !watch.sha) {
+        const merged = await resolveMerge(watch.merge, tools, cache);
+        if (merged.state === 'open') {
+          continue;
+        }
+        if (merged.state === 'closed' || !(watch.target.branches ?? defaultBranches).includes(merged.branch)) {
+          finished.push(watch.id);
+          continue;
+        }
+        current = { ...watch, sha: merged.sha };
+        store.saveWatch(current);
+      }
+      if (needsSha(current) && !current.sha) {
+        finished.push(watch.id);
+        continue;
+      }
+      const status = await checkDeploy(current, tools);
+      if (status.baseline) {
+        store.saveWatch({ ...current, baseline: status.baseline });
+        continue;
+      }
+      if (status.state !== 'pending') {
+        finished.push(watch.id);
+        events.push({ ...eventBase(current), outcome: status.state, detail: status.detail ?? null, url: status.url ?? null, environment: current.environment ?? status.environment ?? null, ref: refOf(current, status) });
+      }
+    } catch (error) {
+      if (error instanceof KubectlProblem) {
+        finished.push(watch.id);
+        events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-${current.target.context ?? 'current'}-${error.reason}`, detail: kubectlNotice(current, error) });
+      } else if (lostAccess(error)) {
+        finished.push(watch.id);
+        events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-access`, detail: `reply-waiter lost access to ${providerNames[current.provider]} (${error.message}). This deploy won't wake the session; tell the person once, then carry on.` });
+      } else {
+        tools.onError?.(error, current);
+      }
+    }
+  }
+  return { events, finished };
+}
+
+const eventBase = watch => ({
+  session: watch.session,
+  watch: watch.id,
+  provider: watch.provider,
+  environment: watch.environment ?? null,
+  ref: refOf(watch, {}),
+  detail: null,
+  url: null,
+});
+
+const refOf = (watch, status) =>
+  shortSha(watch.sha ?? status.sha) ??
+  status.ref ??
+  watch.target.promotion ??
+  watch.target.deployment ??
+  (watch.target.name ? `${watch.target.kind ?? 'kustomization'}/${watch.target.name}` : null) ??
+  (watch.merge ? `${watch.merge.repo}#${watch.merge.pull}` : 'the latest change');
+
+export function deployMode(profile, outcome) {
+  if (outcome === 'notice') {
+    return 'wake';
+  }
+  if (outcome === 'gave-up') {
+    return 'off';
+  }
+  const chosen = modeFor(profile, 'deploy') ?? 'wake';
+  return outcome === 'failed' && chosen !== 'off' ? 'wake' : chosen;
+}
+
+export const deployLine = event => {
+  if (event.outcome === 'notice') {
+    return `- ${event.detail}`;
+  }
+  const verb = { failed: 'failed', succeeded: 'finished', 'gave-up': 'still had no result after 2 hours' }[event.outcome];
+  const where = [providerNames[event.provider], event.url].filter(Boolean).join(', ');
+  return `- ${event.environment ? `${event.environment} ` : ''}deploy of ${event.ref} ${verb}${event.detail && event.outcome !== 'gave-up' ? `: ${event.detail}` : ''} (${where})`;
+};
+
+export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/deploy-watcher.mjs mute deploy. Failed deploys still wake unless deploy is off.';
+
+export function wakeMessage(events, profile = null) {
+  if (events.length === 0) {
+    return null;
+  }
+  const notices = events.filter(event => event.outcome === 'notice').filter((event, index, all) => all.findIndex(other => other.key === event.key) === index);
+  const results = events.filter(event => event.outcome !== 'notice');
+  const anyFailed = results.some(event => event.outcome === 'failed');
+  return [
+    ...(results.length > 0 ? ['Deploys this session started or is waiting on:', ...results.map(deployLine)] : []),
+    ...notices.map(deployLine),
+    ...(anyFailed ? ['Read the failed deploy\'s logs and fix it if it comes from this work.'] : results.length > 0 ? ['Carry on with the work that was waiting on this deploy.'] : []),
+    ...(profile && results.length > 0 ? [muteHint] : []),
+  ].join('\n');
+}
+
+const digestEntry = event => ({ kind: 'deploy', key: `${event.provider}:${event.ref}`, summary: deployLine(event).slice(2) });
+
+export function deliver({ events, store, session, profile, now, waitMs = unreadAfterMs }) {
+  const own = [];
+  for (const event of events) {
+    if (event.outcome === 'notice' && !claimNotice(store, event.session, event.key)) {
+      continue;
+    }
+    const mode = deployMode(profile, event.outcome);
+    if (mode === 'off') {
+      recordOff(store.dir, [digestEntry(event)], now);
+    } else if (mode === 'batch') {
+      store.box.add('batch', event.session, { deploys: [event] }, now);
+    } else if (event.session === session) {
+      own.push(event);
+    } else {
+      store.box.add('pending', event.session, { deploys: [event] }, now);
+    }
+  }
+  return [...own, ...takeOwn(store, session, now, waitMs)];
+}
+
+const takeOwn = (store, session, now, waitMs = unreadAfterMs) => [
+  ...(store.box.take('pending', session)?.deploys ?? []),
+  ...store.box.takeDue('batch', session, { now, waitMs }).deploys,
+];
+
+const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function runWatcher({ session, store, profile = null, tools, pollMs = defaultPollSeconds * 1000, pid = process.pid, clock = Date.now, pause = pauseFor, waitEveryMs = waiterEveryMs }) {
+  const at = () => new Date(clock()).toISOString();
+  const message = events => wakeMessage(events, profile);
+  const held = [...(store.box.take('pending', session)?.deploys ?? []), ...(store.box.take('batch', session)?.deploys ?? [])];
+  if (held.length > 0) {
+    return { message: message(held), role: 'held' };
+  }
+  const ownWatches = () => store.watches().some(watch => watch.session === session);
+  if (store.watches().length === 0) {
+    return { message: null, role: 'idle' };
+  }
+  let polling = claimLock(store.sharedLock, pid);
+  let waiting = false;
+  if (!polling) {
+    if (!ownWatches()) {
+      return { message: null, role: 'idle' };
+    }
+    if (!claimLock(store.sessionLock(session), pid)) {
+      return { message: null, role: 'duplicate' };
+    }
+    waiting = true;
+  }
+  const stopAt = clock() + giveUpAfterMs + pollMs;
+  try {
+    while (clock() < stopAt) {
+      polling ||= claimLock(store.sharedLock, pid);
+      if (polling) {
+        const { events, finished } = await pollWatches({ store, tools, now: at() });
+        const mine = deliver({ events, store, session, profile, now: at() });
+        finished.forEach(id => store.removeWatch(id));
+        if (mine.length > 0) {
+          return { message: message(mine), role: 'poller' };
+        }
+        if (store.watches().length === 0) {
+          return { message: null, role: 'poller' };
+        }
+        await pause(pollMs);
+      } else {
+        const mine = takeOwn(store, session, at());
+        if (mine.length > 0) {
+          return { message: message(mine), role: 'waiter' };
+        }
+        if (!ownWatches()) {
+          const late = takeOwn(store, session, at());
+          return { message: late.length > 0 ? message(late) : null, role: 'waiter' };
+        }
+        await pause(waitEveryMs);
+      }
+    }
+    return { message: null, role: polling ? 'poller' : 'waiter' };
+  } finally {
+    if (polling) {
+      releaseLock(store.sharedLock, pid);
+    }
+    if (waiting) {
+      releaseLock(store.sessionLock(session), pid);
+    }
+  }
+}
+
+const runsAsScript = isMainModule(import.meta.url);
+
+if (runsAsScript && process.argv[2] === 'mute') {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
+}
+
+if (runsAsScript && process.argv[2] === 'digest') {
+  const lines = digestLines(stateDir());
+  process.stdout.write(`${lines.length > 0 ? lines.join('\n') : 'Nothing was switched off in the last 7 days.'}\n`);
+  process.exit(0);
+}
+
+if (runsAsScript && process.argv[2] === 'post') {
+  const input = readHookInput();
+  const store = deployStore(stateDir());
+  const { watches, notices } = watchesFromInput(input, { config: readConfig() });
+  watches.forEach(watch => store.saveWatch(watch));
+  const fresh = notices.filter(notice => claimNotice(store, input.session_id ?? 'session', notice.key));
+  if (fresh.length > 0) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: fresh.map(notice => notice.text).join('\n\n') } }));
+  }
+  process.exit(0);
+}
+
+if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
+  const reporter = errorReporter({ hook: 'deploy-watcher' });
+  reportUncaught(reporter);
+  const input = readHookInput();
+  const config = readConfig();
+  fs.mkdirSync(stateDir(), { recursive: true });
+  const outcome = await runWatcher({
+    session: input.session_id ?? 'session',
+    store: deployStore(stateDir()),
+    profile: readProfile(),
+    pollMs: config.pollSeconds * 1000,
+    tools: {
+      gh: makeGhJson(),
+      kubectl: makeKubectl(),
+      fetchImpl: fetch,
+      credentialFor: rememberedCredentials(),
+      onError: (error, watch) => reporter.reportOnce(`${watch.provider}:${error.message}`, error, { service: watch.provider }),
+    },
+  });
+  if (outcome.message) {
+    wakeSession(outcome.message);
+  }
+}
