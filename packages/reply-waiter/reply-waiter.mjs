@@ -21,6 +21,7 @@ import { atlassianComment, atlassianCredential, atlassianService, confluenceRepl
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
+import { amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -331,6 +332,10 @@ export function postedComment(input) {
     }
     if (isDiscordPostCommand(command)) {
       return discordComment(input);
+    }
+    const amadan = amadanPost({ command, output: input.tool_response, session: input.session_id, cwd: input.cwd });
+    if (amadan) {
+      return amadan;
     }
     return gitlabComment(input);
   }
@@ -871,7 +876,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names };
+const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names, ...amadanServices.names };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -883,7 +888,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', discord: 'Discord', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names };
+const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', discord: 'Discord', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names, ...amadanServices.names };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -899,6 +904,7 @@ const credentialSource = {
   confluence: { read: atlassianCredential },
   drive: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
   ...microsoftServices.credentials,
+  ...amadanServices.credentials,
 };
 
 export function keychainSecret(service, run = execFileSync) {
@@ -961,6 +967,7 @@ const keyHelp = {
   discord:
     'No Discord bot token: set DISCORD_BOT_TOKEN or save a bot token in Keychain as reply-waiter-discord; the bot needs View Channel and Read Message History in the channel and the Message Content intent',
   ...microsoftServices.help,
+  ...amadanServices.help,
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -1060,7 +1067,11 @@ export async function runThreadHook({
   now = Date.now,
   credentialFor = serviceCredential,
   fetchActivity = (polled, credential) =>
-    polled.service === 'gitlab' ? gitlabActivity(polled, credential) : repliesFor(polled, credential).then(replies => ({ replies })),
+    polled.service === 'gitlab'
+      ? gitlabActivity(polled, credential)
+      : polled.service === 'amadan'
+        ? amadanActivity(polled)
+        : repliesFor(polled, credential).then(replies => ({ replies })),
   agentCommentIds = readAgentComments,
   pause = pauseFor,
   pid = process.pid,
@@ -1100,22 +1111,27 @@ export async function runThreadHook({
   if (watches.length === 0) {
     return null;
   }
-  const followGitlab = (watch, activity) => {
-    const key = mergeKey(watch.thread);
-    const found = gitlabEvents({ activity, seenDiscussions: watch.discussions, ciSeen: store.json.readJson('gitlab-ci', key, null) });
+  const eventSources = {
+    gitlab: { key: mergeKey, find: gitlabEvents },
+    amadan: { key: amadanCiKey, find: amadanEvents },
+  };
+  const followEvents = (watch, activity) => {
+    const { service } = watch.thread;
+    const key = eventSources[service].key(watch.thread);
+    const found = eventSources[service].find({ activity, seenDiscussions: watch.discussions, ciSeen: store.json.readJson(`${service}-ci`, key, null) });
     if (JSON.stringify(found.discussions) !== JSON.stringify(watch.discussions ?? null)) {
       watch.discussions = found.discussions;
       store.json.writeJson('watch', watch.id, watch);
     }
     if (found.ci) {
-      store.json.writeJson('gitlab-ci', key, found.ci);
+      store.json.writeJson(`${service}-ci`, key, found.ci);
     }
     const wakeNow = [];
     for (const event of found.events) {
-      if (event.kind === 'green' && !claimDecision(store.markers, `gitlab-green-${key}-${event.head}`)) {
+      if (event.head && !claimDecision(store.markers, `${service}-${event.kind}-${key}-${event.head}`)) {
         continue;
       }
-      const reply = { id: event.id, kind: event.kind, author: 'GitLab', body: event.text };
+      const reply = { id: event.id, kind: event.kind, author: serviceName[service], body: event.text };
       const mode = modeFor(profile, event.kind) ?? defaultEventMode(event.kind);
       if (mode === 'off') {
         recordOff(store.dir, [{ kind: event.kind, key: watch.thread.where, summary: event.text }], new Date(now()).toISOString());
@@ -1135,7 +1151,7 @@ export async function runThreadHook({
       if (reply) {
         return { reply };
       }
-      return watch.thread.service === 'gitlab' ? followGitlab(watch, activity) : null;
+      return watch.thread.service in eventSources ? followEvents(watch, activity) : null;
     } catch (error) {
       if (lostAccess(error)) {
         return 'lost';

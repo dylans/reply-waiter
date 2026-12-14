@@ -27,6 +27,7 @@
     "microsoft-graph.mjs",
     "microsoft-sign-in.mjs",
     "drive-comments.mjs",
+    "amadan-source.mjs",
     "*.example.json",
     "wake-engine/*.mjs",
     "wake-engine/README.md",

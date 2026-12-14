@@ -2,7 +2,7 @@
 
 Hooks that bring a coding agent back when a person answers it:
 
-- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion, GitLab, Jira or Confluence.
+- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion, GitLab, Amadan, Jira or Confluence.
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 - **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
@@ -70,6 +70,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | Jira and Confluence | `reply-waiter-atlassian` | `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` | id.atlassian.com/manage-profile/security/api-tokens → Create API token, named `Claude reply waiter (<your machine>)`. The hook signs in with your Atlassian email and that token, so the Keychain item holds both as `you@example.com:<token>`. Use **Create API token**, not the scoped kind: a scoped token answers only through `api.atlassian.com`, which the hook reaches only when the tool gave a cloud id. |
 | Discord | `reply-waiter-discord` | `DISCORD_BOT_TOKEN` | discord.com/developers/applications → your app → Bot → Reset Token, and turn on **Message Content Intent** on the same page. Invite the bot to the server with **View Channels** and **Read Message History**, and make sure it can see the channels and private threads the agent posts in. |
 | Microsoft Teams, Outlook and SharePoint | `reply-waiter-microsoft` | `MICROSOFT_REPLY_WAITER` | Your own Microsoft Entra app, signed in once with `node microsoft-sign-in.mjs`. See [Microsoft Teams, Outlook and SharePoint](#microsoft-teams-outlook-and-sharepoint). Many organizations need an admin to approve the app. |
+| Amadan | none | `AMADAN_HUB` picks the hub | Nothing extra: the hook runs the `amadan` CLI, which uses the agent's own sign-in (`amadan agent connect`) or yours (`amadan auth login`). See [Amadan](#amadan). |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -94,6 +95,33 @@ On a merge request the waiter also reports, like the GitHub watcher:
 - a discussion resolved or unresolved since the last check (`thread`): every discussion on your own merge requests, and only your own discussion on someone else's. GitLab's discussions API already carries each note's resolved state, so this costs no extra call and has no option.
 
 Without a profile, `green` wakes the session and `thread` waits for the end of the turn (the `Stop` entry delivers it), or 30 minutes at most. With a profile, the preset or your overrides decide, `off` goes into the digest, and a wake ends with a `node ~/.claude/hooks/reply-waiter.mjs mute <kind>` line. Replies themselves always wake. After a `green` or `thread` wake the merge request stays watched: the next hook run picks the wait up again.
+
+### Amadan
+
+[Amadan](https://amadan.net/docs) has no pull requests: a branch carries its description, discussions, review requests and CI. The agent works through the `amadan` CLI in its shell, and the hook watches what it posted there:
+
+| The agent runs | The hook watches |
+|---|---|
+| `amadan discuss reply <ns>/<repo> <id> …` | that discussion |
+| `amadan discuss new <ns>/<repo> …` | the new discussion |
+| `amadan discuss verdict <ns>/<repo> <id> pending` (asking for another look) | that review |
+| `amadan branch review-request <ns>/<repo> <branch> …` | the branch: its discussions, its review verdicts and its CI |
+
+The hook only starts a watch when the CLI printed that the post went through (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`).
+
+What wakes the session:
+
+- a reply in a watched discussion, or on a watched branch a new reply or a new discussion (`reply`). Posts that carry this session's id in their agent block are the agent's own and never count. Tasks are discussions too, but a new task is not a reply.
+- a review verdict on the branch, approved or changes requested (`feedback`);
+- CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
+
+Without a profile, `feedback`, `attention` and `green` wake the session; with one, the preset or your overrides decide, as for GitLab. A reply ends the watch; after a verdict or CI wake the watch carries on.
+
+Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Without the CLI or a sign-in (`amadan auth whoami` fails), the hook says so once and does nothing else.
+
+**Self-hosted hubs.** When the watch starts, the hook asks `amadan hub` which hub the checkout means, which honors `AMADAN_HUB`, `amadan hub <url>` and the checkout's own setting. Every later read sets `AMADAN_HUB` to that hub, so a watch keeps reading the right server even when another session picks it up. Links in the wake point at the same hub.
+
+**Not covered.** Encrypted (`private_e2ee`) repos: the hub cannot read their discussions or CI, and the CLI has no read path for them yet, so their watches end on the first refusal. Releases: the CLI can create, edit, undo and withdraw a release, but has no documented way to list or read one, so nothing wakes on them. Amadan has no deploy concept, so there is no deploy provider.
 
 `security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
 
@@ -310,7 +338,7 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
 - Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, the Granola watcher applies `meeting`, and the deploy watcher applies `deploy`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, the Amadan waiter applies `feedback`, `attention` and `green`, the Granola watcher applies `meeting`, and the deploy watcher applies `deploy`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
@@ -488,6 +516,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
 - Microsoft Teams, Outlook and SharePoint have only run against recorded Graph and SharePoint responses. The SharePoint comments path is undocumented and was checked only against community reports. The endpoints, scopes and device code sign-in follow Microsoft's Graph and identity platform docs; a first real sign-in and reply will confirm them, and how Microsoft 365 MCP tools shape their responses varies by server.
+- Amadan has only run against a stand-in CLI that answers with the JSON shapes and messages of the CLI's public source. The commands, `-json` reads and `ci status` exit codes follow amadan.net/docs; the success lines the hook looks for (`Replied to discussion 7.`) come from the CLI source, not the docs.
 - The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
 
 ## License
