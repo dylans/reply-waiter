@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { gitlabFetch } from './gitlab-fetch.mjs';
 
 export const defaultClaimHours = 4;
 
@@ -93,22 +94,23 @@ const githubClient = (target, token, fetchImpl) => {
 };
 
 const gitlabClient = (target, token, fetchImpl) => {
-  const headers = { 'private-token': token };
+  const call = (url, init) => gitlabFetch(url, token, fetchImpl, init);
+  const headers = {};
   const base = `${target.host}/api/v4/projects/${encodeURIComponent(target.project)}/merge_requests/${target.iid}/award_emoji`;
   return {
-    me: async () => (await send(fetchImpl, `${target.host}/api/v4/user`, { headers })).username,
+    me: async () => (await send(call, `${target.host}/api/v4/user`, { headers })).username,
     eyes: async () => {
       const all = [];
       for (let page = 1; ; page += 1) {
-        const batch = await send(fetchImpl, `${base}?per_page=100&page=${page}`, { headers });
+        const batch = await send(call, `${base}?per_page=100&page=${page}`, { headers });
         all.push(...batch);
         if (batch.length < 100) {
           return gitlabEyes(all);
         }
       }
     },
-    add: () => send(fetchImpl, base, { method: 'POST', headers, body: { name: 'eyes' } }),
-    remove: id => send(fetchImpl, `${base}/${id}`, { method: 'DELETE', headers }),
+    add: () => send(call, base, { method: 'POST', headers, body: { name: 'eyes' } }),
+    remove: id => send(call, `${base}/${id}`, { method: 'DELETE', headers }),
   };
 };
 

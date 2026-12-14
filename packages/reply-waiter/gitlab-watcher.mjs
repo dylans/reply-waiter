@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
 import {
@@ -70,8 +71,8 @@ export const hostToken = (host, env = process.env, readKeychain = keychainSecret
 
 const apiBase = project => `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
 
-export const gitlabFetch = (token, fetchImpl = fetch) => async url => {
-  const response = await fetchImpl(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30 * 1000) });
+export const gitlabReader = (token, fetchImpl = fetch) => async url => {
+  const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
     throw new Error(`GitLab answered ${response.status}`);
   }
@@ -210,7 +211,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
     if (!token) {
       continue;
     }
-    const get = gitlabFetch(token, fetchImpl);
+    const get = gitlabReader(token, fetchImpl);
     try {
       if (!logins.has(project.host)) {
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);

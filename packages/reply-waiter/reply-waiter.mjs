@@ -16,6 +16,7 @@ import {
   threadStore,
 } from './thread-routing.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { gitlabFetch } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
@@ -409,11 +410,7 @@ const gitlabNote = (note, discussionId, threadId) => ({
 
 const gitlabProject = thread => `${thread.host}/api/v4/projects/${encodeURIComponent(thread.project)}`;
 
-export async function gitlabFetch(url, token, fetchImpl = fetch) {
-  const send = headers => fetchImpl(url, { headers, signal: AbortSignal.timeout(30 * 1000) });
-  const bearer = await send({ authorization: `Bearer ${token}` });
-  return bearer.status === 401 ? send({ 'private-token': token }) : bearer;
-}
+export { gitlabFetch };
 
 export async function gitlabDiscussions(thread, token, fetchImpl = fetch) {
   const replies = [];

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { gitlabFetch } from './gitlab-fetch.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
 import {
   KubectlProblem,
@@ -262,13 +263,12 @@ async function resolveGithubMerge(merge, { gh }) {
   return { state: pull?.state === 'CLOSED' ? 'closed' : 'open' };
 }
 
-async function resolveGitlabMerge(merge, { fetchImpl, credentialFor }) {
+export async function resolveGitlabMerge(merge, { fetchImpl, credentialFor }) {
   const target = { host: merge.host, repo: merge.repo };
-  const headers = { 'private-token': credentialFor('gitlab', target) };
   const url = /^\d+$/.test(merge.pull)
     ? `${gitlabBase(target)}/merge_requests/${merge.pull}`
     : `${gitlabBase(target)}/merge_requests?${new URLSearchParams({ source_branch: merge.pull, order_by: 'updated_at', per_page: '1' })}`;
-  const response = await fetchImpl(url, { headers, signal: AbortSignal.timeout(30 * 1000) });
+  const response = await gitlabFetch(url, credentialFor('gitlab', target), fetchImpl);
   if (!response.ok) {
     throw new Error(`GitLab answered ${response.status}`);
   }
