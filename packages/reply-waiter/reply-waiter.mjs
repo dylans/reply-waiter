@@ -19,6 +19,7 @@ import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
+import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { claimDecision, digestSummary, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -262,6 +263,14 @@ const slackComment = input => {
   };
 };
 
+const discordComment = input =>
+  discordThread({
+    args: argsOf(input),
+    command: commandOf(input),
+    posted: firstObject(input.tool_response, isDiscordMessage),
+    link: firstMatch([input.tool_response], discordLink),
+  });
+
 const gmailMessage = input => {
   const sent = firstObject(
     input.tool_response,
@@ -315,6 +324,9 @@ export function postedComment(input) {
     if (driveCommentCommand.test(command)) {
       return driveCommentFromCommand(input);
     }
+    if (isDiscordPostCommand(command)) {
+      return discordComment(input);
+    }
     return gitlabComment(input);
   }
   if (figmaPostTool.test(tool)) {
@@ -322,6 +334,9 @@ export function postedComment(input) {
   }
   if (slackPostTool.test(tool)) {
     return slackComment(input);
+  }
+  if (discordPostTool.test(tool)) {
+    return discordComment(input);
   }
   if (gmailSendTool.test(tool)) {
     return gmailMessage(input);
@@ -665,6 +680,9 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'slack') {
     return slackReplies(thread, credential, fetchImpl);
   }
+  if (thread.service === 'discord') {
+    return discordReplies(thread, credential, fetchImpl);
+  }
   if (thread.service === 'gmail') {
     return gmailReplies(thread, credential, fetchImpl);
   }
@@ -845,7 +863,7 @@ export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = f
   return null;
 }
 
-const sourceName = { calendar: 'Google Calendar', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 
 export function changeMessage(change) {
   const who = change.actor ? ` by ${change.actor}` : '';
@@ -857,7 +875,7 @@ export function changeMessage(change) {
   ].filter(Boolean).join('\n');
 }
 
-const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
+const serviceName = { calendar: 'Google Calendar', confluence: 'Confluence', discord: 'Discord', drive: 'Google Drive', figma: 'Figma', gitlab: 'GitLab', gmail: 'Gmail', jira: 'Jira', linear: 'Linear', notion: 'Notion', slack: 'Slack' };
 const wakeServices = new Set(['linear', 'notion']);
 
 const credentialSource = {
@@ -866,6 +884,7 @@ const credentialSource = {
   gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
   figma: { env: 'FIGMA_TOKEN', keychain: 'reply-waiter-figma' },
   slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
+  discord: { env: 'DISCORD_BOT_TOKEN', keychain: 'reply-waiter-discord' },
   gmail: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
   calendar: { env: 'GOOGLE_REPLY_WAITER', keychain: 'reply-waiter-google' },
   jira: { read: atlassianCredential },
@@ -930,6 +949,8 @@ const keyHelp = {
     'No Google sign-in: run `node google-sign-in.mjs <client_secret.json>` from the reply-waiter folder once',
   slack:
     'No Slack token: set SLACK_TOKEN or save a user token with channels:history, groups:history, im:history and mpim:history in Keychain as reply-waiter-slack',
+  discord:
+    'No Discord bot token: set DISCORD_BOT_TOKEN or save a bot token in Keychain as reply-waiter-discord; the bot needs View Channel and Read Message History in the channel and the Message Content intent',
 };
 
 export function missingWakeSignInNotice(wakeUrl) {

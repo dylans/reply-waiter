@@ -26,7 +26,7 @@ Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems
 
 ### Nothing goes unread
 
-This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Jira and Confluence.
+This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Discord, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Jira and Confluence.
 
 - Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
@@ -47,7 +47,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs ~/.claude/hooks/
+cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -68,6 +68,7 @@ Each service needs one read-only token. Keep them in macOS Keychain, not in a do
 | Slack | `reply-waiter-slack` | `SLACK_TOKEN` | api.slack.com/apps → your app → OAuth & Permissions → a **user** token (`xoxp-`) with `channels:history`, `groups:history`, `im:history` and `mpim:history`. Your workspace may need an admin to approve the app. |
 | Gmail, Google Calendar, and Docs, Sheets and Slides comments | `reply-waiter-google` | `GOOGLE_REPLY_WAITER` | Google Cloud console → APIs & Services: enable the Gmail API, Google Calendar API and Google Drive API, then Credentials → Create OAuth client ID → **Desktop app**, and download its JSON. Run `node google-sign-in.mjs ~/Downloads/client_secret_….json` once; it opens Google's consent page for read-only Gmail metadata, Calendar events and Drive, and saves the result in Keychain with the scopes Google granted. A Workspace admin may have to allow the client. |
 | Jira and Confluence | `reply-waiter-atlassian` | `ATLASSIAN_EMAIL` and `ATLASSIAN_API_TOKEN` | id.atlassian.com/manage-profile/security/api-tokens → Create API token, named `Claude reply waiter (<your machine>)`. The hook signs in with your Atlassian email and that token, so the Keychain item holds both as `you@example.com:<token>`. Use **Create API token**, not the scoped kind: a scoped token answers only through `api.atlassian.com`, which the hook reaches only when the tool gave a cloud id. |
+| Discord | `reply-waiter-discord` | `DISCORD_BOT_TOKEN` | discord.com/developers/applications → your app → Bot → Reset Token, and turn on **Message Content Intent** on the same page. Invite the bot to the server with **View Channels** and **Read Message History**, and make sure it can see the channels and private threads the agent posts in. |
 | GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
@@ -79,6 +80,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-gitlab -l "GITLAB_TO
 security add-generic-password -U -a "$USER" -s reply-waiter-figma -l "FIGMA_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-slack -l "SLACK_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 security add-generic-password -U -a "$USER" -s reply-waiter-atlassian -l "Atlassian email:token (reply waiter)" -w "you@example.com:$(pbpaste)" && pbcopy </dev/null && echo saved
+security add-generic-password -U -a "$USER" -s reply-waiter-discord -l "DISCORD_BOT_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
 ### GitLab
@@ -120,6 +122,20 @@ The agent comments through an Atlassian MCP tool that adds, creates or replies t
 - **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and wakes on the first reply from someone else. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
 
 Jira and Confluence always poll; they don't go through a Wake server. Replies are the `reply` kind, so they wake under every preset.
+
+### Discord
+
+The agent posts through a Discord MCP tool that sends, posts or replies (reads, edits, deletes and reactions are skipped), or with `curl` or `fetch` that POSTs to `discord.com/api/v10/channels/<id>/messages`. A thread is a channel in Discord, so a post into a thread works the same way. The hook takes the message and channel ids from the response, or from a message link in it, and reads the channel with `GET /channels/<id>/messages?after=<message id>` every 30 seconds.
+
+What wakes the session, from anyone but the agent and never from a bot:
+
+- a reply to the agent's message (Discord's reply, which points at it);
+- a message that mentions the agent's bot or the user that posted the message;
+- in a thread channel, any message after the agent's.
+
+Other messages in a regular channel never wake it, so a busy channel stays quiet until someone answers the agent. A thread someone starts on the agent's message is a new channel the hook does not read; a reply or mention in the parent channel still wakes it. The hook asks Discord once per waiter who the bot is and what kind of channel it posted in. On a 429 it waits for Discord's `retry_after` and tries again. A 401, 403 or 404 ends the wait. Discord always polls.
+
+The bot needs View Channels and Read Message History in the channel, and the Message Content intent turned on in the developer portal; without the intent, Discord sends an empty text for any message that doesn't mention the bot, so the wake names who answered but not what they said.
 
 ### Gmail
 
@@ -166,7 +182,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs ~/.codex/hooks/
+cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
