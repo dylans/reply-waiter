@@ -64,18 +64,20 @@ function ciState(gh, repo, sha) {
 const includes = (values, text) => values.some((value) => value.toLowerCase() === text.toLowerCase());
 const pathMatches = (patterns, file) => patterns.some((pattern) => posix.matchesGlob(file, pattern));
 
-function reviewDecision({ rules, repo, pull, me, gh, previous, changes }) {
+function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) {
   const direct = pull.requested_reviewers?.some((user) => user.login?.toLowerCase() === me.toLowerCase()) ?? false;
   const teams = pull.requested_teams ?? [];
   const request = direct ? 'direct' : teams.length ? 'team' : 'none';
   const endpoint = `repos/${repo}/pulls/${pull.number}`;
-  let detail;
-  let files;
+  let { files } = diff;
   let ci;
   const stats = () => {
-    detail ??= pull.changed_files === undefined ? gh(endpoint)[0] : pull;
+    if (diff.stats) return diff.stats;
+    const detail = pull.changed_files === undefined ? gh(endpoint)[0] : pull;
     if (detail?.head?.sha !== pull.head.sha) throw new Error('PR head changed while reading the diff');
-    return detail;
+    const { additions, deletions, changed_files } = detail;
+    if (size(additions) && size(deletions) && size(changed_files)) diff.stats = { additions, deletions, changed_files };
+    return { additions, deletions, changed_files };
   };
   const matches = (when) => {
     if (when.repos && !includes(when.repos, repo)) return false;
@@ -98,6 +100,7 @@ function reviewDecision({ rules, repo, pull, me, gh, previous, changes }) {
         const expected = stats().changed_files;
         if (rows.length !== expected) throw new Error('Incomplete changed-file list');
         files = rows.flatMap((row) => (row.previous_filename ? [row.filename, row.previous_filename] : [row.filename]));
+        diff.files = files;
       }
       if (when.paths && !files.some((file) => pathMatches(when.paths, file))) return false;
       if (when.onlyPaths && (!files.length || !files.every((file) => pathMatches(when.onlyPaths, file)))) return false;
@@ -123,7 +126,7 @@ export function describeChanges(rangeCommits, ownCommits, base) {
   return { mergeOnly: false, reason: `${count}${merged} since your review` };
 }
 
-export function reviewFor({ config, gh, repo, pull, me, previous }) {
+export function reviewFor({ config, gh, repo, pull, me, previous, diff = {} }) {
   let comparison;
   const changes = () => {
     const base = pull.base?.ref ?? 'main';
@@ -134,6 +137,10 @@ export function reviewFor({ config, gh, repo, pull, me, previous }) {
     );
     return comparison;
   };
-  const decision = reviewDecision({ rules: config.reviewRules ?? [], repo, pull, me, gh, previous, changes });
-  return { decision, changes };
+  const inputs = { repo, pull, me, gh, previous, changes, diff };
+  try {
+    return { decision: reviewDecision({ ...inputs, rules: config.reviewRules ?? [] }), changes };
+  } catch (error) {
+    return { decision: reviewDecision({ ...inputs, rules: [] }), error, changes: () => ({ reason: 'new commits since your review' }) };
+  }
 }

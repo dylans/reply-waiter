@@ -417,7 +417,9 @@ Run a read-only check with the same account and configuration.
 reply-waiter review explain https://github.com/example/app/pull/42
 ```
 
-The output identifies the head, action and matching rule or exclusion. It describes eligibility independently of reminder timing. It never opens a browser, writes watcher state or claims a review. File, size, comparison and CI rules can require extra GitHub reads. An incomplete file list or unavailable CI result skips evaluation of that PR until the next poll.
+The output identifies the head, action and matching rule or exclusion. It describes eligibility independently of reminder timing. It never opens a browser, writes watcher state or claims a review. File, size, comparison and CI rules can require extra GitHub reads. The watcher caches file names and line counts while the head and base stay the same. It checks CI again for pending reviews and reminders.
+
+If the rules are invalid, the watcher reports the configuration error and uses the ordinary review queue. If a rule cannot read GitHub data, the ordinary review decision applies to that PR, even if a rule would otherwise have ignored it. The watcher reports the error once per PR and head during that run.
 
 Queued policy decisions stay in the local mailbox. Before delivery the watcher checks the live head and rule again and discards stale entries. Review messages identify the evaluated commit so the reviewer can check it before acting.
 

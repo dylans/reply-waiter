@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { check, deliver, explainReview, refreshReviews, wakeMessage } from '../github-watcher.mjs';
+import { check, deliver, explainReview, readConfig, refreshReviews, watcherConfig, wakeMessage } from '../github-watcher.mjs';
+import { errorReporter } from '../error-report.mjs';
 import { routingStore } from '../github-routing.mjs';
 import { reviewRules } from '../review-policy.mjs';
 
@@ -142,15 +143,15 @@ test('queued decisions expire when labels or the head change before delivery', a
   send(await poll());
   const share = store.takeBatch('s');
   const current = () => refreshReviews(structuredClone(share), { gh, config, me: 'reader', handled: {}, now });
-  assert.equal(current().toReview.length, 1);
+  assert.equal((await current()).toReview.length, 1);
   pull.labels = [{ name: 'skip' }];
-  assert.equal(current().toReview.length, 0);
+  assert.equal((await current()).toReview.length, 0);
   pull.labels = [];
   pull.head.sha = 'next';
-  assert.equal(current().toReview.length, 0);
+  assert.equal((await current()).toReview.length, 0);
 });
 
-test('missing file data skips that PR without blocking a different review', async () => {
+test('incomplete file data reports the affected head and preserves both reviews', async () => {
   const { config, gh, pull } = fixture([rule({ authors: ['author'], onlyPaths: ['docs/**'] }, 'ignore')]);
   const errors = [];
   pull.changed_files = 2;
@@ -160,14 +161,15 @@ test('missing file data skips that PR without blocking a different review', asyn
     me: 'reader',
     state: {},
     now: () => now,
-    onPolicyError: (message) => errors.push(message),
+    reporter: { reportOnce: (key, error) => errors.push([key, error.message]) },
     gh: (url) => (url.includes('/pulls?') ? [pull, other] : gh(url)),
   });
   assert.deepEqual(
     result.toReview.map((entry) => entry.pull.number),
-    [10],
+    [9, 10],
   );
-  assert.match(errors[0], /Incomplete changed-file list/);
+  assert.deepEqual(errors, [['review-policy:example/app#9@abc', 'Incomplete changed-file list']]);
+  assert.equal(result.toReview[0].decision.action, 'review');
 });
 
 test('no policy preserves an ordinary review wake with no extra API calls', async () => {
@@ -182,12 +184,77 @@ test('no policy preserves an ordinary review wake with no extra API calls', asyn
   ]);
 });
 
-test('one failed CI lookup does not launch an unverified review', async () => {
-  const { pull, config, gh } = fixture([rule({ ci: 'failure' }, 'notify')]);
-  const errors = [];
+function recordingReporter(events) {
+  return errorReporter({
+    hook: 'github-watcher',
+    env: { REPLY_WAITER_SENTRY_DSN: 'https://key@example.org/123' },
+    fetchImpl: async (_, { body }) => {
+      events.push(body);
+      return { ok: true };
+    },
+  });
+}
+
+test('invalid review rules leave shared config readable and the watcher uses the normal queue', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invalid-rules-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const file = path.join(dir, 'github.json');
+  fs.writeFileSync(file, JSON.stringify({ repos: [repo], reviewRules: [rule({ lables: ['skip'] }, 'ignore')] }));
+  assert.deepEqual(readConfig(file).repos, [repo]);
+  const events = [];
+  const config = await watcherConfig(file, null, recordingReporter(events));
+  assert.equal(events.length, 1);
+  assert.match(events[0], /invalid criterion lables/);
+  assert.deepEqual(config.reviewRules, []);
+  const result = await check({ config, gh: fixture([]).gh, state: {}, me: 'reader', now: () => now });
+  assert.equal(result.toReview.length, 1);
+  assert.equal(result.toReview[0].decision, undefined);
+});
+
+test('CI failures fall back to review and report once per head across queued and live reads', async () => {
+  const { pull, config, gh, send, store, poll } = fixture([rule({ ci: 'success' }, 'queue')]);
+  gh.graphql = () => ({ data: { repository: { object: { statusCheckRollup: { state: 'SUCCESS' } } } } });
+  send(await poll());
+  const events = [];
+  const reporter = recordingReporter(events);
   gh.graphql = () => ({ errors: [{ message: 'unavailable' }] });
-  const result = await check({ config, gh, state: {}, me: 'reader', now: () => now, onPolicyError: (error) => errors.push(error) });
-  assert.equal(result.toReview.length, 0);
-  assert.match(errors[0], /CI status unavailable/);
-  assert.equal(result.state.announcedHeads[repo + '#' + pull.number], undefined);
+  const queued = await refreshReviews(store.takeBatch('s'), { gh, config, reporter, me: 'reader', handled: {}, now });
+  assert.equal(queued.toReview[0].decision.action, 'review');
+  const run = () => check({ config, gh, state: {}, me: 'reader', now: () => now, reporter });
+  assert.equal((await run()).toReview[0].decision.action, 'review');
+  assert.equal(events.length, 1);
+  assert.match(events[0], /CI status unavailable/);
+  pull.head.sha = 'next';
+  await run();
+  assert.equal(events.length, 2);
+});
+
+test('unchanged announcements skip policy reads and reminders reuse only the current diff', async () => {
+  const { pull, config, gh, calls, routes } = fixture([rule({ minLines: 1, paths: ['src/**'], ci: 'success' }, 'notify')]);
+  routes['pulls/9'] = [{ ...pull, changed_files: 1, additions: 1, deletions: 0 }];
+  routes['pulls/9/files'] = [{ filename: 'src/app.js' }];
+  let checks = 0;
+  gh.graphql = () => {
+    checks++;
+    return { data: { repository: { object: { statusCheckRollup: { state: 'SUCCESS' } } } } };
+  };
+  const diffCache = new Map();
+  const run = (state, time = now) => check({ config, gh, state, diffCache, me: 'reader', now: () => time });
+  const reads = () => [
+    calls.filter((url) => url.endsWith('/pulls/9')).length,
+    calls.filter((url) => url.includes('/files?')).length,
+    checks,
+  ];
+  const first = await run({});
+  assert.equal(first.toReview[0].decision.action, 'notify');
+  const silent = await run(first.state);
+  assert.deepEqual(silent.toReview, []);
+  assert.deepEqual(reads(), [1, 1, 1]);
+  const later = '2026-12-10T12:31:00Z';
+  const reminder = await run(silent.state, later);
+  assert.equal(reminder.toReview.length, 1);
+  assert.deepEqual(reads(), [1, 1, 2]);
+  pull.head.sha = 'next';
+  await run(reminder.state, later);
+  assert.deepEqual(reads(), [2, 2, 3]);
 });

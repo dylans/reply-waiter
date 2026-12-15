@@ -67,12 +67,24 @@ export function readConfig(file = configPath(), profile = null) {
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     openReviewTabs: config.openReviewTabs === true,
     openReviewTabsQuietHours: config.openReviewTabsQuietHours ?? null,
-    reviewRules: reviewRules(config.reviewRules),
+    reviewRules: config.reviewRules,
     watchReviewQueue: config.watchReviewQueue ?? true,
     watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
     reviewClaimHours: config.reviewClaimHours ?? defaultClaimHours,
   };
+}
+
+export async function watcherConfig(file, profile, reporter) {
+  const config = readConfig(file, profile);
+  if (!config) return null;
+  try {
+    config.reviewRules = reviewRules(config.reviewRules);
+  } catch (error) {
+    await reporter.reportOnce('review-rules', error, { service: 'github' });
+    config.reviewRules = [];
+  }
+  return config;
 }
 
 export function makeGh(config, run = execFileSync) {
@@ -290,6 +302,7 @@ export function explainReview(target, { profile = readProfile(), config = readCo
   if (!match) throw new Error('Expected a GitHub pull request URL');
   const repo = config?.repos.find(item => item.toLowerCase() === match[1].toLowerCase());
   if (!repo || !config.watchReviewQueue) return 'ignore — repository or review queue disabled';
+  reviewRules(config.reviewRules);
   gh ??= makeGh(config);
   const me = gh('user')[0]?.login;
   const pull = gh(`repos/${repo}/pulls/${match[2]}`)[0];
@@ -311,16 +324,22 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now }) {
   if (activeBound(routingStore(stateDir()).bound(), now)[key]) return skip('bound to another watcher');
   const previous = lastReview(gh, repo, pull, me);
   if (previous === pull.head.sha) return skip('already reviewed');
-  const { decision } = reviewFor({ config, gh, repo, pull, me, previous });
+  const { decision, error } = reviewFor({ config, gh, repo, pull, me, previous });
   const rule = config.reviewRules?.find(item => item.name === decision.rule);
-  const why = rule ? `rule ${rule.name} matched ${JSON.stringify(rule.when)}` : 'no matching rule';
+  const why = error
+    ? `policy unavailable (${error.message}), using default`
+    : rule ? `rule ${rule.name} matched ${JSON.stringify(rule.when)}` : 'no matching rule';
   if (decision.action === 'ignore') return skip(why);
   if (reviewClaims(gh, repo, pull, me, now, config).length) return skip('another reviewer claimed this PR');
   if (modeFor(profile, 'review') === 'off' || (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull)))) return skip('profile muted this review');
-  return { ...decision, why };
+  return { ...decision, why, error };
 }
 
-export function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), onError = console.warn }) {
+const reportPolicyError = (reporter, key, sha, error) =>
+  reporter.reportOnce(`review-policy:${key}@${sha}`, error, { service: 'github' });
+
+export async function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), reporter }) {
+  const reports = [];
   const seen = new Set(share.toReview.filter(entry => !entry.queuedAt).map(entry => pullKey(entry.repo, entry.pull.number)));
   share.toReview = share.toReview.filter(entry => {
     if (!entry.decision || !entry.queuedAt) return true;
@@ -333,14 +352,18 @@ export function refreshReviews(share, { config, profile, gh, me, handled = readH
       const current = gh(`repos/${repo}/pulls/${pull.number}`)[0];
       if (pull.head.sha !== current?.head?.sha) return false;
       const latest = currentReview({ repo, pull: current, config, profile, gh, me, handled, now });
-      if (latest.action !== decision.action || latest.rule !== decision.rule) return false;
+      if (latest.error) {
+        reports.push(reportPolicyError(reporter, key, pull.head.sha, latest.error));
+        entry.decision = { action: latest.action, rule: latest.rule, direct: latest.direct };
+      } else if (latest.action !== decision.action || latest.rule !== decision.rule) return false;
       seen.add(key);
       return true;
     } catch (error) {
-      onError(`Skipping queued review of ${key}: ${error.message}`);
+      reports.push(reportPolicyError(reporter, key, pull.head.sha, error));
       return false;
     }
   });
+  await Promise.all(reports);
   return share;
 }
 
@@ -353,7 +376,7 @@ const reviewClaims = (gh, repo, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
-export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, onPolicyError = console.warn }) {
+export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
   const toReview = [];
   const attention = [];
@@ -365,7 +388,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     feedbackSeen: { ...state.feedbackSeen },
     announcedHeads: { ...state.announcedHeads },
     announcedAt: { ...state.announcedAt },
-    ...(config.reviewRules?.length ? { reviewActions: { ...state.reviewActions } } : {}),
+    ...(config.reviewRules?.length ? { reviewActions: { ...state.reviewActions }, reviewInputs: {} } : {}),
     attentionSeen: { ...state.attentionSeen },
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
@@ -378,6 +401,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const remindAfterMs = (config.remindMinutes ?? 30) * 60 * 1000;
   const announcedRecently = key =>
     Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
+  const hasCiRules = config.reviewRules?.some(rule => rule.when.ci);
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
   for (const repo of config.repos) {
     const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
@@ -448,14 +472,29 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (!reason) {
         continue;
       }
-      let review;
-      try {
-        review = reviewFor({ config, gh, repo, pull, me, previous: lastReviewed });
-      } catch (error) {
-        onPolicyError(`Skipping review of ${key}: ${error.message}`);
-        continue;
+      let diff;
+      if (nextState.reviewInputs) {
+        const inputs = [config.reviewRules, me, pull.head.sha, pull.base?.sha, pull.user.login, pull.user.type,
+          pull.labels?.map(label => label.name), pull.requested_reviewers?.map(user => user.login),
+          pull.requested_teams?.map(team => team.slug), lastReviewed];
+        const fingerprint = createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+        nextState.reviewInputs[key] = fingerprint;
+        if (state.reviewInputs?.[key] === fingerprint) {
+          const ignored = state.reviewActions?.[key] === 'ignore';
+          if (ignored && !hasCiRules) continue;
+          if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) continue;
+        }
+        diff = diffCache.get(key);
+        if (!diff || diff.head !== pull.head.sha || diff.base !== pull.base?.sha) {
+          diff = { head: pull.head.sha, base: pull.base?.sha };
+          diffCache.set(key, diff);
+        }
       }
-      const { decision, changes } = review;
+      const { decision, changes, error } = reviewFor({ config, gh, repo, pull, me, previous: lastReviewed, diff });
+      if (error) {
+        await reportPolicyError(reporter, key, pull.head.sha, error);
+        delete nextState.reviewInputs[key];
+      }
       const sameAction = !nextState.reviewActions || nextState.reviewActions[key] === decision.action;
       if (nextState.reviewActions) {
         nextState.reviewActions[key] = decision.action;
@@ -863,7 +902,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const profile = readProfile();
-  const found = readConfig(configPath(), profile);
+  const found = await watcherConfig(configPath(), profile, reporter);
   if (!found) {
     process.exit(0);
   }
@@ -880,7 +919,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
   const waiting = mergeShares(store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
   if (waiting.toReview.some(entry => entry.decision)) {
-    refreshReviews(waiting, { config: found, profile });
+    await refreshReviews(waiting, { config: found, profile, reporter });
   }
   if (!isEmptyShare(waiting)) {
     wakeSession(wakeMessage(waiting));
@@ -907,16 +946,17 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   try {
     const gh = makeGh(config);
     const me = gh('user')[0]?.login;
+    const diffCache = new Map();
     const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (me && Date.now() < giveUpAt) {
-      const result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview }).catch(error =>
+      const result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache }).catch(error =>
         reporter.reportOnce(`check:${error.message}`, error, { service: 'github' }).then(() => null),
       );
       if (result) {
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
         if (own.toReview.some(entry => entry.decision && entry.queuedAt)) {
-          refreshReviews(own, { config: found, profile, gh, me });
+          await refreshReviews(own, { config: found, profile, gh, me, reporter });
         }
         const wake = wakeMessage(own);
         const hint = profile && wake ? muteLine(own) : null;
