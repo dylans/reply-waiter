@@ -355,6 +355,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
+| `reviewRules` | Ordered rules for teammate PRs. The first match wins. See [Choosing what to review](#choosing-what-to-review). |
 | `openReviewTabs` | Open the GitHub `/changes` page when someone requests your review directly (default `false`). |
 | `openReviewTabsQuietHours` | Use `{"start":"23:30","end":"05:45","timeZone":"America/Phoenix"}` to silence tabs from 23:30 up to 05:45. Omit `timeZone` for local time. Omit or set to `null` for no quiet hours. Equal endpoints or an invalid range suppress all tabs. |
 | `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
@@ -366,7 +367,59 @@ The GitHub Stop hook in `settings.example.json` reads these options from `github
 
 Quiet hours discard the tab for that commit. Reminders cannot reopen it. The watcher skips CI and muted or batched reviews. If the PR is already claimed or handled, the watcher skips the tab for that commit, even after the claim expires. Opening a page never claims, comments on, approves or marks a PR reviewed. The watcher uses `open` on macOS, `xdg-open` on Linux and the Windows URL handler. If the browser command fails, the hook reports the error once through the configured error reporter and keeps the review link in the notification.
 
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+
+### Choosing what to review
+
+Add `reviewRules` to `~/.config/reply-waiter/github.json`. An empty list keeps the usual review queue. This example waits for green CI before asking the agent for a direct review, leaves large changes to a human and batches requests for a named team.
+
+```json
+{
+  "repos": ["example/app"],
+  "reviewRules": [
+    { "name": "Skip bots", "when": { "bot": true }, "action": "ignore" },
+    { "name": "Opt out", "when": { "labels": ["do-not-review"] }, "action": "ignore" },
+    { "name": "Docs only", "when": { "onlyPaths": ["docs/**", "*.md"] }, "action": "ignore" },
+    { "name": "Base merge", "when": { "mergeOnly": true }, "action": "ignore" },
+    { "name": "Large change", "when": { "minLines": 500 }, "action": "notify" },
+    { "name": "Ready for me", "when": { "requested": "direct", "ci": "success" }, "action": "review" },
+    { "name": "Team inbox", "when": { "teams": ["design"] }, "action": "queue" },
+    { "name": "Everything else", "when": {}, "action": "ignore" }
+  ]
+}
+```
+
+Each rule needs a unique name. Every condition in `when` must match. A list accepts any listed value. The first matching rule decides what happens. Without a match the watcher follows its normal review behavior, so end with an empty `when` to set a different default.
+
+| Action | What happens |
+|---|---|
+| `ignore` | Skip this review and its tab. The watcher reevaluates it on later polls, including when CI or labels change on the same commit. |
+| `notify` | Send a notice for a human. The message tells the agent to leave the review to the human. |
+| `queue` | Batch the review for the next turn end or the existing unread timeout. No browser tab opens. |
+| `review` | Wake the agent for review. Its existing instructions still govern what it may do. |
+
+The watcher never submits a review or changes GitHub permissions. Drafts, your own PRs, ignored authors and already reviewed or handled heads still stay out. A profile can mute or batch reviews. Review claims and bindings still apply. Browser tabs require a separate `openReviewTabs` opt-in and a direct request.
+
+| Condition | Match |
+|---|---|
+| `repos`, `authors`, `labels` | Lists of repository names, author logins or label names. Matching ignores case. |
+| `bot` | Boolean for a GitHub bot account or a login ending in `[bot]`. |
+| `requested` | `direct` for the signed-in account, `team` for any team request without a direct request to you, or `none` for neither. |
+| `teams` | List of requested team slugs. Specify your team explicitly. The watcher does not fetch your memberships. |
+| `paths`, `onlyPaths` | At least one changed path, or every changed path, must match the listed Node path globs. Use forward slashes. Include both sides of a rename and match hidden directories explicitly. |
+| `minLines`, `maxLines` | Inclusive bounds on additions plus deletions. |
+| `ci` | GitHub’s commit status rollup, mapped to `success`, `pending`, `failure` or `none` (no checks). |
+| `reviewed`, `mergeOnly` | Boolean for a prior submitted review by you, or for only merge commits added to the PR since that review. |
+
+Run a read-only check with the same account and configuration.
+
+```sh
+reply-waiter review explain https://github.com/example/app/pull/42
+```
+
+The output identifies the head, action and matching rule or exclusion. It describes eligibility independently of reminder timing. It never opens a browser, writes watcher state or claims a review. File, size, comparison and CI rules can require extra GitHub reads. An incomplete file list or unavailable CI result skips evaluation of that PR until the next poll.
+
+Queued policy decisions stay in the local mailbox. Before delivery the watcher checks the live head and rule again and discards stale entries. Review messages identify the evaluated commit so the reviewer can check it before acting.
 
 ## Granola: meeting notes that match your filters
 
@@ -464,7 +517,7 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## GitLab: merge requests, issues and pipelines in projects you work on
 
