@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.12.0
+
+### Minor Changes
+
+- 0a80ab5: Show failing or cancelled checks and run links when GitHub removes a pull request from the merge queue. Include verified batch members and earlier failures when available.
+
 ## 0.11.0
 
 ### Minor Changes
