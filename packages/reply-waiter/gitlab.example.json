@@ -11,6 +11,7 @@
       "mineOnly": true
     }
   ],
+  "reviewRules": [],
   "ignoreAuthors": [
     "alerts-bot"
   ],
