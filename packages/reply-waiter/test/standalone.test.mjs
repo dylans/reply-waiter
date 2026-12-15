@@ -34,6 +34,7 @@ test('the hooks run from a plain copy of their files and the engine folder, with
   const env = {
     REPLY_WAITER_STATE_DIR: state,
     REPLY_WAITER_GITHUB_CONFIG: path.join(state, 'missing.json'),
+    REPLY_WAITER_SLACK_CONFIG: path.join(state, 'missing.json'),
     REPLY_WAITER_GRANOLA_CONFIG: path.join(state, 'missing.json'),
     REPLY_WAITER_PROFILE: path.join(state, 'profile.json'),
   };
@@ -43,6 +44,8 @@ test('the hooks run from a plain copy of their files and the engine folder, with
   assert.match(digest.stdout, /Nothing was switched off/);
   const replyWaiter = await run(path.join(folder, 'reply-waiter.mjs'), [], JSON.stringify({ session_id: 's1', tool_name: 'Bash', tool_input: { command: 'ls' } }), env);
   assert.equal(replyWaiter.code, 0, replyWaiter.stderr);
+  const slack = await run(path.join(folder, 'slack-watcher.mjs'), [], '{}', env);
+  assert.equal(slack.code, 0, slack.stderr);
   const granola = await run(path.join(folder, 'granola-watcher.mjs'), [], '{}', env);
   assert.equal(granola.code, 0, granola.stderr);
   const codex = await run(path.join(folder, 'codex-reply-waiter.mjs'), ['stop'], JSON.stringify({ session_id: 's1' }), env);

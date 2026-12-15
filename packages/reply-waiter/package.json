@@ -19,6 +19,7 @@
     "review-claims.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
+    "slack-watcher.mjs",
     "sentry-watcher.mjs",
     "gitlab-watcher.mjs",
     "gitlab-review.mjs",

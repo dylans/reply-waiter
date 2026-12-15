@@ -1,0 +1,12 @@
+{
+  "ownerUserId": "U0123456789",
+  "channels": ["C0123456789"],
+  "folder": "~/code/app",
+  "folders": {
+    "C0123456789": "~/code/app",
+    "self": "~/code/notes"
+  },
+  "includeDMs": false,
+  "maxRequestAgeHours": 24,
+  "pollSeconds": 120
+}
