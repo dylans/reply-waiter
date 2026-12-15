@@ -9,7 +9,7 @@ import { runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'review-claims.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'peer-messages.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'presets.mjs', 'granola-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'peer-messages.mjs'];
 
 export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
 
@@ -76,14 +76,17 @@ export const githubUser = (file = process.env.REPLY_WAITER_GITHUB_CONFIG ?? path
 if (isMainModule(import.meta.url)) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command === 'review') {
+    if (command === 'review' && args[0] === 'explain') {
+      const { explainReview } = await import('./github-watcher.mjs');
+      process.stdout.write(`${explainReview(args[1])}\n`);
+    } else if (command === 'review') {
       process.stdout.write(`${await runReview(args, { ghUser: githubUser() })}\n`);
     } else if (command === 'send') {
       process.stdout.write(`${runSend(args)}\n`);
     } else if (command === 'install') {
       process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
     } else {
-      throw new Error(`${usage}\n${reviewUsage}\n${sendUsage}`);
+      throw new Error(`${usage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}`);
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

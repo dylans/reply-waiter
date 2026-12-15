@@ -118,3 +118,22 @@ test('the installed thread matcher accepts supported comment tools and shell cal
   }
   assert.doesNotMatch('mcp__unrelated__read', matcher);
 });
+
+test('review explain runs through the CLI without changing the watcher state', async () => {
+  const dir = tempDir('review-preview-');
+  const file = path.join(dir, 'github.json');
+  fs.writeFileSync(file, JSON.stringify({ repos: ['example/app'], reviewRules: [{ name: 'docs', when: { labels: ['docs'] }, action: 'ignore' }] }));
+  const gh = path.join(dir, 'gh');
+  fs.writeFileSync(gh, `#!${process.execPath}
+const route = process.argv.at(-1);
+const data = route === 'user' ? {login: 'reader'} : route.endsWith('pulls/9') ? {
+  number: 9, head: {sha: 'abc'}, user: { login: 'author' }, labels: [{ name: 'docs' }], state: 'open'
+} : [];
+console.log(JSON.stringify([data]));
+`, { mode: 0o755 });
+  const env = { HOME: dir, PATH: dir, REPLY_WAITER_GITHUB_CONFIG: file, REPLY_WAITER_STATE_DIR: dir };
+  const result = await runCli(['review', 'explain', 'https://github.com/example/app/pull/9'], { env });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /example\/app#9@abc ignore .*rule docs matched/);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['gh', 'github.json']);
+});
