@@ -108,3 +108,13 @@ test('every hook file reaches the engine by the relative path ./wake-engine/inde
     }
   }
 });
+
+test('the installed thread matcher accepts supported comment tools and shell calls', () => {
+  const { hooks } = JSON.parse(settingsSnippet(defaultHooksDir()));
+  const thread = hooks.PostToolUse.find(entry => entry.hooks.some(hook => hook.command.endsWith('/reply-waiter.mjs"')));
+  const matcher = new RegExp(thread.matcher);
+  for (const tool of ['mcp__linear__save_comment', 'mcp__teams__send', 'mcp__sharepoint__comment', 'mcp__outlook__send', 'Bash']) {
+    assert.match(tool, matcher);
+  }
+  assert.doesNotMatch('mcp__unrelated__read', matcher);
+});

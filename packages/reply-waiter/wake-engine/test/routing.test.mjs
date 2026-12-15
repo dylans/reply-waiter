@@ -8,6 +8,7 @@ import {
   expireClaims,
   handOff,
   isLive,
+  insideFolder,
   isOverdue,
   mailbox,
   overdueItems,
@@ -107,4 +108,13 @@ test('the takeover timer is due at the threshold and skips items already decided
     overdueItems(items, now, { at: item => item.assignedAt, done: item => item.decided }).map(item => item.id),
     [1],
   );
+});
+
+test('folder matching includes descendants of the filesystem root and excludes sibling prefixes', () => {
+  const root = path.parse(process.cwd()).root;
+  const project = path.join(root, 'app');
+  assert.equal(insideFolder(project, root), true);
+  assert.equal(insideFolder(project, project), true);
+  assert.equal(insideFolder(path.join(root, 'application'), project), false);
+  assert.equal(insideFolder(path.join(project, '..', 'elsewhere'), project), false);
 });
