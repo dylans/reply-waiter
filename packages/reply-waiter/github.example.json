@@ -8,5 +8,6 @@
   ],
   "ignoreCommenters": [],
   "openReviewTabs": false,
+  "reviewTabQuietHours": null,
   "pollSeconds": 300
 }
