@@ -21,6 +21,7 @@
     "granola-watcher.mjs",
     "sentry-watcher.mjs",
     "gitlab-watcher.mjs",
+    "gitlab-review.mjs",
     "gitlab-fetch.mjs",
     "google-sign-in.mjs",
     "deploy-watcher.mjs",

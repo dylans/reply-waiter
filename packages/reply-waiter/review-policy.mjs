@@ -23,7 +23,21 @@ const criteria = {
   mergeOnly: boolean,
 };
 
-export function reviewRules(rules = []) {
+const gitlabCriteria = {
+  repos: list,
+  authors: list,
+  labels: list,
+  requested: choices('direct', 'none'),
+  draft: boolean,
+  paths: list,
+  onlyPaths: list,
+  minLines: size,
+  maxLines: size,
+  ci: criteria.ci,
+};
+
+export function reviewRules(rules = [], provider = 'github') {
+  const supported = provider === 'gitlab' ? gitlabCriteria : criteria;
   if (!Array.isArray(rules)) throw new Error('reviewRules must be an array');
   const names = new Set();
   for (const [index, rule] of rules.entries()) {
@@ -38,7 +52,7 @@ export function reviewRules(rules = []) {
       if (!['name', 'action', 'when'].includes(key)) throw problem(`unknown field ${key}`);
     }
     for (const [key, value] of Object.entries(rule.when)) {
-      if (!Object.hasOwn(criteria, key) || !criteria[key](value)) throw problem(`invalid criterion ${key}`);
+      if (!Object.hasOwn(supported, key) || !supported[key](value)) throw problem(`invalid criterion ${key}`);
     }
   }
   return rules;
@@ -64,6 +78,23 @@ function ciState(gh, repo, sha) {
 const includes = (values, text) => values.some((value) => value.toLowerCase() === text.toLowerCase());
 const pathMatches = (patterns, file) => patterns.some((pattern) => posix.matchesGlob(file, pattern));
 
+export function matchesReview(when, { repo, author, labels, request }) {
+  if (when.repos && !includes(when.repos, repo)) return false;
+  if (when.authors && !includes(when.authors, author)) return false;
+  if (when.labels && !labels?.some((label) => includes(when.labels, label))) return false;
+  return !when.requested || when.requested === request;
+}
+
+export function matchesFiles(when, files) {
+  if (when.paths && !files.some((file) => pathMatches(when.paths, file))) return false;
+  return !when.onlyPaths || (files.length > 0 && files.every((file) => pathMatches(when.onlyPaths, file)));
+}
+
+export function matchesSize(when, lines) {
+  if (!size(lines)) throw new Error('Change size unavailable');
+  return lines >= (when.minLines ?? 0) && lines <= (when.maxLines ?? Infinity);
+}
+
 function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) {
   const direct = pull.requested_reviewers?.some((user) => user.login?.toLowerCase() === me.toLowerCase()) ?? false;
   const teams = pull.requested_teams ?? [];
@@ -80,19 +111,14 @@ function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) 
     return { additions, deletions, changed_files };
   };
   const matches = (when) => {
-    if (when.repos && !includes(when.repos, repo)) return false;
-    if (when.authors && !includes(when.authors, pull.user.login)) return false;
+    if (!matchesReview(when, { repo, author: pull.user?.login, labels: pull.labels?.map((label) => label.name), request })) return false;
     if (when.bot !== undefined && when.bot !== (pull.user.type === 'Bot' || /\[bot\]$/i.test(pull.user.login))) return false;
-    if (when.labels && !pull.labels?.some((label) => includes(when.labels, label.name))) return false;
-    if (when.requested && request !== when.requested) return false;
     if (when.teams && !teams.some((team) => includes(when.teams, team.slug))) return false;
     if (when.reviewed !== undefined && when.reviewed !== Boolean(previous)) return false;
     if (when.mergeOnly !== undefined && when.mergeOnly !== Boolean(previous && changes().mergeOnly)) return false;
     if (when.minLines !== undefined || when.maxLines !== undefined) {
       const { additions, deletions } = stats();
-      const lines = additions + deletions;
-      if (!size(lines)) throw new Error('PR size unavailable');
-      if (lines < (when.minLines ?? 0) || lines > (when.maxLines ?? Infinity)) return false;
+      if (!matchesSize(when, additions + deletions)) return false;
     }
     if (when.paths || when.onlyPaths) {
       if (!files) {
@@ -102,8 +128,7 @@ function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) 
         files = rows.flatMap((row) => (row.previous_filename ? [row.filename, row.previous_filename] : [row.filename]));
         diff.files = files;
       }
-      if (when.paths && !files.some((file) => pathMatches(when.paths, file))) return false;
-      if (when.onlyPaths && (!files.length || !files.every((file) => pathMatches(when.onlyPaths, file)))) return false;
+      if (!matchesFiles(when, files)) return false;
     }
     if (when.ci && (ci ??= ciState(gh, repo, pull.head.sha)) !== when.ci) return false;
     return true;

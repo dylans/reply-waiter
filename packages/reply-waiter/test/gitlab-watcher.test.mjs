@@ -284,3 +284,130 @@ test('ignored authors never wake, and a comment headline drops HTML', async () =
   fs.writeFileSync(file, JSON.stringify({ projects: [{ project: 'acme/web', folder: '/work/web' }], ignoreAuthors: ['Deploy-Bot'] }));
   assert.deepEqual(readConfig(file).ignoreAuthors, ['deploy-bot']);
 });
+
+const rule = (name, when, action) => ({ name, when, action });
+const opened = request(101, { created_at: fresh, sha: 'abc', labels: ['Docs'] });
+const asked = note(102, { system: true, body: 'requested review from @me' });
+const initial = { since, requests: {}, issues: [] };
+
+test('ignoring incoming reviews preserves feedback, own work, pipelines and issues', async () => {
+  const data = {
+    requests: [opened, request(2, { author: { username: 'me' } })],
+    notes: {
+      101: [asked, note(103, { system: true, body: 'marked this merge request as **ready**' }), note(104)],
+      2: [note(105, { system: true, body: 'requested changes' }), note(106, { system: true, body: 'approved this merge request' })],
+    },
+    pipelines: { 2: [{ id: 1, status: 'failed' }] },
+    issues: [{ iid: 3, created_at: fresh, author: { username: 'other' } }],
+  };
+  const rules = [rule('skip', {}, 'ignore')];
+  const result = await run(data, initial, { rules });
+  assert.deepEqual(kinds(result), ['comment !101', 'review !2', 'review !2', 'pipeline !2', 'issue #3']);
+  assert.deepEqual((await run(data, result.state, { rules })).events, []);
+  assert.deepEqual(await run(data, initial, { rules: [] }), await run(data, initial));
+});
+
+test('the first matching rule produces one human notification for a new direct request', async () => {
+  const rules = [
+    rule('other', { repos: ['other/web'], paths: ['**'] }, 'ignore'),
+    rule('direct', { repos: ['acme/web'], authors: ['Sam'], labels: ['docs'], requested: 'direct', draft: false }, 'notify'),
+    rule('default', {}, 'ignore'),
+  ];
+  const data = { requests: [opened], notes: { 101: [asked] } };
+  const result = await run(data, initial, { rules });
+  assert.deepEqual(kinds(result), ['review !101']);
+  assert.deepEqual(result.events[0].decision, { rule: 'direct', action: 'notify', sha: 'abc' });
+  assert.match(wakeMessage(result.events), /Human notification only. Do not review or act/);
+  assert.deepEqual((await run(data, initial, { rules, events: { ...allOn, review: false } })).events, []);
+  assert.deepEqual((await run(data, initial, { rules, ignoreAuthors: ['sam'] })).events, []);
+});
+
+test('queue respects profile mutes and batches until the timeout', async () => {
+  const rules = [rule('later', { requested: 'direct' }, 'queue')];
+  const { events } = await run({ requests: [{ ...opened, reviewers: [{ username: 'me' }] }] }, initial, { rules });
+  const store = gitlabStore(scratch());
+  store.saveSessions({ web: { seenAt: live, cwd: '/work/web' } });
+  const options = { events, config, store, session: 'web', now };
+  assert.deepEqual(deliver({ ...options, profile: { overrides: { opened: 'off' } } }), []);
+  assert.equal(store.box.take('batch', 'web'), null);
+  assert.deepEqual(deliver(options), []);
+  const due = deliver({ ...options, events: [], now: new Date(Date.parse(now) + 31 * 60000).toISOString() });
+  assert.equal(due.length, 1);
+  assert.equal(due[0].decision.action, 'queue');
+});
+
+const policyRun = async (rules, detail, pages = []) => {
+  const { get } = api({ requests: [opened] });
+  const errors = [];
+  const reads = [];
+  const result = await run({}, initial, {
+    rules,
+    get: async url => {
+      if (url.endsWith('/merge_requests/101')) {
+        reads.push(url);
+        return detail;
+      }
+      if (url.includes('/diffs?')) {
+        reads.push(url);
+        return pages[Number(new URL(url).searchParams.get('page')) - 1];
+      }
+      return get(url);
+    },
+    onError: (error, _, key) => errors.push([key, error.message]),
+  });
+  return { ...result, reads, errors };
+};
+
+test('path and line rules share paginated diffs, include former names and require the head pipeline', async () => {
+  const row = { new_path: 'docs/file', old_path: 'docs/file', diff: '@@ -1 +1 @@\n-before\n+after' };
+  const pages = [Array(100).fill(row), [{ ...row, old_path: 'src/file' }]];
+  const detail = { sha: 'abc', changes_count: '101', head_pipeline: { sha: 'abc', status: 'success' } };
+  const rules = [
+    rule('docs', { onlyPaths: ['docs/**'] }, 'ignore'),
+    rule('code', { ci: 'success', paths: ['src/**'], minLines: 202, maxLines: 202 }, 'review'),
+  ];
+  const result = await policyRun(rules, detail, pages);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.events[0].decision.action, 'review');
+  assert.equal(result.reads.length, 3);
+  assert.match(result.reads[2], /page=2$/);
+});
+
+test('missing policy data retains ordinary notifications and identifies the affected head', async () => {
+  const detail = { sha: 'abc', changes_count: '1' };
+  for (const [when, data, pages] of [
+    [{ ci: 'success' }, { ...detail, head_pipeline: { sha: 'old', status: 'success' } }],
+    [{ paths: ['**'] }, { ...detail, changes_count: '1000+' }],
+    [{ onlyPaths: ['**'] }, detail, [[]]],
+    [{ maxLines: 5 }, detail, [[{ old_path: 'a', new_path: 'a', too_large: true }]]],
+  ]) {
+    const result = await policyRun([rule('skip', when, 'ignore')], data, pages);
+    assert.equal(result.errors[0][0], '!101@abc');
+    assert.deepEqual(kinds(result), ['opened !101']);
+    assert.equal(result.events[0].decision, undefined);
+  }
+});
+
+test('dry run exposes invalid GitLab rules and preserves the normal event', async () => {
+  const file = path.join(scratch(), 'gitlab.json');
+  fs.writeFileSync(file, JSON.stringify({ projects: [project], reviewRules: [rule('bad', { requested: 'team' }, 'ignore')] }));
+  const fetchImpl = async url => ({
+    ok: true,
+    json: async () => (url.endsWith('/user') ? { username: 'me' } : url.includes('/merge_requests?') ? [opened] : []),
+  });
+  const result = await dryRun({ config: readConfig(file), now, tokenFor: () => 'token', fetchImpl });
+  assert.match(result.errors[0], /invalid criterion requested/);
+  assert.deepEqual(kinds(result), ['opened !101']);
+});
+
+test('draft rules apply to explicit requests without waking on draft creation', async () => {
+  const rules = [rule('draft', { draft: true }, 'notify'), rule('ready', {}, 'review')];
+  const requests = [{ ...opened, draft: true }];
+  const first = await run({ requests }, initial, { rules });
+  assert.deepEqual(first.events, []);
+  const second = await run({ requests, notes: { 101: [asked] } }, first.state, { rules });
+  assert.equal(second.events[0].decision.action, 'notify');
+  const message = wakeMessage([...second.events, event('comment')]);
+  assert.match(message, /Leave human notifications to the user/);
+  assert.match(message, /comment: opened by sam/);
+});

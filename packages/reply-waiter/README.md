@@ -542,7 +542,34 @@ Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defau
 
 To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
 
-Then copy `gitlab-watcher.mjs` with the same files as the Sentry watcher to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`.
+Then copy `gitlab-watcher.mjs`, `gitlab-review.mjs` and `review-policy.mjs` with the same files as the Sentry watcher to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`.
+
+### Choosing GitLab reviews
+
+Add `reviewRules` to `~/.config/reply-waiter/gitlab.json`. Omit it or use `[]` for the usual notifications. For example, to leave drafts to a human, prioritize direct requests, skip documentation-only changes and batch the rest, use the following rules.
+
+```json
+{
+  "projects": [{ "project": "example/app", "folder": "~/code/app" }],
+  "reviewRules": [
+    { "name": "Draft request", "when": { "draft": true }, "action": "notify" },
+    { "name": "For me", "when": { "requested": "direct" }, "action": "review" },
+    { "name": "Docs only", "when": { "onlyPaths": ["docs/**", "*.md"] }, "action": "ignore" },
+    { "name": "Other changes", "when": {}, "action": "queue" }
+  ]
+}
+```
+
+The first matching rule applies to a teammate's newly opened, ready or directly requested merge request. A match combines simultaneous review events for that merge request into one decision. Without a match, normal events pass through. Comments, approvals, requests for changes, issues, pipeline alerts and your own merge requests keep their usual behavior. Event switches, `mineOnly` and profile mutes still apply.
+
+Use the [GitHub rule syntax](#choosing-what-to-review) with these GitLab conditions.
+
+- `repos` matches the configured project path, `authors` matches usernames and `labels` matches label names. Use lists for all three.
+- `requested` is `direct` if you are a reviewer or just received a review request, otherwise `none`. `draft` is a boolean. Opening a draft alone still sends no event.
+- `paths`, `onlyPaths`, `minLines` and `maxLines` use the merge request diffs. Both names of a renamed file count. Line counts include additions and deletions.
+- `ci` checks the head pipeline at event time. Use `success`, `failure` (including canceled), `none` (absent or skipped) or `pending` for other statuses. A pipeline or label change alone does not replay a past review event.
+
+`review` asks the agent to review the current head, `notify` leaves it to a human, `queue` batches it and `ignore` skips it. The watcher only reads GitLab. Invalid rules or unavailable required data fall back to ordinary events. The dry run shows matched decisions for delivered events and reports errors.
 
 ## Deploy status: deploys a session started
 

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { gitlabReview } from './gitlab-review.mjs';
+import { reviewRules } from './review-policy.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -59,6 +61,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   const chosen = config.events ?? {};
   return {
     projects,
+    reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
     events: Object.fromEntries(eventKinds.map(kind => [kind, chosen[kind] !== false])),
     pollSeconds: config.pollSeconds ?? defaultPollSeconds,
@@ -109,7 +112,7 @@ const headline = body => {
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [] }) {
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
@@ -153,8 +156,14 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       failedPipeline: before?.failedPipeline ?? null,
     };
     if (state) {
+      const candidates = [];
+      const incoming = (kind, detail) => {
+        if (!events[kind]) return;
+        if (!rules.length || authoredByMe) raise(kind, ref, detail);
+        else if (!ignored(request.author)) candidates.push({ kind, ...ref, detail });
+      };
       if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request) && !ignored(request.author)) {
-        raise('opened', ref, `opened by ${request.author?.username ?? 'someone'}`);
+        incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
       for (const note of notes) {
         if (seenNotes.has(note.id) || note.author?.username === me || ignored(note.author) || (!before && !after(note.created_at, since))) {
@@ -165,12 +174,27 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         if (!note.system) {
           raise('comment', ref, `${who}: ${headline(body)}`);
         } else if (readyNote.test(body)) {
-          raise('ready', ref, `marked ready by ${who}`);
+          incoming('ready', `marked ready by ${who}`);
         } else if (reviewNote.test(body)) {
           raise('review', ref, `${who} ${headline(body)}`);
         } else if (me && reviewRequest.exec(body)?.[1].split(/[\s,]+/).includes(`@${me}`)) {
-          raise('review', ref, `${who} asked you to review`);
+          incoming('review', `${who} asked you to review`);
         }
+      }
+      if (candidates.length) {
+        const asked = candidates.find(event => event.kind === 'review');
+        let decision;
+        try {
+          decision = await gitlabReview({
+            rules, project: project.project, request, get, draft: isDraft(request),
+            direct: Boolean(asked) || usernamesOf(request.reviewers).includes(me),
+            url: `${base}/merge_requests/${request.iid}`,
+          });
+        } catch (error) {
+          await onError(error, project, `${ref.ref}@${request.sha}`);
+        }
+        if (!decision) found.push(...candidates);
+        else if (decision.action !== 'ignore') found.push({ ...(asked ?? candidates[0]), decision });
       }
       if (latest?.status === 'failed' && latest.id !== record.failedPipeline) {
         raise('pipeline', ref, `pipeline ${latest.id} failed${latest.ref ? ` on ${latest.ref}` : ''}${latest.web_url ? ` ${latest.web_url}` : ''}`);
@@ -203,10 +227,20 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   };
 }
 
-export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {} }) {
+async function configuredRules(config, onError) {
+  try {
+    return reviewRules(config.reviewRules, 'gitlab');
+  } catch (error) {
+    await onError(error, config.projects[0], 'review-rules');
+    return [];
+  }
+}
+
+export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, rules }) {
   const all = [];
   const nextState = { ...state };
   const logins = new Map();
+  rules ??= await configuredRules(config, onError);
   for (const project of config.projects) {
     const token = tokenFor(project.host);
     if (!token) {
@@ -218,7 +252,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       nextState[key] = result.state;
     } catch (error) {
@@ -256,7 +290,15 @@ export function routeEvents({ events, projects, sessions, now }) {
 
 const label = { opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
 
-const describe = event => `- ${event.project} ${event.ref} ${event.title} (${label[event.kind]}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
+const describe = event => {
+  const summary = `- ${event.project} ${event.ref} ${event.title} (${label[event.kind]}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
+  if (!event.decision) return summary;
+  const { action, rule, sha } = event.decision;
+  const instruction = action === 'notify'
+    ? 'Human notification only. Do not review or act.'
+    : 'Review only if this head is still current and the merge request is open and ready.';
+  return `${summary} [${action}, rule ${rule}, head ${sha}] ${instruction}`;
+};
 
 export function wakeMessage(events) {
   if (events.length === 0) {
@@ -265,7 +307,7 @@ export function wakeMessage(events) {
   return [
     `GitLab: ${events.length === 1 ? 'an update' : `${events.length} updates`} in a project this session works on:`,
     ...events.map(describe),
-    'Read each one and act on what needs you.',
+    events.some(event => event.decision) ? 'Leave human notifications to the user. Handle other updates under your existing instructions.' : 'Read each one and act on what needs you.',
   ].join('\n');
 }
 
@@ -300,7 +342,7 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
       off.push(event);
     } else {
       kept.push(event);
-      if (mode === 'batch') {
+      if (mode === 'batch' || event.decision?.action === 'queue') {
         batched.add(event);
       }
     }
@@ -408,6 +450,8 @@ if (isMainModule(import.meta.url)) {
     process.exit(0);
   }
   try {
+    const onError = (error, project, key) => reporter.reportOnce(`${projectKey(project)}:${key ?? error.message}`, error, { service: 'gitlab' });
+    const rules = await configuredRules(config, onError);
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const now = new Date().toISOString();
@@ -415,7 +459,8 @@ if (isMainModule(import.meta.url)) {
         config,
         state: store.state(),
         now,
-        onError: (error, project) => reporter.reportOnce(`${projectKey(project)}:${error.message}`, error, { service: 'gitlab' }),
+        rules,
+        onError,
       }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
       if (result) {
         store.saveState(result.state);
