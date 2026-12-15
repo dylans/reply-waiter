@@ -220,16 +220,21 @@ export function deliverCodexQueue({ session, store = peerStore(), runQueue = run
   if (messages.length === 0) {
     return 'nothing';
   }
-  const { status } = runQueue(queueArgs(session, frameMessages(messages, 'codex'), env));
-  if (status !== 0) {
-    store.restore(session, messages);
-    return 'failed';
+  let accepted = false;
+  try {
+    const { status } = runQueue(queueArgs(session, frameMessages(messages, 'codex'), env));
+    accepted = status === 0;
+    return accepted ? 'queued' : 'failed';
+  } finally {
+    if (!accepted) {
+      store.restore(session, messages);
+    }
   }
-  return 'queued';
 }
 
-export function codexPeerStop({ session, queue, store = peerStore(), profile = readProfile(), runQueue = runCodexQueue, env = process.env }) {
-  if ((modeFor(profile, 'peer') ?? 'wake') === 'off') {
+export function codexPeerStop({ session, queue, polling = false, store = peerStore(), profile = readProfile(), runQueue = runCodexQueue, env = process.env }) {
+  const mode = modeFor(profile, 'peer') ?? 'wake';
+  if (mode === 'off' || (polling && mode === 'batch')) {
     return null;
   }
   if (queue) {
@@ -378,6 +383,9 @@ if (isMainModule(import.meta.url)) {
   try {
     while (Date.now() < giveUpAt) {
       await pauseFor(everyMs);
+      if ((modeFor(readProfile(), 'peer') ?? 'wake') !== 'wake') {
+        break;
+      }
       const arrived = store.takeReady(session);
       if (arrived.length > 0) {
         releaseLock(own);

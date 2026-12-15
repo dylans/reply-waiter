@@ -181,10 +181,8 @@ async function onPostToolUse(input, sessionId) {
   }
 }
 
-const peerAtStop = sessionId => codexPeerStop({ session: sessionId, queue: queueMode() });
-
 async function onStop(sessionId) {
-  const peer = peerAtStop(sessionId);
+  const peer = codexPeerStop({ session: sessionId, queue: queueMode() });
   if (peer) {
     process.stdout.write(continueWith(peer));
     return;
@@ -211,7 +209,7 @@ async function onStop(sessionId) {
     agentCommentIds: () => readAgentComments(sessionId),
     deadline: Date.now() + waitSeconds * 1000,
     onFetchError: reportFetchError,
-    interrupt: () => peerAtStop(sessionId),
+    interrupt: () => codexPeerStop({ session: sessionId, queue: false, polling: true }),
   });
   if (found?.other) {
     process.stdout.write(continueWith(found.other));

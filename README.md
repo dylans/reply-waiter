@@ -37,6 +37,57 @@ The engine sits inside the hooks' folder on purpose: every hook imports `./wake-
 npx @dylans/reply-waiter@0.1.0 install
 ```
 
+## How a session wakes up
+
+A hook starts a local Node.js process. The [wake engine](packages/reply-waiter/wake-engine) is a library those processes import. They coordinate through files, so there is no central server to start.
+
+### Watchers and thread replies
+
+```mermaid
+flowchart TD
+    C["Claude Code"] -->|PostToolUse| P["Follow a thread or record a PR or deploy"]
+    C -->|Stop| W["GitHub · GitLab · Granola<br/>Sentry · Deploy"]
+    P -->|PR or deploy| W
+    P -->|Comment| T["Thread waiter"]
+    W --> L["Wake engine: process locks"]
+    T --> L
+    L --> R["Route by owner, claim, or<br/>live session in a folder or repo"]
+    R --> M["Session mailbox"]
+    M --> A["Claude Code: asyncRewake"]
+    X["Codex"] -->|PostToolUse| F["Save thread for this session"]
+    F -->|Default| B["Stop polls for a reply"]
+    F -->|Queue mode| Q["Worker polls under a session lock"]
+    B --> D["Continue the turn with the reply"]
+    Q --> E["codex queue targets the thread"]
+```
+
+Claude Code watchers use locks to avoid duplicate polling. Each watcher keeps its own routing state. For example, a deploy belongs to the session that started it. Granola can look up the most recently active session under a configured folder. A hook can deliver a result immediately or leave it in the target session’s mailbox.
+
+Codex uses the same wake engine for state files and worker locks. It follows supported comment threads. Its default Stop hook returns a block decision with the reply. In queue mode, a worker can deliver the reply after the turn ends. The five standing watchers above run in Claude Code.
+
+### Peer messages on one machine
+
+```mermaid
+flowchart TD
+    C["Claude Code · Stop"] --> R["Peer session registry"]
+    X["Codex · PostToolUse or Stop"] --> R
+    S["reply-waiter send"] --> T{"Address"}
+    R -.-> T
+    T -->|Session ID| I["Exact live session"]
+    T -->|Folder| F["Newest live session inside folder<br/>excluding the sender"]
+    I --> M["Locked inbox for that session"]
+    F --> M
+    M -->|Message ready| D{"Recipient"}
+    D -->|Claude Code| A["Stop hook wakes Claude Code"]
+    D -->|Codex default| B["Stop continues the turn"]
+    D -->|Codex queue mode| Q["Sender runs codex queue"]
+    Q -->|Failure| U["Restore batch for next Stop"]
+```
+
+The peer registry records the session ID, folder, tool, delivery mode and last activity. A session stays eligible for 24 hours. Acknowledgements wait for the next message. In batch mode, delivery waits for Stop. Muting peers stops sends and delivery.
+
+See [peer messages](packages/reply-waiter/README.md#peer-messages-sessions-on-one-machine-talk-to-each-other) for addressing and limits, and [Codex setup](packages/reply-waiter/README.md#codex) for the two delivery modes.
+
 ## Developing
 
 ```bash

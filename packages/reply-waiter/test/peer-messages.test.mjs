@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  codexPeerStop,
   frameMessages,
   isAck,
   maxMessageBytes,
@@ -293,4 +294,40 @@ test('Codex default mode: a peer message that arrives while the turn end waits o
     interrupt: () => (++passes === 3 ? 'framed peer message' : null),
   });
   assert.deepEqual(found, { other: 'framed peer message' });
+});
+
+test('an idle Claude hook respects a new mute before draining its inbox', async () => {
+  const store = fixture();
+  const env = hookEnv(store);
+  const waiting = runNode(peerHook, [], { input: { session_id: 'b', cwd: '/b' }, env });
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(path.join(store.dir, 'peer-session-b.lock'))) {
+    assert.ok(Date.now() < deadline, 'hook did not start waiting');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  fs.writeFileSync(env.REPLY_WAITER_PROFILE, JSON.stringify({ overrides: { peer: 'off' } }));
+  send(store, { fromSession: 'a', to: 'b', body: 'In flight.', now: new Date().toISOString() });
+  const stopped = await waiting;
+  assert.equal(stopped.code, 0);
+  assert.equal(stopped.stderr, '');
+  assert.equal(store.inbox('b').length, 1);
+});
+
+test('a queue exception leaves the entire batch available for retry', () => {
+  const store = fixture({ q: { cwd: '/q', tool: 'codex', mode: 'queue' } });
+  const options = { fromSession: 'a', to: 'q' };
+  send(store, { ...options, body: 'thanks' });
+  const runQueue = () => { throw new Error('queue unavailable'); };
+  assert.throws(() => send(store, { ...options, body: 'Build finished.', runQueue }), /queue unavailable/);
+  assert.deepEqual(store.inbox('q').map(message => message.body), ['thanks', 'Build finished.']);
+  assert.deepEqual(store.received('q'), []);
+});
+
+test('batched peer messages wait for the next Codex Stop instead of interrupting a reply wait', () => {
+  const store = fixture({ q: { cwd: '/q', tool: 'codex', mode: 'block' } });
+  const profile = { overrides: { peer: 'batch' } };
+  const options = { session: 'q', store, profile, queue: false };
+  send(store, { fromSession: 'a', to: 'q', body: 'Build finished.', profile });
+  assert.equal(codexPeerStop({ ...options, polling: true }), null);
+  assert.match(codexPeerStop(options), /Build finished/);
 });
