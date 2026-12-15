@@ -282,6 +282,12 @@ The hooks that wake a session when someone answers an agent's question or assign
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
 
+### Merge queue removals
+
+For each new removal, the watcher looks up the exact commit GitHub recorded on the queue event. When checks failed, the wake names failed, timed-out or cancelled checks and links their runs. It can also name other pull requests in the batch and show when the same check already failed without your change. A shared failure alone cannot identify the change that caused it. The wake reports unknown attribution in that case.
+
+The watcher makes at most three extra calls per new removal. It looks for checks near the removal time and uses one page of up to 100 merge-group runs from the preceding six hours to match queue branches against commit ancestry. Busy queues can leave batch membership incomplete. If a lookup fails, the watcher reports the error once and keeps the original removal notice.
+
 ### Routing: each pull request wakes the session that opened it
 
 Several sessions often work in one repository at once. Each of your pull requests wakes the session that opened it, not whichever session happened to start the watcher:

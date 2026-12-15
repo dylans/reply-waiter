@@ -28,6 +28,7 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
+import { removalDetails } from './merge-queue.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
@@ -95,6 +96,7 @@ export function makeGh(config, run = execFileSync) {
   }
   const api = apiPath =>
     parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
+  api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
   api.graphql = (query, variables) =>
     parsed(
       run('gh', ['api', 'graphql', '-f', `query=${query}`, ...Object.entries(variables).flatMap(([name, value]) => ['-F', `${name}=${value}`])], {
@@ -212,7 +214,7 @@ export function timelineReasons(events, since) {
   return events
     .filter(event => (event.created_at ?? '') > since)
     .sort((a, b) => a.created_at.localeCompare(b.created_at))
-    .map(event => ({ at: event.created_at, reason: eventReason(event) }))
+    .map(event => ({ at: event.created_at, reason: eventReason(event), ...(event.event === 'removed_from_merge_queue' ? { removal: event } : {}) }))
     .filter(entry => entry.reason);
 }
 
@@ -426,6 +428,15 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           nextState.eventsSeen[key] ?? lookbackStart,
         );
         if (events.length > 0) {
+          for (const entry of events) {
+            if (!entry.removal) continue;
+            try {
+              const details = removalDetails(gh, repo, pull, entry.removal);
+              if (details) entry.reason += `: ${details}`;
+            } catch (error) {
+              await reporter?.reportOnce(`merge-queue:${key}:${entry.at}`, error, { service: 'github' });
+            }
+          }
           nextState.eventsSeen[key] = events.at(-1).at;
           attention.push({ repo, pull, reasons: events.map(entry => entry.reason) });
         }
