@@ -143,6 +143,20 @@ The agent comments through a Figma MCP tool whose name contains `comment` (reads
 
 The agent posts through a Slack MCP tool that sends, posts or replies (scheduled messages and drafts are skipped), or with `curl` to `chat.postMessage`. The hook takes the channel and timestamp from the response, or from a message link in it, and watches that thread with `conversations.replies`. Bot messages are ignored. Only replies in the thread wake the session; other messages in the channel never do. Slack threads always poll.
 
+#### Optional Slack owner requests
+
+To send requests without first posting from an agent, enable `slack-watcher.mjs` in the `Stop` hooks from `settings.example.json`. Run `npx @dylans/reply-waiter install` to copy the hook files. Copy `slack.example.json` to `~/.config/reply-waiter/slack.json` and replace the example IDs and folders. Without a configuration and a token the watcher exits.
+
+Use a Slack app **user token** for your own account. Store it in the Keychain service `reply-waiter-slack` or set `SLACK_TOKEN` in the hook environment. The watcher checks your ID with [auth.test](https://docs.slack.dev/reference/methods/auth.test/). The watcher never posts, reacts or downloads files.
+
+- Grant [history access](https://docs.slack.dev/reference/methods/conversations.history/) for the conversations you choose. Use `channels:history` for public channels, `groups:history` for private channels and `im:history` for direct messages. `users:read` is optional for looking up user IDs. You can also copy your member ID from your Slack profile.
+- Set `ownerUserId` to that member ID and `channels` to a list of conversation IDs. Every new text message you send there counts as a request. Choose dedicated channels to avoid treating ordinary conversation as work.
+- Set `includeDMs` to `true` for your conversation with yourself. Set `selfDM` to its `D…` ID or grant `im:read` for [automatic discovery](https://docs.slack.dev/reference/methods/conversations.list/). Automatic discovery selects only your self-DM. Use `"channels": []` to watch just that DM.
+- Set `folder` to the default working folder. Override it in `folders` by channel ID or with `self` for the self-DM. The newest active session inside the matching folder polls that channel. A channel needs a folder before the watcher will run.
+- `pollSeconds` defaults to 120. The first successful poll per channel records a baseline without waking anyone. Later polls use [channel history](https://docs.slack.dev/reference/methods/conversations.history/) and [thread replies](https://docs.slack.dev/reference/methods/conversations.replies/). The watcher checks for new replies on parent messages from the last 24 hours. Start a new message for older threads. Busy channels may take multiple API pages per poll. A 429 pauses polling for Slack’s [Retry-After interval](https://docs.slack.dev/apis/web-api/rate-limits/).
+
+Only text authored by the configured owner can wake a session. Bot and app messages are ignored. A thread parent, preceding replies from others and file names are quoted as data. A file alone never wakes a session. The watcher stores cursors and session routing under `~/.cache/reply-waiter` without saving message bodies or tokens.
+
 ### Jira and Confluence
 
 The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`).
