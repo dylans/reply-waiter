@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.11.0
+
+### Minor Changes
+
+- 15d3f70: Opt in to read-only Slack polling to send your own messages and thread replies to the session working in a configured folder. Other people’s messages and file names are quoted as context only.
+
 ## 0.10.0
 
 ### Minor Changes
