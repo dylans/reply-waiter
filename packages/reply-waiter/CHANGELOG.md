@@ -1,5 +1,13 @@
 # @dylans/reply-waiter
 
+## 0.8.2
+
+### Patch Changes
+
+- 6616e6c: Fix the Claude Code thread matcher printed by the installer. If you copied the affected settings, replace the thread matcher with the one from `reply-waiter install --dry-run` and restart Claude Code.
+
+  Idle Claude hooks now respect changes to peer delivery settings. Codex defers batched messages until the next turn ends and keeps pending peer messages if the queue command throws. Folder routing now handles filesystem roots and parent segments.
+
 ## 0.8.1
 
 ### Patch Changes
