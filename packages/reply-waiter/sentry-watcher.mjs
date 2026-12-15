@@ -90,7 +90,7 @@ export const projectKey = project => `${project.instance}:${project.project}`;
 
 export function issuesUrl(instance, project) {
   const base = instance.url.replace(/\/+$/, '');
-  const query = new URLSearchParams({ query: 'is:unresolved', sort: 'date', limit: '100' });
+  const query = new URLSearchParams({ query: 'is:unresolved', limit: '100' });
   return `${base}/api/0/projects/${encodeURIComponent(instance.org)}/${encodeURIComponent(project.project)}/issues/?${query}`;
 }
 
