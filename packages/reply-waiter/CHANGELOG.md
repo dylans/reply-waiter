@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.8.1
+
+### Patch Changes
+
+- cf6c2be: README: an open Claude Code session needs a restart, not /hooks, to pick up the peer hook; peer messages have now made a real round trip each way.
+
 ## 0.8.0
 
 ### Minor Changes
