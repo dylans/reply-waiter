@@ -40,7 +40,6 @@
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/github-watcher.mjs\"",
-            "statusMessage": "Checking GitHub reviews (openReviewTabs and openReviewTabsQuietHours in github.json)",
             "asyncRewake": true,
             "timeout": 86400
           },
