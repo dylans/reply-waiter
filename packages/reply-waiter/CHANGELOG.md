@@ -1,5 +1,16 @@
 # @dylans/reply-waiter
 
+## 0.9.0
+
+### Minor Changes
+
+- f5383c4: Use optional GitHub `reviewRules` to ignore, flag for a human, queue or request a review. Preview a decision with `reply-waiter review explain <PR URL>`.
+- 65af6f8: Set `openReviewTabs` to `true` to open GitHub’s changes page once per commit when someone requests your review directly. Set `openReviewTabsQuietHours` to skip tabs during a time range in your chosen time zone.
+
+### Patch Changes
+
+- dfac9d3: The Sentry watcher asks for issues without a sort, so GlitchTip no longer refuses every poll with a 422.
+
 ## 0.8.2
 
 ### Patch Changes
