@@ -355,10 +355,16 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
+| `openReviewTabs` | Open the GitHub `/changes` page when someone requests your review directly (default `false`). |
+| `openReviewTabsQuietHours` | Use `{"start":"23:30","end":"05:45","timeZone":"America/Phoenix"}` to silence tabs from 23:30 up to 05:45. Omit `timeZone` for local time. Omit or set to `null` for no quiet hours. Equal endpoints or an invalid range suppress all tabs. |
 | `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `reviewClaimHours` | How long someone else's 👀 on a pull request holds back its review wake (default 4). |
 | `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
+
+The GitHub Stop hook in `settings.example.json` reads these options from `github.json`. Set `"openReviewTabs": true` to open your default browser once per PR and head commit across sessions sharing the same state directory. A new commit can open a new tab while you remain a requested reviewer. A team request alone does not qualify.
+
+Quiet hours discard the tab for that commit. Reminders cannot reopen it. The watcher skips CI and muted or batched reviews. If the PR is already claimed or handled, the watcher skips the tab for that commit, even after the claim expires. Opening a page never claims, comments on, approves or marks a PR reviewed. The watcher uses `open` on macOS, `xdg-open` on Linux and the Windows URL handler. If the browser command fails, the hook reports the error once through the configured error reporter and keeps the review link in the notification.
 
 Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-claims.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 

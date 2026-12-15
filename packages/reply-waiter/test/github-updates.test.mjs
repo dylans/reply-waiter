@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { check, deliver, readConfig, wakeMessage } from '../github-watcher.mjs';
+import { check, deliver, reviewTabNotifier, readConfig, wakeMessage } from '../github-watcher.mjs';
 import { bindPull, routingStore, unbindPull } from '../github-routing.mjs';
 import { digestLines } from '../presets.mjs';
 
@@ -161,4 +161,123 @@ test('a bound pull request wakes no session until it is unbound or its time pass
   ]);
   assert.deepEqual([expired.feedback.length, expired.attention.length], [1, 1]);
   assert.deepEqual([unbound.feedback.length, unbound.attention.length], [1, 1]);
+});
+
+function reviewFixture(options = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-tabs-'));
+  const calls = [];
+  const logs = [];
+  const settings = readConfig(writeConfig({ repos: config.repos, openReviewTabs: true, ...options }));
+  const request = pull(7, 'a', { user: { login: 'teammate' }, requested_reviewers: [{ login: 'ME' }], updated_at: start.started });
+  const routes = { 'repos/acme/app/pulls?': [request] };
+  const session = (overrides = {}) => reviewTabNotifier({
+    config: settings, store: routingStore(dir), env: {}, platform: 'darwin',
+    run: (command, args) => calls.push([command, ...args]), reporter: { reportOnce: (...args) => logs.push(args) }, ...overrides,
+  });
+  const scan = (notifyReview, state = start, options = {}) => check({
+    config: settings, gh: fakeGh(routes), me: 'me', state, notifyReview,
+    now: () => new Date(2026, 11, 8, 10, 30).toISOString(), ...options,
+  });
+  return { dir, request, routes, session, scan, calls, logs };
+}
+
+test('review tabs require explicit opt-in and never launch on CI', async () => {
+  for (const openReviewTabs of [undefined, false, 'true']) {
+    const { scan, session, calls } = reviewFixture({ openReviewTabs });
+    await scan(session());
+    assert.deepEqual(calls, []);
+  }
+  const { scan, session, calls } = reviewFixture();
+  await scan(session({ env: { CI: 'true' } }));
+  await scan(session({ env: { GITHUB_ACTIONS: 'true' } }));
+  assert.deepEqual(calls, []);
+});
+
+test('a direct request after the ordinary announcement opens changes once across sessions, reminders and returning heads', async () => {
+  const { scan, session, request, calls, dir } = reviewFixture();
+  request.requested_reviewers = [{ login: 'someone-else' }];
+  const first = await scan(session());
+  assert.deepEqual(calls, []);
+  request.requested_reviewers = [{ login: 'me' }];
+  const second = await scan(session(), first.state);
+  assert.deepEqual(second.toReview, []);
+  await scan(session());
+  await scan(session(), second.state, { now: () => new Date(2026, 11, 8, 11, 30).toISOString() });
+  assert.deepEqual(calls, [['open', 'https://github.com/acme/app/pull/7/changes']]);
+  request.head.sha = 'b';
+  await scan(session({ platform: 'linux' }));
+  request.head.sha = 'a';
+  await scan(session());
+  assert.deepEqual(calls.slice(1), [['xdg-open', 'https://github.com/acme/app/pull/7/changes']]);
+  assert.deepEqual(routingStore(dir).claims(), {});
+  assert.equal(fs.existsSync(path.join(dir, 'github-handled.json')), false);
+});
+
+test('handled, claimed, muted and batched reviews do not open tabs', async () => {
+  const { scan, session, routes, calls } = reviewFixture();
+  await scan(session(), start, { handled: { 'acme/app#7': 'a' } });
+  for (const review of ['off', 'batch']) {
+    await scan(session({ profile: { overrides: { review } } }));
+  }
+  routes['repos/acme/app/issues/7/reactions'] = [{ content: 'eyes', user: { login: 'another' }, created_at: new Date(2026, 11, 8, 10, 25).toISOString() }];
+  await scan(session());
+  assert.deepEqual(calls, []);
+});
+
+test('quiet hours use the configured time zone and discard heads across midnight', async () => {
+  const { scan, session, request, calls } = reviewFixture({
+    openReviewTabsQuietHours: { start: '23:30', end: '05:45', timeZone: 'America/Phoenix' },
+  });
+  const at = time => ({ now: () => `2026-12-09T${time}:00Z` });
+  await scan(session(), start, at('06:29'));
+  assert.equal(calls.length, 1);
+  request.head.sha = 'b';
+  await scan(session(), start, at('06:30'));
+  await scan(session(), start, at('12:45'));
+  request.head.sha = 'c';
+  await scan(session(), start, at('12:44'));
+  await scan(session(), start, at('12:46'));
+  assert.equal(calls.length, 1);
+  request.head.sha = 'd';
+  await scan(session(), start, at('12:45'));
+  assert.equal(calls.length, 2);
+});
+
+test('a restarted watcher with fresh poll state skips a previously opened head', async () => {
+  const { scan, session, calls } = reviewFixture();
+  await scan(session(), {});
+  await scan(session(), {});
+  assert.equal(calls.length, 1);
+});
+
+test('invalid quiet hours suppress tabs without losing the review notification', async () => {
+  for (const timeZone of ['Invalid/Zone', 'UTC']) {
+    const { scan, session, calls } = reviewFixture({
+      openReviewTabsQuietHours: { start: timeZone === 'UTC' ? '24:01' : '01:00', end: '02:00', timeZone },
+    });
+    const result = await scan(session());
+    assert.equal(result.toReview.length, 1);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('browser failure logs once and preserves the review wake', async () => {
+  const { scan, session, logs } = reviewFixture();
+  const notify = session({ run: () => { throw new Error('no browser'); } });
+  const result = await scan(notify);
+  await scan(notify);
+  assert.match(wakeMessage(result), /https:\/\/github.com\/acme\/app\/pull\/7\/changes/);
+  assert.equal(logs.length, 1);
+  const [key, error, tags] = logs[0];
+  assert.match(key, /^review-tab:/);
+  assert.equal(error.message, 'no browser');
+  assert.deepEqual(tags, { service: 'github' });
+});
+
+test('a daytime quiet range excludes its end and Windows opens the changes URL', async () => {
+  const { scan, session, request, calls } = reviewFixture({ openReviewTabsQuietHours: { start: '10:15', end: '10:45' } });
+  await scan(session());
+  request.head.sha = 'b';
+  await scan(session({ platform: 'win32' }), start, { now: () => new Date(2026, 11, 8, 10, 45).toISOString() });
+  assert.deepEqual(calls, [['rundll32.exe', 'url.dll,FileProtocolHandler', 'https://github.com/acme/app/pull/7/changes']]);
 });

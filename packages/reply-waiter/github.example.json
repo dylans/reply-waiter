@@ -7,5 +7,7 @@
     "dependabot[bot]"
   ],
   "ignoreCommenters": [],
+  "openReviewTabs": false,
+  "openReviewTabsQuietHours": null,
   "pollSeconds": 300
 }

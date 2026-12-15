@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, releaseLock, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -63,6 +64,8 @@ export function readConfig(file = configPath(), profile = null) {
     remindWithinDays: config.remindWithinDays ?? 7,
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
+    openReviewTabs: config.openReviewTabs === true,
+    openReviewTabsQuietHours: config.openReviewTabsQuietHours ?? null,
     watchReviewQueue: config.watchReviewQueue ?? true,
     watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
@@ -288,7 +291,7 @@ const writeState = (state, file = stateFile()) => {
   fs.writeFileSync(file, JSON.stringify(state, null, 2));
 };
 
-export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {} }) {
+export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview }) {
   const feedback = [];
   const toReview = [];
   const attention = [];
@@ -377,15 +380,31 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`).filter(
         review => login(review) === me && review.state !== 'PENDING',
       );
-      const reason = needsReview(pull, {
-        me,
-        ignore: config.ignoreAuthors,
-        myLastReviewedHead: reviews.at(-1)?.commit_id,
-        announcedHead:
-          handled[key] === pull.head?.sha || announcedRecently(key) ? nextState.announcedHeads[key] ?? pull.head?.sha : undefined,
-      });
-      if (reason) {
-        const reminder = nextState.announcedHeads[key] === pull.head.sha;
+      if (handled[key] === pull.head?.sha) {
+        continue;
+      }
+      const reason = needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: reviews.at(-1)?.commit_id });
+      if (!reason) {
+        continue;
+      }
+      const reminder = nextState.announcedHeads[key] === pull.head.sha;
+      const announce = !reminder || !announcedRecently(key);
+      const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
+      const requested = notifyReview && pull.requested_reviewers?.some(user => user.login?.toLowerCase() === me.toLowerCase());
+      let claimedBy;
+      const claims = () => {
+        claimedBy ??= othersClaims(githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`)), {
+          me,
+          author: login(pull),
+          now: now(),
+          hours: config.reviewClaimHours ?? defaultClaimHours,
+        });
+        return claimedBy;
+      };
+      if (requested && recent) {
+        await notifyReview({ repo, pull, now: now(), claims });
+      }
+      if (announce) {
         const lastReviewed = reviews.at(-1)?.commit_id;
         const described =
           lastReviewed && !reminder
@@ -400,18 +419,13 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         }
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
-        if (!firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24)) {
-          const claimedBy = othersClaims(githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`)), {
-            me,
-            author: login(pull),
-            now: now(),
-            hours: config.reviewClaimHours ?? defaultClaimHours,
-          });
+        if (recent) {
+          const reviewers = claims();
           toReview.push({
             repo,
             pull,
             reason: reminder ? `${reason}, still not reviewed` : described,
-            ...(claimedBy.length > 0 ? { claimedBy } : {}),
+            ...(reviewers.length > 0 ? { claimedBy: reviewers } : {}),
           });
         }
       }
@@ -438,6 +452,56 @@ export const isRecent = (pull, nowIso, hours) =>
   Date.parse(nowIso) - Date.parse(pull.updated_at ?? pull.created_at ?? 0) <= hours * 60 * 60 * 1000;
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
+
+function reviewTabSchedule(hours) {
+  if (hours == null) {
+    return () => false;
+  }
+  const { start, end, timeZone } = hours;
+  const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!clock.test(start) || !clock.test(end)) {
+    return () => true;
+  }
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+    return now => {
+      const time = formatter.format(new Date(now));
+      return start < end ? time >= start && time < end : time >= start || time < end;
+    };
+  } catch {
+    return () => true;
+  }
+}
+
+export function reviewTabNotifier({ config, store, profile, env = process.env, platform = process.platform, run = execFileSync, reporter }) {
+  const ci = env.CI || env.GITHUB_ACTIONS || env.BUILDKITE || env.JENKINS_URL || env.TF_BUILD;
+  if (config.openReviewTabs !== true || ci || (modeFor(profile, 'review') ?? 'wake') !== 'wake') {
+    return;
+  }
+  const tabs = stateFiles({ dir: store.dir });
+  const quietAt = reviewTabSchedule(config.openReviewTabsQuietHours);
+  return async ({ repo, pull, now, claims }) => {
+    const key = pullKey(repo, pull.number);
+    if (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull))) {
+      return;
+    }
+    const id = createHash('sha256').update(`${key.toLowerCase()}:${pull.head.sha}`).digest('hex');
+    if (!tabs.claimOnce('github-review-tab', id, now) || quietAt(now)) {
+      return;
+    }
+    if (activeBound(store.bound(), now)[key] || store.claims()[key] || claims().length) {
+      return;
+    }
+    const url = pullUrl(repo, pull);
+    const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
+    const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
+    try {
+      run(command, args, { stdio: 'ignore', timeout: 5000 });
+    } catch (error) {
+      await reporter.reportOnce(`review-tab:${id}`, error, { service: 'github' });
+    }
+  };
+}
 
 export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [], updates = [] }) {
   const lines = [];
@@ -766,9 +830,10 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   try {
     const gh = makeGh(config);
     const me = gh('user')[0]?.login;
+    const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (me && Date.now() < giveUpAt) {
-      const result = await check({ config, gh, me, state: readState(), handled: readHandled() }).catch(error =>
+      const result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview }).catch(error =>
         reporter.reportOnce(`check:${error.message}`, error, { service: 'github' }).then(() => null),
       );
       if (result) {
