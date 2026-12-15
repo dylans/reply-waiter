@@ -172,7 +172,7 @@ function reviewFixture(options = {}) {
   const routes = { 'repos/acme/app/pulls?': [request] };
   const session = (overrides = {}) => reviewTabNotifier({
     config: settings, store: routingStore(dir), env: {}, platform: 'darwin',
-    run: (command, args) => calls.push([command, ...args]), log: message => logs.push(message), ...overrides,
+    run: (command, args) => calls.push([command, ...args]), reporter: { reportOnce: (...args) => logs.push(args) }, ...overrides,
   });
   const scan = (notifyReview, state = start, options = {}) => check({
     config: settings, gh: fakeGh(routes), me: 'me', state, notifyReview,
@@ -224,18 +224,41 @@ test('handled, claimed, muted and batched reviews do not open tabs', async () =>
   assert.deepEqual(calls, []);
 });
 
-test('quiet hours discard a head even after midnight and never replay it', async () => {
-  const { scan, session, request, calls } = reviewFixture({ reviewTabQuietHours: '22:00-08:00' });
-  const at = hour => ({ now: () => new Date(2026, 11, 8, hour).toISOString() });
-  await scan(session(), start, at(22));
-  await scan(session(), start, at(8));
-  request.head.sha = 'b';
-  await scan(session(), start, at(7));
-  await scan(session(), start, at(9));
-  assert.deepEqual(calls, []);
-  request.head.sha = 'c';
-  await scan(session(), start, at(8));
+test('quiet hours use the configured time zone and discard heads across midnight', async () => {
+  const { scan, session, request, calls } = reviewFixture({
+    openReviewTabsQuietHours: { start: '23:30', end: '05:45', timeZone: 'America/Phoenix' },
+  });
+  const at = time => ({ now: () => `2026-12-09T${time}:00Z` });
+  await scan(session(), start, at('06:29'));
   assert.equal(calls.length, 1);
+  request.head.sha = 'b';
+  await scan(session(), start, at('06:30'));
+  await scan(session(), start, at('12:45'));
+  request.head.sha = 'c';
+  await scan(session(), start, at('12:44'));
+  await scan(session(), start, at('12:46'));
+  assert.equal(calls.length, 1);
+  request.head.sha = 'd';
+  await scan(session(), start, at('12:45'));
+  assert.equal(calls.length, 2);
+});
+
+test('a restarted watcher with fresh poll state skips a previously opened head', async () => {
+  const { scan, session, calls } = reviewFixture();
+  await scan(session(), {});
+  await scan(session(), {});
+  assert.equal(calls.length, 1);
+});
+
+test('invalid quiet hours suppress tabs without losing the review notification', async () => {
+  for (const timeZone of ['Invalid/Zone', 'UTC']) {
+    const { scan, session, calls } = reviewFixture({
+      openReviewTabsQuietHours: { start: timeZone === 'UTC' ? '24:01' : '01:00', end: '02:00', timeZone },
+    });
+    const result = await scan(session());
+    assert.equal(result.toReview.length, 1);
+    assert.equal(calls.length, 0);
+  }
 });
 
 test('browser failure logs once and preserves the review wake', async () => {
@@ -245,11 +268,14 @@ test('browser failure logs once and preserves the review wake', async () => {
   await scan(notify);
   assert.match(wakeMessage(result), /https:\/\/github.com\/acme\/app\/pull\/7\/changes/);
   assert.equal(logs.length, 1);
-  assert.match(logs[0], /no browser/);
+  const [key, error, tags] = logs[0];
+  assert.match(key, /^review-tab:/);
+  assert.equal(error.message, 'no browser');
+  assert.deepEqual(tags, { service: 'github' });
 });
 
 test('a daytime quiet range excludes its end and Windows opens the changes URL', async () => {
-  const { scan, session, request, calls } = reviewFixture({ reviewTabQuietHours: '10:15-10:45' });
+  const { scan, session, request, calls } = reviewFixture({ openReviewTabsQuietHours: { start: '10:15', end: '10:45' } });
   await scan(session());
   request.head.sha = 'b';
   await scan(session({ platform: 'win32' }), start, { now: () => new Date(2026, 11, 8, 10, 45).toISOString() });

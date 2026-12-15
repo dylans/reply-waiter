@@ -65,7 +65,7 @@ export function readConfig(file = configPath(), profile = null) {
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
     openReviewTabs: config.openReviewTabs === true,
-    reviewTabQuietHours: config.reviewTabQuietHours ?? null,
+    openReviewTabsQuietHours: config.openReviewTabsQuietHours ?? null,
     watchReviewQueue: config.watchReviewQueue ?? true,
     watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
@@ -402,7 +402,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         return claimedBy;
       };
       if (requested && recent) {
-        notifyReview({ repo, pull, now: now(), claims });
+        await notifyReview({ repo, pull, now: now(), claims });
       }
       if (announce) {
         const lastReviewed = reviews.at(-1)?.commit_id;
@@ -453,35 +453,40 @@ export const isRecent = (pull, nowIso, hours) =>
 
 const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
 
-function quietAt(hours, now) {
+function reviewTabSchedule(hours) {
   if (hours == null) {
-    return false;
+    return () => false;
   }
-  const range = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/.exec(hours);
-  if (!range) {
-    return true;
+  const { start, end, timeZone } = hours;
+  const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+  if (!clock.test(start) || !clock.test(end)) {
+    return () => true;
   }
-  const [, startHour, startMinute, endHour, endMinute] = range.map(Number);
-  const start = startHour * 60 + startMinute;
-  const end = endHour * 60 + endMinute;
-  const local = new Date(now);
-  const minute = local.getHours() * 60 + local.getMinutes();
-  return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+  try {
+    const formatter = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
+    return now => {
+      const time = formatter.format(new Date(now));
+      return start < end ? time >= start && time < end : time >= start || time < end;
+    };
+  } catch {
+    return () => true;
+  }
 }
 
-export function reviewTabNotifier({ config, store, profile, env = process.env, platform = process.platform, run = execFileSync, log = console.warn }) {
+export function reviewTabNotifier({ config, store, profile, env = process.env, platform = process.platform, run = execFileSync, reporter }) {
   const ci = env.CI || env.GITHUB_ACTIONS || env.BUILDKITE || env.JENKINS_URL || env.TF_BUILD;
   if (config.openReviewTabs !== true || ci || (modeFor(profile, 'review') ?? 'wake') !== 'wake') {
     return;
   }
   const tabs = stateFiles({ dir: store.dir });
-  return ({ repo, pull, now, claims }) => {
+  const quietAt = reviewTabSchedule(config.openReviewTabsQuietHours);
+  return async ({ repo, pull, now, claims }) => {
     const key = pullKey(repo, pull.number);
     if (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull))) {
       return;
     }
     const id = createHash('sha256').update(`${key.toLowerCase()}:${pull.head.sha}`).digest('hex');
-    if (!tabs.claimOnce('github-review-tab', id, now) || quietAt(config.reviewTabQuietHours, now)) {
+    if (!tabs.claimOnce('github-review-tab', id, now) || quietAt(now)) {
       return;
     }
     if (activeBound(store.bound(), now)[key] || store.claims()[key] || claims().length) {
@@ -493,7 +498,7 @@ export function reviewTabNotifier({ config, store, profile, env = process.env, p
     try {
       run(command, args, { stdio: 'ignore', timeout: 5000 });
     } catch (error) {
-      log(`Could not open ${url} in the browser: ${error.message}`);
+      await reporter.reportOnce(`review-tab:${id}`, error, { service: 'github' });
     }
   };
 }
@@ -825,7 +830,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   try {
     const gh = makeGh(config);
     const me = gh('user')[0]?.login;
-    const notifyReview = reviewTabNotifier({ config, store, profile });
+    const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (me && Date.now() < giveUpAt) {
       const result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview }).catch(error =>
