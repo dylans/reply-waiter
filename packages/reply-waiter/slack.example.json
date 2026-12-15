@@ -7,5 +7,6 @@
     "self": "~/code/notes"
   },
   "includeDMs": false,
+  "maxRequestAgeHours": 24,
   "pollSeconds": 120
 }

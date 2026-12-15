@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { channelUpdates, poll, readConfig, slackApi, slackStore, slackToken, wakeMessage } from '../slack-watcher.mjs';
+import { channelUpdates, poll, readConfig, slackApi, slackStore, slackToken, watcherConfig, wakeMessage } from '../slack-watcher.mjs';
 
 const now = 1800000000000;
 const stamp = (n) => `1800000000.${String(n).padStart(6, '0')}`;
@@ -187,4 +187,59 @@ test('a newer session taking the folder during a read can still deliver the requ
   assert.equal(await run({ api, identity: { account: { user_id: owner, team_id: 'T1' } } }), null);
   assert.match(await run({ session: 'latest', now: now + 10 }), /still pending/);
   assert.equal(await run({ session: 'latest', now: now + 20 }), null);
+});
+
+test('absent config stays quiet and malformed settings report once without including their contents', async (t) => {
+  const { files } = fixture(t);
+  const file = path.join(files.dir, 'settings.json');
+  const reports = [];
+  const reporter = { reportOnce: (key, error) => reports.push([key, error.message]) };
+  assert.equal(await watcherConfig(reporter, file), null);
+  assert.deepEqual(reports, []);
+  for (const invalid of [
+    '{"secret"',
+    { ownerUserId: 'secret' },
+    { ownerUserId: owner, channels: ['C1'] },
+    { ownerUserId: owner, channels: ['C1'], folder: '/work', maxRequestAgeHours: 0 },
+  ]) {
+    fs.writeFileSync(file, typeof invalid === 'string' ? invalid : JSON.stringify(invalid));
+    assert.equal(await watcherConfig(reporter, file), null);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0][0], 'slack-config');
+    assert.doesNotMatch(reports.pop()[1], /secret/);
+  }
+});
+
+test('after downtime only requests at or inside the default 24-hour window wake, with local posting times', async (t) => {
+  const { run, messages, errors, files } = fixture(t);
+  await run();
+  messages.push(msg(1, 'old private text'), msg(2, 'other', 'U2'), msg(1000, 'boundary'), msg(2000, 'recent'));
+  const later = now + 86400001;
+  files.writeJson('session', 'new', { ...files.readJson('session', 'new'), seenAt: new Date(later).toISOString() });
+  const wake = await run({ now: later });
+  assert.doesNotMatch(wake, /old private text|other/);
+  assert.match(wake, /boundary/);
+  assert.match(wake, /recent/);
+  const local = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(now + 1);
+  assert.ok(wake.includes(local));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0][1], /Skipped 1 Slack request.*24 hours/);
+  assert.doesNotMatch(errors[0][1], /private/);
+  assert.equal(await run({ now: later, files: slackStore(files.dir) }), null);
+  assert.equal(errors.length, 1);
+});
+
+test('a short age limit drops stale thread replies and top-level messages without waking or replaying', async (t) => {
+  const { run, errors, files } = fixture(t, { maxRequestAgeHours: 0.5 });
+  await run();
+  const api = async (method) =>
+    method === 'conversations.history'
+      ? { messages: [{ ...msg(1, 'old'), latest_reply: stamp(3) }] }
+      : { messages: [msg(2, 'bot', 'U3'), msg(3, 'late reply')] };
+  const options = { api, now: now + 1801000, identity: { account: { user_id: owner, team_id: 'T1' } } };
+  assert.equal(await run(options), null);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0][1], /Skipped 2 Slack request/);
+  assert.equal(await run({ ...options, files: slackStore(files.dir) }), null);
+  assert.equal(errors.length, 1);
 });
