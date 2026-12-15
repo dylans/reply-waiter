@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.10.0
+
+### Minor Changes
+
+- 1472dd4: Choose which GitLab merge requests to review, batch, ignore or flag for a human with optional ordered `reviewRules`. Feedback on your own work keeps its usual route.
+
 ## 0.9.0
 
 ### Minor Changes
