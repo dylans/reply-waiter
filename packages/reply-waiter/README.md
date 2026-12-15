@@ -355,6 +355,7 @@ Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
 | `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
 | `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
 | `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
+| `openReviewTabs` | Set to `true` to open the Files changed page in your browser when a teammate’s PR wakes you for review (default `false`). Each new head can open once. Reminders, batched reviews and muted reviews never open tabs. The review link stays in the message if `gh pr diff --web` fails. |
 | `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
 | `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
 | `reviewClaimHours` | How long someone else's 👀 on a pull request holds back its review wake (default 4). |

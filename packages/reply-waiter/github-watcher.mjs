@@ -63,6 +63,7 @@ export function readConfig(file = configPath(), profile = null) {
     remindWithinDays: config.remindWithinDays ?? 7,
     folders: config.folders ?? {},
     watchOwnPullRequests: config.watchOwnPullRequests ?? true,
+    openReviewTabs: config.openReviewTabs === true,
     watchReviewQueue: config.watchReviewQueue ?? true,
     watchReviewThreads: config.watchReviewThreads ?? false,
     scope: config.scope ?? true,
@@ -87,6 +88,15 @@ export function makeGh(config, run = execFileSync) {
         stdio: ['ignore', 'pipe', 'ignore'],
       }),
     );
+  if (config.openReviewTabs) {
+    api.openReview = (repo, number) => {
+      try {
+        run('gh', ['pr', 'diff', String(number), '--repo', repo, '--web'], { env, stdio: 'ignore', timeout: 5000 });
+      } catch {
+        return;
+      }
+    };
+  }
   return api;
 }
 
@@ -410,6 +420,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           toReview.push({
             repo,
             pull,
+            reminder,
             reason: reminder ? `${reason}, still not reviewed` : described,
             ...(claimedBy.length > 0 ? { claimedBy } : {}),
           });
@@ -555,7 +566,7 @@ const routedKeys = share =>
     ),
   ];
 
-export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null }) {
+export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null, openReview }) {
   const claims = store.claims();
   const sessions = store.sessions();
   const bound = activeBound(store.bound(), now);
@@ -583,6 +594,13 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     store.addBatch(target, batched, now);
     if (target === session) {
       own = wakeNow;
+      if (openReview) {
+        for (const { repo, pull, reminder } of wakeNow.toReview) {
+          if (!reminder) {
+            openReview(repo, pull.number);
+          }
+        }
+      }
     } else {
       store.addPending(target, wakeNow, now);
       if (scope) {
@@ -772,7 +790,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         reporter.reportOnce(`check:${error.message}`, error, { service: 'github' }).then(() => null),
       );
       if (result) {
-        const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
+        const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile, openReview: gh.openReview });
         const wake = wakeMessage(own);
         const hint = profile && wake ? muteLine(own) : null;
         const message = wake && hint ? `${wake}\n${hint}` : wake;

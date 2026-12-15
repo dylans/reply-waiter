@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { check, deliver, readConfig, wakeMessage } from '../github-watcher.mjs';
+import { check, deliver, makeGh, readConfig, wakeMessage } from '../github-watcher.mjs';
 import { bindPull, routingStore, unbindPull } from '../github-routing.mjs';
 import { digestLines } from '../presets.mjs';
 
@@ -161,4 +161,44 @@ test('a bound pull request wakes no session until it is unbound or its time pass
   ]);
   assert.deepEqual([expired.feedback.length, expired.attention.length], [1, 1]);
   assert.deepEqual([unbound.feedback.length, unbound.attention.length], [1, 1]);
+});
+
+test('only an explicit opt-in opens review tabs', () => {
+  for (const openReviewTabs of [undefined, false, 'true', true]) {
+    const settings = readConfig(writeConfig({ repos: ['acme/app'], openReviewTabs }));
+    assert.equal(typeof makeGh(settings).openReview === 'function', openReviewTabs === true);
+  }
+});
+
+test('review tabs follow immediate reviews once per head across polling sessions', async () => {
+  const store = routingStore(fs.mkdtempSync(path.join(os.tmpdir(), 'review-tabs-')));
+  const calls = [];
+  const { openReview } = makeGh({ openReviewTabs: true }, (command, args) => calls.push([command, ...args]));
+  const routes = { 'repos/acme/app/pulls?': [pull(7, 'a', { user: { login: 'teammate' }, updated_at: start.started })] };
+  const first = await poll(routes, start, 1);
+  const send = (result, session, mode) => deliver({
+    result, store, session, scope: true, now: result.state.announcedAt['acme/app#7'],
+    profile: { overrides: { review: mode } }, openReview,
+  });
+  send(first, 'one', 'wake');
+  const reminder = await poll(routes, first.state, 35);
+  assert.equal(send(reminder, 'two', 'wake').toReview.length, 1);
+  assert.deepEqual(calls, [['gh', 'pr', 'diff', '7', '--repo', 'acme/app', '--web']]);
+  routes['repos/acme/app/pulls?'][0].head.sha = 'b';
+  const changed = await poll(routes, reminder.state, 36);
+  send(changed, 'three', 'off');
+  send(changed, 'four', 'batch');
+  assert.equal(calls.length, 1);
+  send(changed, 'two', 'wake');
+  assert.equal(calls.length, 2);
+});
+
+test('a browser failure leaves the review link in the wake message', async () => {
+  const store = routingStore(fs.mkdtempSync(path.join(os.tmpdir(), 'review-tabs-')));
+  const { openReview } = makeGh({ openReviewTabs: true }, () => {
+    throw new Error('no browser');
+  });
+  const result = await poll({ 'repos/acme/app/pulls?': [pull(8, 'a', { user: { login: 'teammate' } })] }, start, 1);
+  const share = deliver({ result, store, session: 'one', scope: true, now: start.started, openReview });
+  assert.match(wakeMessage(share), /https:\/\/github.com\/acme\/app\/pull\/8\/changes/);
 });
