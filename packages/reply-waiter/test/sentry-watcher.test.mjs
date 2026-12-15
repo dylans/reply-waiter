@@ -98,11 +98,15 @@ test('a token comes from the instance environment variable first, then its Keych
   assert.deepEqual(asked, ['reply-waiter-glitchtip']);
 });
 
-test('issues are read from the project issues endpoint, unresolved and newest first', () => {
+test('issues are read from the project issues endpoint, unresolved, in the default last-seen order', () => {
   assert.equal(
     issuesUrl(instances.glitchtip, web),
-    'https://errors.example.com/api/0/projects/acme/web/issues/?query=is%3Aunresolved&sort=date&limit=100',
+    'https://errors.example.com/api/0/projects/acme/web/issues/?query=is%3Aunresolved&limit=100',
   );
+});
+
+test('the issues request names no sort, since GlitchTip refuses sort=date with a 422 and Sentry rejects -last_seen', () => {
+  assert.equal(new URL(issuesUrl(instances.glitchtip, web)).searchParams.has('sort'), false);
 });
 
 test('the first look only remembers what is already open, so a backlog never wakes anyone', () => {
