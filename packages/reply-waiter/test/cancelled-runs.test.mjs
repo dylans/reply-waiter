@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check } from '../github-watcher.mjs';
-import { projectEvents } from '../gitlab-watcher.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { check, makeGh, wakeMessage as githubWake } from '../github-watcher.mjs';
+import { check as gitlabCheck, dryRun, projectEvents, wakeMessage as gitlabWake } from '../gitlab-watcher.mjs';
 
 const now = '2026-12-14T12:00:00Z';
 const sha = 'abcdef123456';
@@ -51,6 +54,348 @@ function fixture() {
       ...options,
     });
   return { pull, mr, routes, calls, github, gitlab, lookup };
+}
+
+const restriction = 'Retry commands are for the user only. Never rerun automatically.';
+
+function retryFixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'job-retries-'));
+  const previous = process.env.REPLY_WAITER_STATE_DIR;
+  process.env.REPLY_WAITER_STATE_DIR = dir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.REPLY_WAITER_STATE_DIR;
+    else process.env.REPLY_WAITER_STATE_DIR = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const setup = fixture();
+  const { pull, mr, lookup, routes, calls } = setup;
+  pull.user.login = me;
+  pull.state = 'open';
+  pull.head.ref = 'feature';
+  pull.head.repo = { id: 32 };
+  mr.author.username = me;
+  mr.state = 'opened';
+  mr.source_branch = 'feature';
+  const run = { id: 10, head_sha: sha, head_branch: 'feature', head_repository: { id: 32 }, event: 'pull_request', status: 'completed' };
+  const jobs = [];
+  routes['actions/runs/10'] = [run];
+  routes['actions/runs/10/jobs'] = [{ jobs }];
+  const checks = routes['commits/' + sha + '/check-runs'] = [];
+  const addJob = (id, name, conclusion) => {
+    jobs.push({ id, name, conclusion, run_id: 10, head_sha: sha });
+    checks.push({
+      name, conclusion, status: 'completed', head_sha: sha, app: { slug: 'github-actions' },
+      details_url: `https://github.com/${repo}/actions/runs/10/job/${id}`,
+    });
+  };
+  const posts = [];
+  const post = url => {
+    calls.push('POST');
+    posts.push(url);
+  };
+  lookup.retryJob = post;
+  return { ...setup, posts, post, run, jobs, checks, addJob };
+}
+
+const autoRerun = { cancelledDuplicates: true, flakyJobs: ['Unit *'], maxPerHead: 1 };
+
+test('GitHub retries the matching job, rechecks the head last and persists the budget across sessions', async t => {
+  const { github, posts, calls, addJob, checks, pull, routes, run } = retryFixture(t);
+  const settings = { flagCancelledRuns: false, autoRerun };
+  addJob(11, 'Unit (1 of 2)', 'failure');
+  addJob(12, 'Lint', 'failure');
+  addJob(13, 'Unit (2 of 2)', 'timed_out');
+  const first = await github({}, settings);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+  assert.equal(calls[calls.indexOf('POST') - 1], 'pulls/1');
+  assert.match(githubWake(first, settings), /requested rerun.*Unit \(1 of 2\).*https:\/\/github.com\/example\/app\/actions\/runs\/10/);
+  await github(JSON.parse(JSON.stringify(first.state)), settings);
+  checks.length = 0;
+  addJob(14, 'Unit (1 of 2)', 'failure');
+  await github({}, settings);
+  assert.equal(posts.length, 1);
+  pull.head.sha = run.head_sha = 'new';
+  routes['commits/new/check-runs'] = checks;
+  checks[0].head_sha = 'new';
+  routes['actions/runs/10/jobs'][0].jobs.at(-1).head_sha = 'new';
+  await github({}, settings);
+  assert.equal(posts.length, 2);
+});
+
+test('GitHub saves the retry for a failed shard until the workflow finishes', async t => {
+  const { github, run, posts, addJob, calls } = retryFixture(t);
+  addJob(11, 'Unit (1 of 2)', 'failure');
+  let state = {};
+  for (const status of ['in_progress', 'queued', undefined]) {
+    run.status = status;
+    const result = await github(state, { autoRerun });
+    assert.deepEqual(posts, []);
+    assert.doesNotMatch(githubWake(result, {}) ?? '', /requested rerun/);
+    state = result.state;
+  }
+  assert.equal(calls.includes('actions/runs/10/jobs'), false);
+  run.status = 'completed';
+  const finished = await github(state, { autoRerun });
+  assert.match(githubWake(finished, {}), /requested rerun of Unit \(1 of 2\)/);
+  await github(finished.state, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('a wildcard-only pattern disables automatic retries even alongside a valid pattern', async t => {
+  const { github, posts, addJob } = retryFixture(t);
+  addJob(11, 'Publish', 'failure');
+  addJob(12, 'Unit Tests', 'failure');
+  for (const pattern of ['*', '**', ' * * ', '   ']) {
+    await github({}, { autoRerun: { flakyJobs: ['Unit *', pattern] } });
+    assert.deepEqual(posts, [], pattern);
+  }
+});
+
+test('two GitHub reviewers sharing a state directory cannot both retry the same failed job', async t => {
+  const { github, addJob, posts, pull, routes } = retryFixture(t);
+  pull.user.login = 'author';
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  addJob(11, 'Unit Tests', 'failure');
+  const results = await Promise.all([github({}, { autoRerun }), github({}, { autoRerun })]);
+  assert.equal(posts.length, 1);
+  assert.equal(results.filter(result => githubWake(result, {})?.includes('requested rerun')).length, 1);
+});
+
+test('GitHub checks the live head again for every job and preserves the first notice if the head moves', async t => {
+  const { github, lookup, post, addJob, pull, routes, posts } = retryFixture(t);
+  addJob(11, 'Unit A', 'failure');
+  addJob(12, 'Unit B', 'failure');
+  lookup.retryJob = url => {
+    post(url);
+    routes['pulls/1'] = [{ ...pull, head: { ...pull.head, sha: 'moved' } }];
+  };
+  const result = await github({}, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+  assert.match(githubWake(result, {}), /requested rerun of Unit A/);
+});
+
+test('GitHub reports running duplicates and retries the cancellation only after a sibling succeeds', async t => {
+  const { github, addJob, checks, posts } = retryFixture(t);
+  addJob(11, 'A', 'cancelled');
+  addJob(12, 'B', 'cancelled');
+  addJob(13, 'C', 'cancelled');
+  addJob(14, 'D', 'cancelled');
+  addJob(15, 'E', 'cancelled');
+  addJob(16, 'A', 'success');
+  addJob(17, 'B', 'skipped');
+  checks.push({ name: 'C', head_sha: sha, status: 'in_progress', app: { slug: 'github-actions' } },
+    { name: 'D', head_sha: 'past', conclusion: 'success', app: { slug: 'github-actions' } },
+    { name: 'E', head_sha: sha, status: 'queued', app: { slug: 'github-actions' } });
+  await github({}, { autoRerun: { flakyJobs: ['A*'] } });
+  assert.equal(posts.length, 0);
+  const result = await github({}, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+  const message = githubWake(result, {});
+  assert.match(message, /requested rerun.*A/);
+  assert.match(message, /cancelled: B/);
+  assert.doesNotMatch(message, /cancelled duplicate: A,/);
+  assert.match(message, /cancelled duplicate: C, run 10/);
+  assert.match(message, /cancelled duplicate: E, run 10/);
+  const sibling = checks.find(check => check.status === 'in_progress');
+  sibling.status = 'completed';
+  sibling.conclusion = 'success';
+  const next = await github(result.state, { autoRerun });
+  assert.match(githubWake(next, {}), /requested rerun of C/);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/13/rerun']);
+});
+
+test('GitHub refuses moved heads, queue runs, stale jobs, unrelated branches and inactive settings', async t => {
+  const { github, routes, pull, addJob, posts, run, jobs, checks, calls } = retryFixture(t);
+  addJob(19, 'Unit Tests', 'failure');
+  for (const options of [{}, { retryCommands: 'user', autoRerun }, { autoRerun: { ...autoRerun, maxPerHead: 0 } },
+    { autoRerun: { flakyJobs: 'Unit Tests' } }, { autoRerun: { flakyJobs: ['Unit'] } }]) await github({}, options);
+  assert.equal(calls.includes('actions/runs/10'), false);
+  for (const [object, key, value] of [
+    [run, 'event', 'merge_group'], [run, 'head_branch', 'gh-readonly-queue/main/pr-1-abc'], [run, 'head_branch', 'other'],
+    [run, 'head_sha', 'old'], [run, 'id', 22], [run, 'head_repository', { id: 99 }], [run, 'pull_requests', [{ number: 2 }]],
+    [checks[0], 'head_sha', 'old'],
+    [checks[0], 'app', { slug: 'other' }], [jobs[0], 'head_sha', 'old'], [jobs[0], 'name', 'Other'],
+    [jobs[0], 'conclusion', 'success'], [jobs[0], 'id', 18], [pull, 'draft', true], [pull, 'state', 'closed'],
+  ]) {
+    const original = object[key];
+    object[key] = value;
+    await github({}, { autoRerun });
+    object[key] = original;
+    assert.equal(posts.length, 0, key);
+  }
+  routes['pulls/1'] = [{ ...pull, head: { ...pull.head, sha: 'moved' } }];
+  await github({}, { autoRerun });
+  assert.equal(posts.length, 0);
+  routes['pulls/1'] = [pull];
+  await github({}, { autoRerun });
+  assert.equal(posts.length, 1);
+});
+
+test('GitHub verifies a cached claim before writing and accepts only a current review or live claim', async t => {
+  const { pull, github, routes, addJob, posts } = retryFixture(t);
+  pull.user.login = 'author';
+  addJob(11, 'Unit Tests', 'failure');
+  const options = { autoRerun, watchReviewQueue: false };
+  routes['pulls/1/reviews'] = [{ user: { login: me }, commit_id: 'previous', state: 'COMMENTED' }];
+  await github({}, options);
+  const ciClaims = { [repo + '#1']: { active: true, sha, checked: Date.parse(now) } };
+  await github({ ciClaims }, options);
+  assert.equal(posts.length, 0);
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
+  await github({}, options);
+  assert.equal(posts.length, 1);
+  routes['issues/1/reactions'] = [];
+  routes['pulls/1/reviews'][0].commit_id = sha;
+  addJob(12, 'Unit More', 'failure');
+  await github({}, options);
+  assert.equal(posts.length, 2);
+});
+
+test('a larger cap requires distinct attempts and a lost POST response still consumes a slot', async t => {
+  const { github, lookup, addJob, post, posts } = retryFixture(t);
+  const options = { autoRerun: { flakyJobs: ['Unit *'], maxPerHead: 2 } };
+  addJob(11, 'Unit Tests', 'failure');
+  lookup.retryJob = url => { post(url); throw new Error('timeout'); };
+  const first = await github({}, options);
+  assert.doesNotMatch(githubWake(first, options) ?? '', /requested rerun/);
+  lookup.retryJob = post;
+  await github({}, options);
+  addJob(12, 'Unit Tests', 'failure');
+  await github({}, options);
+  addJob(13, 'Unit Tests', 'failure');
+  await github({}, options);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/12/rerun']);
+});
+
+test('GitHub skips a queue ref even if the event says push, and matches the whole job name literally except for stars', async t => {
+  const { github, pull, run, posts, addJob } = retryFixture(t);
+  addJob(11, 'Check [web] / Unit (1 of 2)', 'failure');
+  addJob(12, 'Check w / Unit (2 of 2)', 'failure');
+  addJob(13, 'Check [web] / Unit (2 of 2) slow', 'failure');
+  const settings = { autoRerun: { flakyJobs: ['Check [web]*Unit (* of 2)'] } };
+  pull.head.ref = run.head_branch = 'gh-readonly-queue/main/pr-1-abc';
+  run.event = 'push';
+  await github({}, settings);
+  assert.equal(posts.length, 0);
+  pull.head.ref = run.head_branch = 'feature';
+  await github({}, settings);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('GitHub writes use the single job endpoint without pagination', () => {
+  const calls = [];
+  const gh = makeGh({}, (name, args) => calls.push([name, args]));
+  gh.retryJob('repos/example/app/actions/jobs/11/rerun');
+  assert.deepEqual(calls, [['gh', ['api', '--method', 'POST', '--silent', 'repos/example/app/actions/jobs/11/rerun']]]);
+});
+
+test('two GitLab watchers reach the final head read before either reserves and only one submits the retry', async t => {
+  const { gitlab, calls, routes, posts } = retryFixture(t);
+  routes['merge_requests/1/pipelines'] = [{ id: 10, sha, ref: 'feature', status: 'failed' }];
+  routes['pipelines/10/jobs'] = [{ id: 11, name: 'Unit Tests', status: 'failed' }];
+  const results = await Promise.all([gitlab(undefined, { autoRerun }), gitlab(undefined, { autoRerun })]);
+  assert.deepEqual(calls.filter(call => call === 'merge_requests/1' || call === 'POST'), ['merge_requests/1', 'merge_requests/1', 'POST']);
+  assert.equal(posts.length, 1);
+  assert.equal(results.filter(result => result.events.some(event => event.detail.startsWith('requested rerun'))).length, 1);
+});
+
+test('GitLab reports a running sibling and retries only after it succeeds', async t => {
+  const { gitlab, routes, posts } = retryFixture(t);
+  const pipeline = { id: 10, sha, ref: 'feature', status: 'running' };
+  const sibling = { id: 12, name: 'Unit Tests', status: 'running' };
+  routes['merge_requests/1/pipelines'] = [pipeline];
+  routes['pipelines/10/jobs'] = [{ id: 11, name: 'Unit Tests', status: 'canceled' }, sibling];
+  const first = await gitlab(undefined, { autoRerun });
+  assert.match(gitlabWake(first.events), /cancelled duplicate: Unit Tests/);
+  assert.deepEqual(posts, []);
+  pipeline.status = 'success';
+  sibling.status = 'success';
+  const next = await gitlab(first.state, { autoRerun });
+  assert.match(gitlabWake(next.events), /requested rerun of Unit Tests/);
+  assert.deepEqual(posts, ['https://gitlab.com/api/v4/projects/example%2Fapp/jobs/11/retry']);
+});
+
+test('GitLab retries eligible jobs on the head, excludes merge trains, and never writes during a dry run', async t => {
+  const { routes, lookup, posts, post, calls, mr } = retryFixture(t);
+  const pipeline = { id: 10, sha, ref: 'refs/merge-requests/1/head', status: 'failed' };
+  routes['merge_requests/1/pipelines'] = [pipeline];
+  routes['pipelines/10/jobs'] = [
+    { id: 11, name: 'Unit Tests', status: 'failed' }, { id: 12, name: 'Docs', status: 'failed' },
+    { id: 13, name: 'Build', status: 'canceled' }, { id: 14, name: 'Build', status: 'success' },
+  ];
+  const config = { projects: [project], events: { pipeline: true }, autoRerun };
+  const options = {
+    config, now, tokenFor: () => 'test',
+    fetchImpl: async (url, init) => {
+      if (init.method === 'POST') {
+        post(url);
+        return Response.json({ id: posts.length + 20 });
+      }
+      return Response.json(url.endsWith('/user') ? { username: me } : lookup(url));
+    },
+  };
+  const state = { ['gitlab.com/' + repo]: { since: now } };
+  await dryRun(options);
+  await gitlabCheck(options);
+  pipeline.ref = 'refs/merge-requests/1/train';
+  await gitlabCheck({ ...options, state });
+  pipeline.ref = 'feature';
+  routes['merge_requests/1'] = { ...mr, sha: 'moved' };
+  await gitlabCheck({ ...options, state });
+  assert.deepEqual(posts, []);
+  routes['merge_requests/1'] = mr;
+  const result = await gitlabCheck({ ...options, state });
+  assert.deepEqual(posts, [11, 13].map(id => `https://gitlab.com/api/v4/projects/example%2Fapp/jobs/${id}/retry`));
+  assert.equal(calls[calls.lastIndexOf('POST') - 1], 'merge_requests/1');
+  assert.match(gitlabWake(result.events), /requested rerun of Unit Tests .*https:\/\/gitlab.com\/example\/app\/-\/jobs\/21/);
+  await gitlabCheck({ ...options, state: JSON.parse(JSON.stringify(result.state)) });
+  assert.equal(posts.length, 2);
+});
+
+test('GitLab assignment alone cannot authorize a retry, and a comment must belong to the current version', async t => {
+  const { routes, mr, gitlab, posts } = retryFixture(t);
+  mr.author.username = 'other';
+  routes['merge_requests/1/pipelines'] = [{ id: 10, sha, ref: 'feature', status: 'failed' }];
+  routes['pipelines/10/jobs'] = [{ id: 11, name: 'Unit Tests', status: 'failed' }];
+  await gitlab(undefined, { autoRerun });
+  routes['merge_requests/1/notes'] = [{ author: { username: me }, created_at: now }];
+  const version = { created_at: now, head_commit_sha: 'old' };
+  routes['merge_requests/1/versions'] = [version];
+  await gitlab(undefined, { autoRerun });
+  assert.deepEqual(posts, []);
+  version.head_commit_sha = sha;
+  await gitlab(undefined, { autoRerun });
+  assert.equal(posts.length, 1);
+});
+
+for (const retryCommands of [undefined, 'agent', 'user']) {
+  test(`GitHub and GitLab show retry commands with the ${retryCommands ?? 'default'} policy`, async () => {
+    const { github, gitlab, pull, routes } = fixture();
+    pull.user.login = me;
+    routes['commits/' + sha + '/check-runs'] = [
+      { name: 'Unit', conclusion: 'cancelled', details_url: 'https://github.com/example/app/actions/runs/123/job/999' },
+      { name: 'Unit', conclusion: 'success' },
+    ];
+    routes['merge_requests/1/pipelines'] = [{ id: 1, sha, status: 'success' }];
+    routes['pipelines/1/jobs'] = [
+      { name: 'Test', id: 7, status: 'canceled' },
+      { name: 'Test', id: 8, status: 'success' },
+    ];
+    const config = { retryCommands };
+    const gh = await github({}, config);
+    const gl = await gitlab(undefined, config);
+    const pullMessage = githubWake(gh, config);
+    const mergeMessage = gitlabWake(gl.events);
+    assert.ok(pullMessage.includes('gh run rerun 123 -R example/app'));
+    assert.ok(mergeMessage.includes('glab ci retry 7 -R example/app'));
+    for (const message of [pullMessage, mergeMessage]) {
+      if (retryCommands === 'user') assert.ok(message.includes(restriction));
+      else assert.doesNotMatch(message, /user only|never rerun automatically/i);
+    }
+    const changed = { retryCommands: retryCommands === 'user' ? 'agent' : 'user' };
+    assert.deepEqual((await github(gh.state, changed)).attention, []);
+    assert.deepEqual((await gitlab(gl.state, changed)).events, []);
+  });
 }
 
 for (const own of [true, false]) {
@@ -191,7 +536,7 @@ test('GitLab checks older jobs on the head but skips superseded canceled pipelin
   routes['pipelines/4/jobs'] = [{ id: 41, name: 'Test', status: 'success' }];
   routes['pipelines/2/jobs'] = [{ id: 21, name: 'Test', status: 'canceled' }];
   const pending = { since: now, requests: { 1: { pendingHead: sha, waitingCI: true } } };
-  const result = await gitlab(pending, { watchReviewCI: true });
+  const result = await gitlab(pending, { watchReviewCI: true, retryCommands: 'user' });
   assert.deepEqual(calls, [
     'merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/pipelines',
     'merge_requests/1', 'merge_requests/1', 'pipelines/4/jobs', 'pipelines/2/jobs',

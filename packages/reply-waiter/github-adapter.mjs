@@ -56,12 +56,34 @@ function approvals(gh, owner, name, pull, detail) {
   return { pr, required };
 }
 
-function cancellationJobs(runs, sha) {
-  const jobs = runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => ({
-    name: run.name, result: run.conclusion ?? run.status,
-    id: /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run.details_url ?? run.html_url)?.[1],
-  }));
+function cancellationJobs(runs, sha, repo) {
+  const jobs = runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => {
+    const url = run.details_url ?? run.html_url ?? '';
+    const id = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(url)?.[1];
+    const runUrl = `https://github.com/${repo}/actions/runs/${id}`;
+    const current = run.head_sha === sha && run.app?.slug === 'github-actions';
+    const jobId = current && id && url.startsWith(runUrl) && /^\/job\/(\d+)(?:[/?#]|$)/.exec(url.slice(runUrl.length))?.[1];
+    return { name: run.name, result: run.conclusion ?? run.status, id, current, jobId, runUrl };
+  });
   return { jobs };
+}
+
+async function retryJob(gh, client, root, pull, job, reserve) {
+  const { sha, ref } = pull.head;
+  const url = `${root}/actions/runs/${job.id}`;
+  const [run] = gh(url);
+  if (run?.status !== 'completed') return;
+  if (!ref || ref.startsWith('gh-readonly-queue/') || run.head_sha !== sha || run.head_branch !== ref || String(run.id) !== job.id ||
+      !['pull_request', 'push'].includes(run.event)) return;
+  if (pull.head.repo?.id && run.head_repository?.id !== pull.head.repo.id) return;
+  if (run.pull_requests?.length && !run.pull_requests.some(item => item.number === pull.number)) return;
+  const jobs = gh(`${url}/jobs?filter=latest&per_page=100`).flatMap(page => page.jobs);
+  if (!jobs.some(item => String(item.id) === job.jobId && String(item.run_id) === job.id && item.head_sha === sha &&
+      item.name === job.name && item.conclusion === job.result)) return;
+  const [current] = gh(`${root}/pulls/${pull.number}`, { fresh: true });
+  if (current?.state !== 'open' || current.draft || current.head?.sha !== sha || current.head.ref !== ref || !reserve()) return;
+  await client.retryJob(`${root}/actions/jobs/${job.jobId}/rerun`);
+  return job.runUrl;
 }
 
 function reviewChecks(host, sha) {
@@ -106,7 +128,9 @@ export function githubAdapter(client, repo) {
         },
         own: pull.user?.login === me,
         reviewer: mine.some(review => review.commit_id === sha),
-        cancellationJobs: () => cancellationJobs(this.checks(sha), sha),
+        reviewed: () => mine.some(review => review.commit_id === sha && ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED'].includes(review.state)),
+        cancellationJobs: () => cancellationJobs(this.checks(sha), sha, repo),
+        retryJob: client.retryJob && ((job, reserve) => retryJob(gh, client, root, pull, job, reserve)),
         reviewing: mine.some(review => review.commit_id === sha && ['PENDING', 'COMMENTED'].includes(review.state)),
         approvedSince: time => mine.some(review => review.state === 'APPROVED' && Date.parse(review.submitted_at) >= time),
         reactions: () => this.reactions(number),

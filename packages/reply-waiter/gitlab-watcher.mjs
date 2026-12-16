@@ -8,6 +8,7 @@ import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-def
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
+import { retryGuidance } from './review-cancellations.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
@@ -56,13 +57,18 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
 export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
   env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
 
-const gitlabReader = (token, fetchImpl = fetch) => async url => {
-  const response = await gitlabFetch(url, token, fetchImpl);
-  if (!response.ok) {
-    throw Object.assign(new Error(`GitLab answered ${response.status}`), { status: response.status });
-  }
-  return response.json();
-};
+function gitlabReader(token, fetchImpl) {
+  const request = async (url, init) => {
+    const response = await gitlabFetch(url, token, fetchImpl, init);
+    if (!response.ok) {
+      throw Object.assign(new Error(`GitLab answered ${response.status}`), { status: response.status });
+    }
+    return response.json();
+  };
+  const get = url => request(url);
+  get.retryJob = url => request(url, { method: 'POST', redirect: 'error' });
+  return get;
+}
 
 export const isMine = (request, me) =>
   request.author?.username === me || usernamesOf(request.assignees).includes(me) || usernamesOf(request.reviewers).includes(me);
@@ -136,8 +142,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const finishedReview = checkCI && (await runFeature('reviewCI', evidence, `review-ci:${id}@${request.sha}`)).notice;
     if (checkRuns) {
       record.cancellations = before?.cancellations;
-      const { notices } = await runFeature('cancellations', evidence, `cancelled:${id}@${request.sha}`);
-      if (state && notices) raise('pipeline', ref, notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
+      const { notices } = await runFeature('cancellations', evidence, `cancelled:${id}@${request.sha}`, { config: settings, baseline: !state });
+      if (state && notices) raise('pipeline', ref, notices.join('; ') + retryGuidance(settings.retryCommands));
     }
     if (checkHold && request.sha) await runFeature('holds', evidence, `comment-version:${id}`, { anchor: true });
     if (trackComment) await runFeature('commits', evidence, `review-comment:${id}`, { page });
@@ -273,7 +279,8 @@ export const routeEvents = options => routeProjects(projectKey, options);
 const label = { mergeReady: 'merge readiness', opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
 
 const describe = event => {
-  const title = event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
+  const title = event.kind === 'pipeline' && event.detail.startsWith('requested rerun') ? 'job retry' :
+    event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
   const summary = `- ${event.project} ${event.ref} ${event.title} (${title}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
   if (!event.decision) return summary;
   const { action, rule, sha } = event.decision;
@@ -346,7 +353,7 @@ export async function dryRun({ config, hours = 24, now = new Date().toISOString(
   const since = new Date(Date.parse(now) - hours * 60 * 60 * 1000).toISOString();
   const state = Object.fromEntries(config.projects.map(project => [projectKey(project), { since, requests: {}, issues: [] }]));
   const errors = [];
-  const result = await check({ config, state, now, tokenFor, fetchImpl, onError: (error, project) => errors.push(`${projectKey(project)}: ${error.message}`) });
+  const result = await check({ config: { ...config, autoRerun: undefined }, state, now, tokenFor, fetchImpl, onError: (error, project) => errors.push(`${projectKey(project)}: ${error.message}`) });
   const { routed, unrouted } = routeEvents({ events: result.events, projects: config.projects, sessions, now });
   return { events: result.events, routed: Object.fromEntries(routed), unrouted, errors };
 }

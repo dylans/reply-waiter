@@ -69,7 +69,7 @@ Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.js
 
 ## Tokens
 
-Each service needs one read-only token. Keep them in macOS Keychain, not in a dotfile or `.env`: the hook reads Keychain when the environment has no value, so nothing is written to disk in plain text.
+Read-only tokens suffice for watching. [Automatic job retries](#retry-jobs-automatically) require write access. Keep tokens in macOS Keychain. The hook reads Keychain when the environment has no value.
 
 | Service | Keychain item (`-s`) | Environment override | Where to make it |
 |---|---|---|---|
@@ -398,7 +398,9 @@ Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/
 <!-- watcher-settings -->
 | Setting | Type | Default | Hosts | Description |
 | --- | --- | --- | --- | --- |
-| `flagCancelledRuns` | boolean | false | GitHub, GitLab | Flag cancelled duplicates and show the manual retry command. |
+| `flagCancelledRuns` | boolean | false | GitHub, GitLab | Flag cancelled duplicates and show the retry command. |
+| `retryCommands` | string | "agent" | GitHub, GitLab | Use `agent` to show the command without a restriction or `user` to reserve retries for you and disable automatic retries. |
+| `autoRerun` | object | {"cancelledDuplicates":false,"flakyJobs":[],"maxPerHead":1} | GitHub, GitLab | Opt in to retry cancelled duplicates or failed jobs matching a name pattern. The limit applies per job name and head commit. |
 | `watchReviewCI` | boolean | false | GitHub, GitLab | Notify once when pending checks finish on a change you review. |
 | `holdReviewRequests` | boolean | false | GitHub, GitLab | Hold reminders while another human reviewer requests changes. |
 | `showCommitSubjects` | boolean | false | GitHub, GitLab | Show commit subjects and file counts since your review. |
@@ -775,7 +777,33 @@ Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this o
 
 ### Flag cancelled duplicate checks
 
-Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. Retry commands are suggestions only. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+
+When a duplicate has a run or job ID, the alert shows the `gh run rerun` or `glab ci retry` command. By default, `"retryCommands": "agent"` shows the command without a restriction. Set `"retryCommands": "user"` to add “Retry commands are for the user only. Never rerun automatically.” This also disables automatic retries. Neither setting by itself starts a retry.
+
+### Retry jobs automatically
+
+Automatic retries are off by default. To enable them, add `autoRerun` to `github.json` or `gitlab.json`. You can enable either rule independently of `flagCancelledRuns`.
+
+```json
+{
+  "autoRerun": {
+    "cancelledDuplicates": true,
+    "flakyJobs": ["Unit tests (*)", "Browser smoke"],
+    "maxPerHead": 1
+  }
+}
+```
+
+- `cancelledDuplicates` retries a cancelled job only after another job with the same name succeeds on the same commit. Running or queued jobs can trigger duplicate alerts only.
+- `flakyJobs` retries failed jobs whose full name matches a case-sensitive pattern. Name test jobs only. `*` matches any text, including slashes. All other characters are literal. A pattern containing only stars or whitespace disables automatic retries.
+- `maxPerHead` limits requests per job name and commit in a repository. The watcher saves each attempt before sending it, so sessions share the limit across restarts. A timeout or rejected request consumes an attempt. Raising the limit lets a new failed job ID qualify. It never retries the same ID twice.
+
+On GitHub, the watcher waits for the entire workflow run to finish before spending a retry, even when one test shard fails early. On GitLab, enable pipeline events. The first GitLab baseline and dry runs never submit retries.
+
+The watcher checks that the change is open, ready for review and still on the same commit immediately before each request. It only retries jobs on changes you authored, actively claimed or reviewed on that head. It skips merge queues and merge trains. Accepted requests appear in the alert with a link.
+
+Give GitHub Actions write access or use a GitLab token with permission to retry jobs only if you enable this option. [GitHub’s job endpoint](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run) also reruns jobs that depend on the selected job. [GitLab’s retry endpoint](https://docs.gitlab.com/api/jobs/#retry-a-job) targets a single job.
 
 ### Hold review reminders while another reviewer requests changes
 
