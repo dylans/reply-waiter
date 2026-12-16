@@ -449,3 +449,14 @@ test('unsafe or oversized files never enter the inbox', () => {
   }
   assert.deepEqual(store.inbox('other'), []);
 });
+
+test('a token prefix inside an ordinary word does not make the file secret', () => {
+  const store = fixture({ other: { tool: 'claude' } });
+  const file = path.join(store.dir, 'notes');
+  const attach = () => send(store, { to: 'other', fromSession: 'one', file });
+  fs.writeFileSync(file, 'Run the task-runner before release.');
+  assert.equal(attach().message.attachment.preview, 'Run the task-runner before release.');
+  fs.writeFileSync(file, 'key=sk-exampletoken');
+  assert.throws(attach, /Nothing was sent/);
+  assert.equal(store.inbox('other').length, 1);
+});

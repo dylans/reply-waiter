@@ -220,7 +220,7 @@ const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 256 * 1024;
 const sensitiveName = /^(?:\.env.*|id_.*|.*\.pem)$/i;
-const sensitiveText = /PRIVATE KEY|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|sk-|AKIA|AIza|npm_|eyJ[\w-]+\.)[\w-]{6,}/i;
+const sensitiveText = /PRIVATE KEY|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|\bsk-|AKIA|AIza|npm_|eyJ[\w-]+\.)[\w-]{6,}/i;
 
 function readAttachment(file) {
   if ([file, fs.realpathSync(file)].some(name => sensitiveName.test(path.basename(name)))) {
