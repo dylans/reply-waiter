@@ -1,8 +1,8 @@
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 export function activeClaim(eyes, me, now, hours = defaultClaimHours) {
-  const active = othersClaims(eyes, { now, hours }).some(claim => claim.login === me);
-  return { active, present: eyes.some(eye => eye.login === me) };
+  const active = othersClaims(eyes, { now, hours }).find(claim => claim.login === me);
+  return { active: Boolean(active), started: active && Date.parse(active.at), present: eyes.some(eye => eye.login === me) };
 }
 
 export async function allPages(get, url) {
@@ -21,8 +21,8 @@ export function checkRunsFor(gh, repo, sha) {
 
 export function followingClaim(claim, sha, now, approvedSince) {
   if (claim?.sha !== sha) return false;
-  if (claim.active) return !approvedSince(claim.checked);
-  return Boolean(claim.inferred && Date.parse(now) - claim.inferred < 21600000 && !approvedSince(claim.inferred));
+  if (claim.active) return !approvedSince(claim.started ?? claim.checked);
+  return Boolean(claim.inferred && Date.parse(now) - claim.inferred < 21600000 && !approvedSince(claim.started ?? claim.inferred));
 }
 
 export function reviewCandidate(author, me, draft, ignored) {
@@ -31,11 +31,11 @@ export function reviewCandidate(author, me, draft, ignored) {
 
 export async function cachedClaim(previous, sha, now, read, releasedAt) {
   if (previous?.sha === sha && previous.releasedAt === releasedAt && Date.parse(now) - previous.checked < 600000) return previous;
-  const { active, present } = await read();
+  const { active, present, started } = await read();
   const prior = previous?.sha === sha ? previous : null;
   const checked = Date.parse(now);
   const inferred = present || releasedAt ? undefined : prior?.active ? prior.checked : prior?.inferred;
-  return { sha, releasedAt, checked, active, inferred };
+  return { sha, releasedAt, checked, active, inferred, started: inferred ? prior.started : started };
 }
 
 export async function trackedRequests(requests, known, tracked, get, base, onError, project) {

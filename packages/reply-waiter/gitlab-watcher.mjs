@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { cancellationNotices, releasedAt, finishedChecks, gitlabEyes } from './review-claims.mjs';
+import { cancellationNotices, recentRelease, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview, mergeNeeds } from './gitlab-review.mjs';
 import { readiness, humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
 import { trackedRequests, cachedClaim, activeClaim, followingClaim, allPages } from './review-poll.mjs';
@@ -169,7 +169,7 @@ async function reviewedPipelines(get, base, request) {
   const detail = await get(url);
   if (detail.sha !== sha) return;
   if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
-  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return;
+  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return null;
   const names = [];
   for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
     const jobs = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
@@ -244,14 +244,16 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
       failedPipeline: before?.failedPipeline ?? null,
     };
+    let finishedReview;
     if (watchReviewCI && !authoredByMe && !isDraft(request) && !ignored(request.author) && events.review && request.sha) {
       record.reviewCI = before?.reviewCI ?? [];
       if (!record.reviewCI.includes(request.sha)) {
         try {
           const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
-          const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
+          const release = recentRelease({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
           const approvedSince = time => notes.some(note => note.author?.username === me && note.system && Date.parse(note.created_at) >= time && /^approved this merge request/i.test(note.body));
-          const released = at && !approvedSince(Date.parse(at));
+          const at = release?.at;
+          const released = at && !approvedSince(release.started ?? Date.parse(at));
           record.ciClaim = before?.ciClaim;
           if (!commented && !released) {
             record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
@@ -259,10 +261,13 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           }
           if (commented || released || followingClaim(record.ciClaim, request.sha, now, approvedSince)) {
             record.waitingCI = true;
+            if (before?.pendingHead === request.sha) record.pendingHead = request.sha;
             const text = await reviewedPipelines(get, base, request);
+            if (text === null) record.pendingHead = request.sha;
             if (text) {
               record.waitingCI = false;
-              if (state) raise('review', ref, text);
+              delete record.pendingHead;
+              if (before?.pendingHead === request.sha) finishedReview = text;
               record.reviewCI = [...record.reviewCI, request.sha];
             }
           }
@@ -358,6 +363,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           }
         }
       }
+      if (!held && finishedReview) raise('review', ref, finishedReview);
       const candidates = [];
       const incoming = (kind, detail) => {
         if ((held && kind !== 'review') || !events[kind]) return;

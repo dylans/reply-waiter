@@ -8,6 +8,9 @@ const sha = 'abcdef123456';
 const me = 'reader';
 const repo = 'example/app';
 const project = { host: 'gitlab.com', project: repo };
+const pendingPull = { waitingCI: { [repo + '#1']: sha } };
+const pendingMerge = { since: now, requests: { 1: { waitingCI: true, pendingHead: sha } } };
+
 function fixture() {
   const pull = { number: 1, user: { login: 'author' }, head: { sha }, base: { ref: 'main' }, title: 'Change' };
   const mr = { iid: 1, sha, author: { username: 'author' }, reviewers: [{ username: me }], title: 'Change', created_at: now };
@@ -59,20 +62,21 @@ test('reviewed GitHub head waits for named statuses and jobs then reports once',
   const status = { context: 'external', state: 'pending' };
   routes['commits/' + sha + '/status'] = [{ statuses: [status, { context: null, state: 'pending' }] }];
   routes['commits/' + sha + '/check-runs'] = [{ name: 'Test', status: 'completed', conclusion: 'cancelled' }];
-  assert.deepEqual((await github()).updates, []);
+  const pending = await github();
+  assert.deepEqual(pending.updates, []);
   status.state = 'failure';
-  const first = await github();
+  const first = await github(pending.state);
   assert.equal(first.updates[0].text, 'checks finished on #1 at abcdef12: red: Test, external');
   assert.deepEqual((await github(first.state)).updates, []);
 });
 test('GitHub checks require a claim or active review and the head must still match', async () => {
   const { github, routes } = fixture();
   routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
-  assert.deepEqual((await github()).updates, []);
+  assert.deepEqual((await github(pendingPull)).updates, []);
   routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
-  assert.match((await github()).updates[0].text, /green/);
+  assert.match((await github(pendingPull)).updates[0].text, /green/);
   routes['pulls/1'] = [{ head: { sha: 'next' } }];
-  assert.deepEqual((await github()).updates, []);
+  assert.deepEqual((await github(pendingPull)).updates, []);
 });
 test('GitLab reviewer waits for all pipelines then sees failed job names once', async () => {
   const { gitlab, routes } = fixture();
@@ -83,18 +87,19 @@ test('GitLab reviewer waits for all pipelines then sees failed job names once', 
     { name: 'unit', status: 'failed' },
     { name: 'lint', status: 'canceled' },
   ];
+  const pending = await gitlab();
   assert.deepEqual(
-    (await gitlab()).events.filter((e) => e.kind === 'review'),
+    pending.events.filter((e) => e.kind === 'review'),
     [],
   );
   pipeline.status = 'failed';
-  const first = await gitlab();
+  const first = await gitlab(pending.state);
   assert.equal(first.events.find((e) => e.kind === 'review').detail, 'checks finished on !1 at abcdef12: red: unit, lint');
   assert.deepEqual((await gitlab(first.state)).events, []);
 });
 test('GitLab claim qualifies while unclaimed or moved heads stay quiet', async () => {
   const { gitlab, routes } = fixture();
-  const verdict = async () => (await gitlab()).events.find((e) => e.kind === 'review')?.detail;
+  const verdict = async () => (await gitlab(pendingMerge)).events.find((e) => e.kind === 'review')?.detail;
   routes['merge_requests/1/pipelines'] = [{ id: 1, status: 'success', sha }];
   assert.equal(await verdict(), undefined);
   routes['merge_requests/1/award_emoji'] = [{ user: { username: me }, name: 'eyes', created_at: now }];
@@ -128,9 +133,9 @@ test('GitLab newest pipeline wins and a final head change prevents delivery', as
     { sha, id: 2, status: 'manual' },
     { sha, id: 3, status: 'scheduled', ref: 'other' },
   ];
-  assert.match((await gitlab()).events.find((e) => e.kind === 'review').detail, /green/);
+  assert.match((await gitlab(pendingMerge)).events.find((e) => e.kind === 'review').detail, /green/);
   let count = 0;
-  const result = await gitlab(undefined, {
+  const result = await gitlab(pendingMerge, {
     get: (url) => (url.endsWith('/merge_requests/1') && ++count === 2 ? { sha: 'moved' } : lookup(url)),
   });
   assert.equal(count, 2);
@@ -170,10 +175,10 @@ test('released claim follows only that head until approval or expiry', async (t)
   assert.equal(releasedAt(parseTarget(url), me, 'moved', now), undefined);
   const { github, routes } = fixture();
   routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
-  assert.match((await github()).updates[0].text, /green/);
+  assert.match((await github(pendingPull)).updates[0].text, /green/);
   routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
-  assert.deepEqual((await github()).updates, []);
-  const cached = { ciClaims: { 'example/app#1': { sha, checked: Date.parse(now) - 1000, active: true } } };
+  assert.deepEqual((await github(pendingPull)).updates, []);
+  const cached = { ...pendingPull, ciClaims: { 'example/app#1': { sha, checked: Date.parse(now) - 1000, active: true } } };
   assert.deepEqual((await github(cached)).updates, []);
 });
 
@@ -192,7 +197,7 @@ test('GitLab approval after release invalidates a cached claim', async (t) => {
     now: () => now,
   });
   const { gitlab, routes } = fixture();
-  const state = { since: now, requests: { 1: { ciClaim: { sha, checked: Date.parse(now) - 1000, active: true } } } };
+  const state = { since: now, requests: { 1: { waitingCI: true, pendingHead: sha, ciClaim: { sha, checked: Date.parse(now) - 1000, active: true } } } };
   routes['merge_requests/1/pipelines'] = [{ sha, id: 1, status: 'success' }];
   assert.match((await gitlab(state)).events.find((e) => e.kind === 'review').detail, /green/);
   routes['merge_requests/1/notes'] = [
@@ -209,13 +214,13 @@ test('a disappearing GitHub claim follows the same head across polls without rea
   const key = repo + '#1';
   const config = { flagCancelledRuns: true, watchReviewQueue: false };
   const prior = Date.parse(now) - 660000;
-  const cached = { ciClaims: { [key]: { sha, checked: prior, active: true } } };
+  const cached = { ...pendingPull, ciClaims: { [key]: { sha, checked: prior, active: true } } };
   const waiting = await github(cached, config);
   assert.equal(calls.filter(route => route.endsWith('/check-runs')).length, 1);
   routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
   assert.match((await github(JSON.parse(JSON.stringify(waiting.state)), config)).updates[0].text, /green/);
   for (const claim of [{ sha: 'old', checked: prior }, { sha, checked: prior - 21600000 }]) {
-    assert.deepEqual((await github({ ciClaims: { [key]: { ...claim, active: true } } }, config)).updates, []);
+    assert.deepEqual((await github({ ...pendingPull, ciClaims: { [key]: { ...claim, active: true } } }, config)).updates, []);
   }
   routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
   assert.deepEqual((await github(cached, config)).updates, []);
@@ -225,14 +230,14 @@ test('an expired reaction still present on GitHub is not a release', async () =>
   const { github, routes } = fixture();
   routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: '2026-12-14T07:50:00Z' }];
   routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
-  const state = { ciClaims: { [repo + '#1']: { sha, active: true, checked: Date.parse(now) - 660000 } } };
+  const state = { ...pendingPull, ciClaims: { [repo + '#1']: { sha, active: true, checked: Date.parse(now) - 660000 } } };
   assert.deepEqual((await github(state)).updates, []);
 });
 
 test('GitLab tracks a removed claim without a fresh edit and selects the newest pipeline first', async () => {
   const { gitlab, routes, lookup, mr } = fixture();
   mr.state = 'opened';
-  const state = { since: now, requests: { 1: { waitingCI: true, ciClaim: { sha, active: true, checked: Date.parse(now) - 660000 } } } };
+  const state = { since: now, requests: { 1: { waitingCI: true, pendingHead: sha, ciClaim: { sha, active: true, checked: Date.parse(now) - 660000 } } } };
   const get = url => url.includes('/merge_requests?') ? [] : lookup(url);
   routes['merge_requests/1/pipelines'] = [{ sha, id: 2, status: 'success' }, { sha, id: 1, status: 'failed' }];
   const result = await gitlab(state, { get });
@@ -248,8 +253,125 @@ test('a live claim shares one GitHub check-runs read between CI and cancellation
     { name: 'build', status: 'completed', conclusion: 'cancelled', details_url: 'https://github.com/example/app/actions/runs/42/job/3' },
     { name: 'build', status: 'completed', conclusion: 'success' },
   ];
-  const result = await github({}, { flagCancelledRuns: true, watchReviewQueue: false });
+  const result = await github(pendingPull, { flagCancelledRuns: true, watchReviewQueue: false });
   assert.match(result.updates[0].text, /red: build/);
   assert.match(result.attention[0].reasons[0], /cancelled duplicate: build/);
   assert.equal(calls.filter(route => route.endsWith('/check-runs')).length, 1);
+});
+
+test('GitHub approval during the ten-minute claim cache suppresses finished checks', async () => {
+  const { lookup, calls, routes } = fixture();
+  const github = (state = {}, time = now) => check({
+    config: { repos: [repo], watchReviewCI: true, watchReviewQueue: false, ignoreAuthors: [] },
+    me, gh: lookup, state, now: () => time,
+  });
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: '2026-12-14T11:50:00Z' }];
+  const first = await github();
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'build', status: 'completed', conclusion: 'success' }];
+  const approval = { user: { login: me }, state: 'APPROVED', commit_id: sha, submitted_at: '2026-12-14T12:03:00Z' };
+  routes['pulls/1/reviews'] = [approval];
+  assert.deepEqual((await github(first.state, '2026-12-14T12:05:00Z')).updates, []);
+  approval.submitted_at = '2026-12-14T11:55:00Z';
+  assert.deepEqual((await github(first.state, '2026-12-14T12:05:00Z')).updates, []);
+  approval.submitted_at = '2026-12-14T11:49:59Z';
+  assert.match((await github(first.state, '2026-12-14T12:05:00Z')).updates[0].text, /green/);
+  assert.equal(calls.filter(route => route.endsWith('/reactions')).length, 1);
+});
+
+test('GitLab approval after the claim began survives refresh and inferred release', async () => {
+  const { gitlab, routes } = fixture();
+  routes['merge_requests/1/award_emoji'] = [{ user: { username: me }, name: 'eyes', created_at: '2026-12-14T11:50:00Z' }];
+  const first = await gitlab();
+  routes['merge_requests/1/notes'] = [
+    { id: 1, system: true, author: { username: me }, created_at: '2026-12-14T11:55:00Z', body: 'approved this merge request' },
+  ];
+  routes['merge_requests/1/pipelines'] = [{ sha, id: 1, status: 'success' }];
+  const later = { now: '2026-12-14T12:11:00Z' };
+  const notices = async () => (await gitlab(structuredClone(first.state), later)).events.filter(event => event.kind === 'review');
+  assert.deepEqual(await notices(), []);
+  routes['merge_requests/1/award_emoji'] = [];
+  assert.deepEqual(await notices(), []);
+});
+
+test('an approval between claiming and CLI release also ends CI notices', async t => {
+  const { runReview } = await import('../review-claims.mjs');
+  await isolateReleases(t);
+  const fetchImpl = async (url, options) => ({
+    ok: true,
+    status: options.method === 'DELETE' ? 204 : 200,
+    json: async () => url.endsWith('/user') ? { login: me } : url.includes('/reactions')
+      ? [{ id: 1, user: { login: me }, content: 'eyes', created_at: '2026-12-14T11:50:00Z' }]
+      : { head: { sha } },
+  });
+  await runReview(['release', 'https://github.com/example/app/pull/1'], { tokenOf: () => 'example', fetchImpl, now: () => now });
+  const { github, routes } = fixture();
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'build', status: 'completed', conclusion: 'success' }];
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', commit_id: sha, submitted_at: '2026-12-14T11:55:00Z' }];
+  assert.deepEqual((await github(pendingPull)).updates, []);
+});
+
+test('eight completed GitHub heads establish a silent baseline even on an existing watcher', async () => {
+  const { pull } = fixture();
+  const pulls = Array.from({ length: 8 }, (_, index) => ({ ...pull, number: index + 1, head: { sha: sha + index } }));
+  const gh = url => {
+    if (url.includes('/pulls?')) return pulls;
+    const current = pulls.find(item => url.includes('/pulls/' + item.number));
+    if (url.includes('/reviews?')) return [{ user: { login: me }, state: 'COMMENTED', commit_id: current.head.sha }];
+    if (url.includes('/check-runs?')) return [{ name: 'build', status: 'completed', conclusion: 'success', completed_at: '2026-12-10T12:00:00Z' }];
+    return current ? [current] : [];
+  };
+  const run = state => check({ state, me, gh, now: () => now, config: { repos: [repo], ignoreAuthors: [], watchReviewCI: true } });
+  for (const state of [{}, { started: now, reviewCI: {} }]) {
+    const first = await run(state);
+    assert.deepEqual(first.updates, []);
+    assert.equal(Object.keys(first.state.reviewCI).length, 8);
+    assert.deepEqual((await run(first.state)).updates, []);
+  }
+});
+
+test('GitHub records a held completion without waking or replaying it after release', async () => {
+  const { github, routes } = fixture();
+  const config = { holdReviewRequests: true };
+  const reviews = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  routes['pulls/1/reviews'] = reviews;
+  const pending = await github({}, config);
+  reviews.push({ user: { login: 'other' }, state: 'CHANGES_REQUESTED', commit_id: sha });
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'build', status: 'completed', conclusion: 'success' }];
+  const held = await github(pending.state, config);
+  assert.equal(held.holds.length, 1);
+  assert.deepEqual(held.updates, []);
+  assert.deepEqual(held.state.reviewCI[repo + '#1'], [sha]);
+  reviews[1].state = 'APPROVED';
+  assert.deepEqual((await github(held.state, config)).updates, []);
+});
+
+test('GitLab baselines completed heads and suppresses a held completion', async () => {
+  const { gitlab, routes } = fixture();
+  const pipeline = { id: 1, sha, status: 'success' };
+  routes['merge_requests/1/pipelines'] = [pipeline];
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me }, created_at: now }];
+  routes['merge_requests/1/versions'] = [{ head_commit_sha: sha, created_at: now }];
+  const first = await gitlab();
+  assert.deepEqual(first.events.filter(event => event.kind === 'review'), []);
+  assert.deepEqual(first.state.requests[1].reviewCI, [sha]);
+  pipeline.status = 'running';
+  const pending = await gitlab();
+  pipeline.status = 'success';
+  routes['merge_requests/1/reviewers'] = [{ user: { username: 'other' }, state: 'requested_changes' }];
+  const held = await gitlab(pending.state, { holdReviewRequests: true });
+  assert.equal(held.holds.length, 1);
+  assert.deepEqual(held.events, []);
+  assert.deepEqual(held.state.requests[1].reviewCI, [sha]);
+});
+
+test('a pending head does not authorize a first-poll completion on a different head', async () => {
+  const { github, gitlab, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  const result = await github({ waitingCI: { [repo + '#1']: 'old' } });
+  assert.deepEqual(result.updates, []);
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me }, created_at: now }];
+  routes['merge_requests/1/pipelines'] = [{ id: 1, sha, status: 'success' }];
+  const mr = await gitlab({ since: now, requests: { 1: { waitingCI: true, pendingHead: 'old' } } });
+  assert.deepEqual(mr.events.filter(event => event.kind === 'review'), []);
 });
