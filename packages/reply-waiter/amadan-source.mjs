@@ -1,29 +1,18 @@
-import { execFile, execFileSync } from 'node:child_process';
-import os from 'node:os';
-import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { promisify } from 'node:util';
+import { amadanAdapter, amadanCredential, checkoutLookup, firstLine, repoArgument } from './amadan-adapter.mjs';
+export { amadanCi, amadanCredential, checkoutLookup, runAmadan } from './amadan-adapter.mjs';
 import { turnedGreen } from './wake-engine/index.mjs';
 
-const defaultHub = 'https://amadan.net';
-const cliTimeoutMs = 30 * 1000;
 const maxThreadReads = 10;
 const ownPostSlackMs = 5 * 1000;
 const amadanVerb = /\bamadan\s+(discuss\s+(?:reply|new|verdict)|branch\s+review-request)\b([^\n|;&]*)/;
-const repoArgument = /^[\w.-]+\/[\w.-]+$/;
 const postedLines = [
   { pattern: /Replied to discussion (\d+)\./, kind: 'discussion' },
   { pattern: /Discussion (\d+) created\./, kind: 'discussion' },
   { pattern: /Review (\d+): review pending\./, kind: 'discussion' },
   { pattern: /Review (\d+) requested on (\S+) (?:—|from )/, kind: 'branch' },
 ];
-const ciHeader = /@ ([0-9a-f]*) \(branch [^)]*\): (.+)$/m;
-const failedUnit = /^step ".*failed$/m;
 const verdictWords = { approved: 'was approved', 'changes-requested': 'had changes requested' };
-const lostAccessWords = /not found|status 40[134]|forbidden|unauthori[sz]ed|not logged in/i;
-const missingBranch = result =>
-  /no such branch|not found|\b404\b/i.test(result.stderr) && !/401|403|forbidden|unauthori[sz]ed/i.test(result.stderr);
-
 const stringsIn = value => {
   if (typeof value === 'string') {
     return [value];
@@ -32,30 +21,6 @@ const stringsIn = value => {
     return Object.values(value).flatMap(stringsIn);
   }
   return [];
-};
-
-const firstLine = text =>
-  String(text ?? '')
-    .trim()
-    .split('\n')[0] ?? '';
-
-const readCli = (args, { cwd, env = process.env, run = execFileSync } = {}) => {
-  try {
-    return run('amadan', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: cliTimeoutMs }).trim();
-  } catch {
-    return '';
-  }
-};
-
-export const checkoutLookup = {
-  hub: (cwd, env = process.env) => {
-    const found = firstLine(readCli(['hub'], { cwd, env })).split(' ')[0];
-    return /^https?:\/\//.test(found) ? found : env.AMADAN_HUB || defaultHub;
-  },
-  repo: cwd => {
-    const found = firstLine(readCli(['repo', 'default'], { cwd })).split(' ')[0];
-    return repoArgument.test(found) ? found : null;
-  },
 };
 
 export const discussionLink = (hub, repo, id) => `${hub.replace(/\/+$/, '')}/${repo}/-/discussion/${id}`;
@@ -100,35 +65,6 @@ export function amadanPost({ command = '', output, session = null, cwd, now = Da
   };
 }
 
-export function runAmadan(args, { hub, cwd, env = process.env, run = execFile } = {}) {
-  return new Promise(resolve => {
-    run(
-      'amadan',
-      args,
-      { cwd, env: { ...env, AMADAN_HUB: hub }, encoding: 'utf8', timeout: cliTimeoutMs, maxBuffer: 16 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const code = error ? (typeof error.code === 'number' ? error.code : -1) : 0;
-        resolve({
-          code,
-          stdout: String(stdout ?? ''),
-          stderr: String(stderr ?? '') || (error && typeof error.code !== 'number' ? error.message : ''),
-        });
-      },
-    );
-  });
-}
-
-const failure = ({ stderr }) =>
-  new Error(lostAccessWords.test(stderr) ? 'Amadan answered 404' : `Amadan CLI failed: ${firstLine(stderr) || 'no output'}`);
-
-const readJson = async (cli, args) => {
-  const result = await cli(args);
-  if (result.code !== 0) {
-    throw failure(result);
-  }
-  return JSON.parse(result.stdout);
-};
-
 const isoAt = seconds => new Date(Number(seconds) * 1000).toISOString();
 
 const textOf = post => [post.body, post.human, post.summary, post.notes].filter(Boolean).join('\n');
@@ -156,85 +92,6 @@ const reviewOf = discussion =>
   discussion.review
     ? { id: String(discussion.id), review: discussion.review, reviewer: discussion.claimed_by || null, at: discussion.review_at ?? 0 }
     : null;
-
-export async function amadanCi(thread, cli) {
-  const result = await cli(['ci', 'status', thread.repo, '-branch', thread.branch]);
-  const header = ciHeader.exec(result.stdout);
-  if (!header && missingBranch(result)) return null;
-  if (!header) {
-    throw failure(result);
-  }
-  const state = { 0: 'pass', 1: 'fail', 2: 'pending', 3: 'pending' }[result.code] ?? 'pending';
-  return {
-    head: header[1],
-    state,
-    label: header[2].trim(),
-    summary: state === 'fail' ? (failedUnit.exec(result.stdout)?.[0] ?? null) : null,
-  };
-}
-
-const gitRead = async (cwd, args) => {
-  try {
-    const { stdout } = await promisify(execFile)('git', args, {
-      cwd,
-      timeout: cliTimeoutMs,
-      encoding: 'utf8',
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    });
-    return stdout.trim();
-  } catch (error) {
-    if (args[0] === 'cat-file' && error.code === 128) return null;
-    if (args[0] === 'merge-base' && error.code === 1) return null;
-    throw new Error(`Git ${args[0]} unavailable for Amadan branch`);
-  }
-};
-
-const branchState = async (thread, cli, previous, git) => {
-  const { cwd, branch, repo, hub } = thread;
-  const read = args => git(cwd, args);
-  const url = await read(['remote', 'get-url', 'origin']);
-  if (url.replace(/\.git$/, '').replace(/\/$/, '') !== `${hub}/${repo}`) return null;
-  const target = thread.target || 'HEAD';
-  const ref = target === 'HEAD' ? target : 'refs/heads/' + target;
-  const watched = 'refs/heads/' + branch;
-  const lines = (await read(['ls-remote', '--symref', 'origin', ref, watched])).split('\n');
-  const refs = new Map(lines.map(line => line.split('\t').reverse()));
-  const base = refs.get(ref);
-  const name = target === 'HEAD' ? /^ref: refs\/heads\/(.+)\tHEAD$/m.exec(lines.join('\n'))?.[1] : target;
-  const current = refs.get(watched);
-  const tip = current ?? previous?.tip;
-  if (!base || !name || branch === name) return null;
-  if (!tip) return { outcome: 'closed or abandoned', target: name };
-  if (!current && previous?.outcome) return previous;
-  const host = new URL(hub).host;
-  if (!repoArgument.test(repo) || [host, ...repo.split('/')].some(part => !part || part === '.' || part === '..'))
-    throw new Error('Invalid mirror path');
-  const root = process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-  const mirror = path.join(root, 'amadan', host, repo + '.git');
-  const inspect = args => git(mirror, args);
-  const ancestor = async sha => (await inspect(['merge-base', '--is-ancestor', sha, base])) !== null;
-  const state = { tip, base, target: name };
-  if (previous?.tip === tip && previous.base === base && current && !previous.outcome && !thread.squash) return state;
-  await read(['init', '--bare', '--quiet', mirror]);
-  for (const sha of new Set([tip, base])) {
-    if (!/^[a-f0-9]{40,64}$/.test(sha)) throw new Error('Invalid Amadan branch ref');
-    if ((await inspect(['cat-file', '-e', sha + '^{commit}'])) === null) {
-      await inspect(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', url, sha]);
-    }
-  }
-  if (await ancestor(tip)) return { ...state, outcome: 'merged' };
-  if (thread.squash) {
-    const ledger = await cli(['ledger', 'show', branch]);
-    if (ledger.code !== 0) throw new Error('Amadan ledger unavailable');
-    const markers = ledger.stdout.matchAll(
-      /^type: merge-marker\nsha: [^\n]+\nts: [^\n]+\nlanded_sha: ([a-f0-9]{7,64})\ntarget: ([^\n]+)\nvia: squash\nbranch_tip: ([a-f0-9]+)$/gm,
-    );
-    for (const [, landed, into, source] of markers) {
-      if (source === tip && into === name && (await ancestor(landed))) return { ...state, outcome: 'merged via squash' };
-    }
-  }
-  return current ? state : { ...state, outcome: 'closed or abandoned' };
-};
 
 export function amadanInbox(repo, cwd, hub = checkoutLookup.hub(cwd)) {
   if (!repoArgument.test(repo)) throw new Error('Expected an Amadan namespace/repository');
@@ -322,26 +179,24 @@ function changesSince(thread, previous, { branch, handoff, items = [], me, amada
 
 export async function amadanActivity(
   thread,
-  cli = args => runAmadan(args, { hub: thread.hub, cwd: args[0] === 'ledger' ? thread.cwd : undefined }),
+  cli,
   {
     previous,
-    git = gitRead,
+    git,
     amadanInboxUnassigned = process.env.REPLY_WAITER_AMADAN_INBOX_UNASSIGNED === '1',
     handoffs = process.env.REPLY_WAITER_AMADAN_HANDOFFS === '1',
     dependencies = process.env.REPLY_WAITER_AMADAN_DEPENDENCIES === '1',
     onError = () => {},
   } = {},
 ) {
-  const all = () => readJson(cli, ['discuss', 'list', thread.repo, '-state', 'all', '-json']);
+  const host = amadanAdapter(thread, cli, git);
   if (thread.inbox) {
-    const identity = await cli(['auth', 'whoami']);
-    if (identity.code !== 0 || !identity.stdout.trim()) throw failure(identity);
-    const me = identity.stdout.trim();
-    const items = await all();
+    const me = await host.identity();
+    const items = await host.discussions();
     return { replies: [], ...changesSince(thread, previous, { items, me, dependencies, amadanInboxUnassigned }) };
   }
   if (!thread.branch) {
-    const { discussion, posts = [] } = await readJson(cli, ['discuss', 'show', thread.repo, thread.discussion, '-json']);
+    const { discussion, posts = [] } = await host.comments(thread.discussion);
     const extras = dependencies ? changesSince(thread, previous, { items: [discussion, ...(discussion.blockers ?? [])] }) : {};
     return {
       replies: posts.map(postReply(thread, thread.discussion)),
@@ -353,9 +208,9 @@ export async function amadanActivity(
   if (thread.branch.startsWith('-')) throw new Error('Invalid branch name');
   let branch;
   let gitFailed = false;
-  if (thread.cwd) {
+  if (host.capabilities.has('ancestry')) {
     try {
-      branch = await branchState(thread, cli, previous?.branch, git);
+      branch = await host.ancestry(previous?.branch);
     } catch (error) {
       onError(error, 'amadan');
       gitFailed = true;
@@ -365,25 +220,17 @@ export async function amadanActivity(
   if (branch?.outcome) return { replies: [], terminal: true, ...changesSince(thread, previous, { branch }) };
   const postedAt = Date.parse(thread.postedAt);
   const after = seconds => Number(seconds) * 1000 > postedAt;
-  const scoped = dependencies ? null : await cli(['discuss', 'list', thread.repo, '-branch', thread.branch, '-state', 'all', '-json']);
-  if (scoped?.code && !missingBranch(scoped)) throw failure(scoped);
-  const items = !scoped || scoped.code ? await all() : JSON.parse(scoped.stdout);
-  const listed = !scoped || scoped.code ? items.filter(item => item.branch === thread.branch) : items;
-  let handoff;
-  if (handoffs) {
-    const result = await cli(['branch', 'handoff', thread.repo, thread.branch, '-json']);
-    if (result.code === 0) handoff = JSON.parse(result.stdout);
-    else onError(failure(result), 'amadan');
-  }
+  const { scoped, listed, items } = await host.branchDiscussions(dependencies);
+  const handoff = handoffs ? await host.handoff(onError) : undefined;
   const opened = listed.filter(discussion => !discussion.status && after(discussion.created)).map(openedReply(thread));
   const answered = listed.filter(discussion => after(discussion.last_reply ?? 0)).slice(0, maxThreadReads);
   const threads = await Promise.all(
-    answered.map(discussion => readJson(cli, ['discuss', 'show', thread.repo, String(discussion.id), '-json'])),
+    answered.map(discussion => host.comments(String(discussion.id))),
   );
   const replies = threads.flatMap(({ discussion, posts = [] }) => posts.map(postReply(thread, String(discussion.id))));
-  const ci = await amadanCi(thread, cli);
+  const ci = await host.checks();
   if (!ci && !branch && !gitFailed) {
-    const visible = !scoped || scoped.code ? items : await all();
+    const visible = scoped ? await host.discussions() : items;
     if (!Array.isArray(visible)) throw new Error('Could not verify Amadan repository');
     branch = { tip: previous?.branch?.tip, outcome: 'closed or abandoned' };
   }
@@ -434,10 +281,6 @@ export function amadanEvents({ activity, seenDiscussions, ciSeen }) {
 
 export const amadanCiKey = thread =>
   thread.inbox ? `${thread.hub}/${thread.repo}:inbox` : `${thread.hub}/${thread.repo}@${thread.branch ?? thread.discussion}`;
-
-export function amadanCredential(env = process.env, run = execFileSync) {
-  return readCli(['auth', 'whoami'], { env, run }) ? 'amadan-cli' : undefined;
-}
 
 export const amadanServices = {
   names: { amadan: 'Amadan' },
