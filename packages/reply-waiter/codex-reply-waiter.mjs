@@ -16,7 +16,7 @@ import {
   serviceCredential,
   wakeMessage,
 } from './reply-waiter.mjs';
-import { codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
+import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
 
 export { queueArgs };
 
@@ -149,8 +149,13 @@ async function watch(sessionId) {
   }
   try {
     for (;;) {
+      codexPeerStop({ session: sessionId, queue: true, polling: true });
       const threads = liveThreads(readPending(sessionId)).filter(thread => serviceCredential(thread.service));
       if (threads.length === 0) {
+        if (peerStore().awaiting(sessionId)) {
+          await pauseFor(pollMs);
+          continue;
+        }
         return;
       }
       const found = await nextReply({
@@ -158,6 +163,7 @@ async function watch(sessionId) {
         credentialFor: serviceCredential,
         agentCommentIds: () => readAgentComments(sessionId),
         deadline: Date.now() + workerPassMs,
+        interrupt: () => codexPeerStop({ session: sessionId, queue: true, polling: true }),
         onFetchError: reportFetchError,
       });
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
@@ -182,6 +188,7 @@ async function onPostToolUse(input, sessionId) {
 }
 
 async function onStop(sessionId) {
+  if (queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId);
   const peer = codexPeerStop({ session: sessionId, queue: queueMode() });
   if (peer) {
     process.stdout.write(continueWith(peer));
