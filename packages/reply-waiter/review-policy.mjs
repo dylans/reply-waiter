@@ -155,6 +155,7 @@ export function reviewFor({ config, gh, repo, pull, me, previous, diff = {} }) {
   let comparison;
   const changes = () => {
     const base = pull.base?.ref ?? 'main';
+    if (config.showCommitSubjects) return (comparison ??= githubSummary(gh, repo, previous, pull.head.sha, base));
     comparison ??= describeChanges(
       gh(`repos/${repo}/compare/${previous}...${pull.head.sha}`).flatMap((page) => page.commits ?? []),
       gh(`repos/${repo}/compare/${base}...${pull.head.sha}`).flatMap((page) => page.commits ?? []),
@@ -176,3 +177,101 @@ export function humanReviewer(user, me, ignored = []) {
 }
 
 export const heldReview = (key, reviewer) => ({ kind: 'review', key, summary: `held: waiting on ${reviewer} change request` });
+
+export const headline = (body, limit = 120) => {
+  const plain = String(body ?? '')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[<>]/g, ' ');
+  const line =
+    plain
+      .split('\n')
+      .map((text) =>
+        text
+          .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+      .find(Boolean) ?? '';
+  return line.length > limit ? `${line.slice(0, limit - 3)}...` : line;
+};
+
+export function commitSummary({ own, commits, previous, head, base, fileCount, rewritten, incomplete }) {
+  if (rewritten) return { mergeOnly: false, reason: 'head rewritten since your review' };
+  const byId = new Map(commits.map((commit) => [commit.id, commit]));
+  const included = new Set();
+  let merged = false;
+  const pending = [];
+  const addParents = (commit) => {
+    if (commit.parents.length < 2) included.add(commit.id);
+    for (const parent of commit.parents.slice(1)) {
+      if (parent === previous) continue;
+      if (own.has(parent)) pending.push(parent);
+      else merged = true;
+    }
+  };
+  let id = head;
+  while (id && id !== previous) {
+    const commit = byId.get(id);
+    if (!commit) break;
+    byId.delete(id);
+    addParents(commit);
+    id = commit.parents[0];
+  }
+  while (pending.length) {
+    const parent = pending.pop();
+    if (parent === previous || !own.has(parent)) continue;
+    const side = byId.get(parent);
+    if (!side) continue;
+    byId.delete(parent);
+    addParents(side);
+    if (side.parents.length) pending.push(side.parents[0]);
+  }
+  if (id !== previous)
+    return {
+      mergeOnly: false,
+      reason: incomplete ? 'new commits since your review (incomplete comparison)' : 'head rewritten since your review',
+    };
+  const subjects = commits
+    .filter((commit) => included.has(commit.id) && commit.parents.length < 2)
+    .map((commit) => headline(commit.subject, 100));
+  const lines = [`${subjects.length} new commit${subjects.length === 1 ? '' : 's'} since your review`, ...subjects.slice(0, 8)];
+  if (subjects.length > 8) lines.push(`+${subjects.length - 8} more`);
+  if (merged) lines.push(`merged ${base}`);
+  lines.push(`files changed: ${fileCount}`);
+  return { mergeOnly: merged && !subjects.length, reason: lines.join('\n  ') };
+}
+
+function githubSummary(gh, repo, previous, head, base) {
+  let page;
+  try {
+    const url = `repos/${repo}/compare/${previous}...${head}`;
+    page = gh.page ? gh.page(url) : gh(url)[0];
+  } catch (error) {
+    if (error.status === 1 && /404/.test(String(error.stderr))) return { mergeOnly: false, reason: 'head rewritten since your review' };
+    throw error;
+  }
+  if (!page) throw new Error('Missing comparison');
+  const own = page.commits.some((item) => item.parents.length > 1)
+    ? new Set(
+        gh(`repos/${repo}/compare/${encodeURIComponent(base)}...${head}?per_page=100`).flatMap((page) =>
+          page.commits.map((item) => item.sha),
+        ),
+      )
+    : new Set(page.commits.map((item) => item.sha));
+  return commitSummary({
+    own,
+    previous,
+    head,
+    base,
+    rewritten:
+      (page.merge_base_commit?.sha !== previous && Boolean(page.merge_base_commit)) || ['behind', 'diverged'].includes(page.status),
+    incomplete: page.total_commits > page.commits.length,
+    fileCount: page.files.length === 300 ? '300+' : page.files.length,
+    commits: page.commits.map((item) => ({
+      id: item.sha,
+      parents: item.parents.map((parent) => parent.sha),
+      subject: item.commit.message,
+    })),
+  });
+}
