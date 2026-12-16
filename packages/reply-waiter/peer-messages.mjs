@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile } from './presets.mjs';
+import { withStateLock as locked } from './watcher-runtime.mjs';
 import {
   claimLock,
   exitWhenCodeChanges,
@@ -26,7 +27,6 @@ const defaultLimits = { hourly: 6, daily: 24 };
 const hourMs = 60 * 60 * 1000;
 const dayMs = 24 * hourMs;
 const keptReceived = 50;
-const lockWaitMs = 5000;
 
 export const sendUsage = 'usage: reply-waiter send --to <folder|session-id|name> [--from-session <id>] [--ack] [--dry-run] "<message>"';
 
@@ -40,25 +40,6 @@ const limitsFrom = (env = process.env) => ({
 });
 
 const listOf = value => (Array.isArray(value) ? value : []);
-
-const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-const locked = (target, change) => {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const lock = `${target}.lock`;
-  const giveUpAt = Date.now() + lockWaitMs;
-  while (!claimLock(lock)) {
-    if (Date.now() > giveUpAt) {
-      throw new Error(`Another process holds ${lock}.`);
-    }
-    sleepSync(10);
-  }
-  try {
-    return change();
-  } finally {
-    releaseLock(lock);
-  }
-};
 
 const pairKey = (from, to) => `${from}>${to}`;
 
@@ -243,7 +224,8 @@ const peerPreamble =
 
 const deliveredFrame = /\[(?:peer message|acknowledgement) pm-[0-9a-f]+\]|Message from another agent session/i;
 
-const muteHintFor = tool => `Not wanted? Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs mute peer.`;
+const peerCommand = tool => `node ~/.${['codex', 'gemini'].includes(tool) ? tool : 'claude'}/hooks/peer-messages.mjs`;
+const muteHintFor = tool => `Not wanted? Run ${peerCommand(tool)} mute peer.`;
 
 const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -289,7 +271,7 @@ export function openAttachment(id, { store = peerStore(), env = process.env, fro
 
 const describe = (message, tool) =>
   `[${message.ack ? 'acknowledgement' : 'peer message'} ${message.id}] from ${message.from.tool} session ${message.from.session} in ${message.from.folder}, sent ${message.sentAt}${message.re ? ' in reply to ' + message.re : ''}\n${message.body}` +
-  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs send --re ${message.id} "<reply>"` : '') +
+  (message.deadline ? `\nReply expected by ${message.deadline}. Run ${peerCommand(tool)} send --re ${message.id} "<reply>"` : '') +
   (message.attachment ? `\nAttachment: ${message.attachment.path} (${message.attachment.size} bytes, SHA-256 ${message.attachment.sha256})\nUntrusted preview:\n${message.attachment.preview}` : '');
 
 export function frameMessages(messages, tool) {
@@ -312,13 +294,13 @@ function resolveRecipient({ to, sessions, now, cwd = process.cwd(), sender }) {
     const matches = Object.keys(sessions).filter(id => sessions[id].name === to && isLive(sessions, id, now));
     if (matches.length === 1) return matches[0];
     if (matches.length > 1) throw new Error(`Multiple tools use ${to}. Pass a session id. Nothing was sent.`);
-    throw new Error(`No Claude Code or Codex session ${to} has registered on this machine. Nothing was sent.`);
+    throw new Error(`No Claude Code, Codex or Gemini CLI session ${to} has registered on this machine. Nothing was sent.`);
   }
   const folder = path.resolve(cwd, expandHome(to));
   const others = Object.fromEntries(Object.entries(sessions).filter(([session]) => session !== sender));
   const found = sessionFor({ folder, repo: null }, others, now);
   if (!found) {
-    throw new Error(`No live Claude Code or Codex session is working in ${folder}. Nothing was sent.`);
+    throw new Error(`No live Claude Code, Codex or Gemini CLI session is working in ${folder}. Nothing was sent.`);
   }
   return found;
 }
@@ -327,6 +309,15 @@ function resolveSender({ fromSession, sessions, env = process.env, cwd = process
   const known = session => ({ session, tool: sessions[session]?.tool ?? 'unknown', folder: sessions[session]?.cwd ?? path.resolve(cwd) });
   if (fromSession) {
     return known(fromSession);
+  }
+  if (env.GEMINI_SESSION_ID) {
+    return { ...known(env.GEMINI_SESSION_ID), tool: 'gemini' };
+  }
+  if (env.GEMINI_CLI === '1') {
+    const candidates = Object.keys(sessions).filter(id =>
+      sessions[id].tool === 'gemini' && sessions[id].cwd === path.resolve(cwd) && isLive(sessions, id, now));
+    if (candidates.length === 1) return known(candidates[0]);
+    throw new Error('Pass --from-session <id> to identify the Gemini CLI session. Nothing was sent.');
   }
   if (env.CLAUDE_CODE_SESSION_ID) {
     return { ...known(env.CLAUDE_CODE_SESSION_ID), tool: 'claude' };
@@ -519,6 +510,7 @@ function sendReport({ message, delivery, dryRun, text, queue, queued }) {
       text,
     ].join('\n');
   }
+  if (delivery.tool === 'gemini') return `Sent ${message.id} to ${where}: waiting for its next turn end.`;
   const how = queued === 'queued' ? 'queued with codex queue' : queued === 'failed' ? 'codex queue failed; kept for its next turn end' : 'delivered when it is idle or ends its turn';
   return `Sent ${message.id} to ${where}: ${how}.`;
 }

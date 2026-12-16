@@ -22,6 +22,7 @@ test('the packed CLI and documented manual installs run outside the workspace', 
   run(path.join(source, 'cli.mjs'), ['install', '--dir', installed]);
   const profile = path.join(home, 'codex profile');
   run(path.join(source, 'cli.mjs'), ['install', '--codex'], {}, { CODEX_HOME: profile });
+  run(path.join(source, 'cli.mjs'), ['install', '--gemini']);
   const manual = tool => {
     const dir = path.join(home, '.' + tool, 'hooks');
     fs.mkdirSync(dir, { recursive: true });
@@ -49,6 +50,18 @@ test('the packed CLI and documented manual installs run outside the workspace', 
         input: JSON.stringify({ hook_event_name: event, session_id: 'packed', prompt: 'test' }),
       }), '');
     }
+  });
+  await t.test('installed Gemini commands emit only JSON outside the package', () => {
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'settings.json'), 'utf8'));
+    for (const event of ['SessionStart', 'BeforeAgent', 'AfterTool', 'AfterAgent']) {
+      const { command } = hooks[event][0].hooks[0];
+      assert.equal(execFileSync('/bin/sh', ['-c', command], {
+        cwd: home, env, timeout: 10000, encoding: 'utf8',
+        input: JSON.stringify({ hook_event_name: event, session_id: 'packed-gemini', cwd: home, stop_hook_active: false }),
+      }), '{}');
+    }
+    const sessions = JSON.parse(fs.readFileSync(path.join(home, '.cache/reply-waiter/peer-sessions.json'), 'utf8'));
+    assert.equal(sessions['packed-gemini'].tool, 'gemini');
   });
   await t.test('manual Claude hook', () => {
     assert.equal(run(path.join(claude, 'reply-waiter.mjs'), [], { hook_event_name: 'PostToolUse', session_id: 'claude' }), '');
