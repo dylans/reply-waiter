@@ -1,3 +1,4 @@
+import { githubAdapter } from './github-adapter.mjs';
 import { posix } from 'node:path';
 
 const choices =
@@ -58,15 +59,8 @@ export function reviewRules(rules = [], provider = 'github') {
   return rules;
 }
 
-const statusQuery = `query($owner:String!, $name:String!, $sha:String!) {
-  repository(owner:$owner, name:$name) {
-    object(expression:$sha) { ... on Commit { statusCheckRollup { state } } }
-  }
-}`;
-
-function ciState(gh, repo, sha) {
-  const [owner, name] = repo.split('/');
-  const response = gh.graphql(statusQuery, { owner, name, sha });
+function ciState(host, sha) {
+  const response = host.statusRollup(sha);
   const commit = response?.data?.repository?.object;
   if (response?.errors?.length || !commit) throw new Error('CI status unavailable');
   const state = commit.statusCheckRollup?.state;
@@ -95,16 +89,15 @@ export function matchesSize(when, lines) {
   return lines >= (when.minLines ?? 0) && lines <= (when.maxLines ?? Infinity);
 }
 
-function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) {
+function reviewDecision({ rules, repo, pull, me, host, previous, changes, diff }) {
   const direct = pull.requested_reviewers?.some((user) => user.login?.toLowerCase() === me.toLowerCase()) ?? false;
   const teams = pull.requested_teams ?? [];
   const request = direct ? 'direct' : teams.length ? 'team' : 'none';
-  const endpoint = `repos/${repo}/pulls/${pull.number}`;
   let { files } = diff;
   let ci;
   const stats = () => {
     if (diff.stats) return diff.stats;
-    const detail = pull.changed_files === undefined ? gh(endpoint)[0] : pull;
+    const detail = pull.changed_files === undefined ? host.request(pull.number) : pull;
     if (detail?.head?.sha !== pull.head.sha) throw new Error('PR head changed while reading the diff');
     const { additions, deletions, changed_files } = detail;
     if (size(additions) && size(deletions) && size(changed_files)) diff.stats = { additions, deletions, changed_files };
@@ -122,7 +115,7 @@ function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) 
     }
     if (when.paths || when.onlyPaths) {
       if (!files) {
-        const rows = gh(`${endpoint}/files?per_page=100`);
+        const rows = host.files(pull.number);
         const expected = stats().changed_files;
         if (rows.length !== expected) throw new Error('Incomplete changed-file list');
         files = rows.flatMap((row) => (row.previous_filename ? [row.filename, row.previous_filename] : [row.filename]));
@@ -130,7 +123,7 @@ function reviewDecision({ rules, repo, pull, me, gh, previous, changes, diff }) 
       }
       if (!matchesFiles(when, files)) return false;
     }
-    if (when.ci && (ci ??= ciState(gh, repo, pull.head.sha)) !== when.ci) return false;
+    if (when.ci && (ci ??= ciState(host, pull.head.sha)) !== when.ci) return false;
     return true;
   };
   for (const rule of rules) {
@@ -151,19 +144,19 @@ export function describeChanges(rangeCommits, ownCommits, base) {
   return { mergeOnly: false, reason: `${count}${merged} since your review` };
 }
 
-export function reviewFor({ config, gh, repo, pull, me, previous, diff = {} }) {
+export function reviewFor({ config, gh, repo, host = githubAdapter(gh, repo), pull, me, previous, diff = {} }) {
   let comparison;
   const changes = () => {
     const base = pull.base?.ref ?? 'main';
-    if (config.showCommitSubjects) return (comparison ??= githubSummary(gh, repo, previous, pull.head.sha, base));
+    if (config.showCommitSubjects) return (comparison ??= githubSummary(host, previous, pull.head.sha, base));
     comparison ??= describeChanges(
-      gh(`repos/${repo}/compare/${previous}...${pull.head.sha}`).flatMap((page) => page.commits ?? []),
-      gh(`repos/${repo}/compare/${base}...${pull.head.sha}`).flatMap((page) => page.commits ?? []),
+      host.commits(previous, pull.head.sha),
+      host.commits(base, pull.head.sha),
       base,
     );
     return comparison;
   };
-  const inputs = { repo, pull, me, gh, previous, changes, diff };
+  const inputs = { repo, pull, me, host, previous, changes, diff };
   try {
     return { decision: reviewDecision({ ...inputs, rules: config.reviewRules ?? [] }), changes };
   } catch (error) {
@@ -242,22 +235,17 @@ export function commitSummary({ own, commits, previous, head, base, fileCount, r
   return { mergeOnly: merged && !subjects.length, reason: lines.join('\n  ') };
 }
 
-function githubSummary(gh, repo, previous, head, base) {
+function githubSummary(host, previous, head, base) {
   let page;
   try {
-    const url = `repos/${repo}/compare/${previous}...${head}`;
-    page = gh.page ? gh.page(url) : gh(url)[0];
+    page = host.compare(previous, head);
   } catch (error) {
     if (error.status === 1 && /404/.test(String(error.stderr))) return { mergeOnly: false, reason: 'head rewritten since your review' };
     throw error;
   }
   if (!page) throw new Error('Missing comparison');
   const own = page.commits.some((item) => item.parents.length > 1)
-    ? new Set(
-        gh(`repos/${repo}/compare/${encodeURIComponent(base)}...${head}?per_page=100`).flatMap((page) =>
-          page.commits.map((item) => item.sha),
-        ),
-      )
+    ? new Set(host.baseCommits(base, head))
     : new Set(page.commits.map((item) => item.sha));
   return commitSummary({
     own,
