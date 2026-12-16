@@ -498,10 +498,10 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         try {
           const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
           const at = releasedAt({service:'github',repo,number:pull.number},me,pull.head.sha,now());
-          const released = at && !reviews.some(review => login(review) === me && review.state === 'APPROVED' && review.submitted_at >= at);
+          const released = at && !reviews.some(review => login(review) === me && review.state === 'APPROVED' && Date.parse(review.submitted_at) >= Date.parse(at));
           if (!reviewing && !released) {
             nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
-              activeClaim(reactions(), me, now(), config.reviewClaimHours));
+              activeClaim(reactions(), me, now(), config.reviewClaimHours), at);
           }
           if (reviewing || released || nextState.ciClaims[key]?.active) {
             const text = reviewedChecks(gh, repo, pull);

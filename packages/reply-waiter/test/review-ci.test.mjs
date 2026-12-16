@@ -139,8 +139,7 @@ test('GitLab newest pipeline wins and a final head change prevents delivery', as
     false,
   );
 });
-test('released claim follows only that head until approval or expiry', async (t) => {
-  const { runReview, releasedAt, parseTarget } = await import('../review-claims.mjs');
+async function isolateReleases(t) {
   const fs = await import('node:fs');
   const dir = fs.mkdtempSync((await import('node:os')).tmpdir() + '/rw-release-');
   const prior = process.env.REPLY_WAITER_STATE_DIR;
@@ -150,6 +149,11 @@ test('released claim follows only that head until approval or expiry', async (t)
     else delete process.env.REPLY_WAITER_STATE_DIR;
     fs.rmSync(dir, { recursive: true, force: true });
   });
+}
+
+test('released claim follows only that head until approval or expiry', async (t) => {
+  const { runReview, releasedAt, parseTarget } = await import('../review-claims.mjs');
+  await isolateReleases(t);
   const url = 'https://github.com/example/app/pull/1';
   const fetchImpl = async (route, options) => ({
     ok: true,
@@ -169,4 +173,33 @@ test('released claim follows only that head until approval or expiry', async (t)
   assert.match((await github()).updates[0].text, /green/);
   routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
   assert.deepEqual((await github()).updates, []);
+  const cached = { ciClaims: { 'example/app#1': { sha, checked: Date.parse(now) - 1000, active: true } } };
+  assert.deepEqual((await github(cached)).updates, []);
+});
+
+test('GitLab approval after release invalidates a cached claim', async (t) => {
+  const { runReview } = await import('../review-claims.mjs');
+  await isolateReleases(t);
+  const fetchImpl = async (url, options) => ({
+    ok: true,
+    status: options.method === 'DELETE' ? 204 : 200,
+    json: async () =>
+      url.endsWith('/user') ? { username: me } : url.includes('/award_emoji') ? [{ id: 1, user: { username: me }, name: 'eyes' }] : { sha },
+  });
+  await runReview(['release', 'https://gitlab.com/example/app/-/merge_requests/1'], {
+    tokenOf: () => 'example',
+    fetchImpl,
+    now: () => now,
+  });
+  const { gitlab, routes } = fixture();
+  const state = { since: now, requests: { 1: { ciClaim: { sha, checked: Date.parse(now) - 1000, active: true } } } };
+  routes['merge_requests/1/pipelines'] = [{ sha, id: 1, status: 'success' }];
+  assert.match((await gitlab(state)).events.find((e) => e.kind === 'review').detail, /green/);
+  routes['merge_requests/1/notes'] = [
+    { id: 1, author: { username: me }, system: true, created_at: '2026-12-14T12:00:00.500Z', body: 'approved this merge request' },
+  ];
+  assert.equal(
+    (await gitlab(state)).events.some((e) => e.kind === 'review'),
+    false,
+  );
 });

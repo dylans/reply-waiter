@@ -187,11 +187,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         try {
           const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
           const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
-          const released = at && !notes.some(note => note.author?.username === me && note.system && note.created_at >= at && /^approved this merge request/i.test(note.body));
+          const released = at && !notes.some(note => note.author?.username === me && note.system && Date.parse(note.created_at) >= Date.parse(at) && /^approved this merge request/i.test(note.body));
           record.ciClaim = before?.ciClaim;
           if (!commented && !released) {
             record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
-              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now));
+              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at);
           }
           if (commented || released || record.ciClaim?.active) {
             record.waitingCI = true;
