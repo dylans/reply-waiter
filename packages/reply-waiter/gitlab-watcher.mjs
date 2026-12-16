@@ -5,10 +5,11 @@ import path from 'node:path';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { cancellationNotices, recentRelease, finishedChecks, gitlabEyes } from './review-claims.mjs';
-import { gitlabReview, mergeNeeds } from './gitlab-review.mjs';
+import { cancellationNotices, recentRelease, finishedChecks } from './review-claims.mjs';
+import { gitlabReview, requestNeeds } from './gitlab-review.mjs';
 import { readiness, humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
-import { trackedRequests, cachedClaim, activeClaim, followingClaim, allPages } from './review-poll.mjs';
+import { gitlabAdapter } from './gitlab-adapter.mjs';
+import { cachedClaim, activeClaim, followingClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -81,8 +82,6 @@ export const projectKey = project => `${project.host}/${project.project}`;
 export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
   env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
 
-const apiBase = project => `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
-
 export const gitlabReader = (token, fetchImpl = fetch) => async url => {
   const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
@@ -114,28 +113,27 @@ const issueRef = (project, issue) => ({
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-async function latestComment(get, url, first, me, before) {
+async function latestComment(source, first, me, before) {
   let notes = first;
   for (let page = 2; ; page++) {
     const comment = notes.find(note => !note.system && note.author?.username === me);
     if (comment) return { id: comment.id, created_at: comment.created_at };
     if (notes.length < 100 || (before?.searchedNotes && notes.some(note => before.notes.includes(note.id)))) return before?.comment;
-    const next = await get(url + '&page=' + page);
+    const next = await source.comments('desc', page);
     if (next[0]?.id === notes[0].id) throw new Error('GitLab notes page did not advance');
     notes = next;
   }
 }
 
-async function gitlabSummary(get, base, request, comment) {
-  const url = `${base}/merge_requests/${request.iid}/versions`;
-  const versions = await get(`${url}?per_page=100`);
+async function gitlabSummary(host, source, request, comment) {
+  const versions = await source.versions();
   const latest = versions.find(item => item.head_commit_sha === request.sha);
   const previous = versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
     .sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]?.head_commit_sha;
   if (!latest || !previous || previous === request.sha) return null;
-  const version = await get(`${url}/${latest.id}`);
+  const version = await source.version(latest.id);
   if (version.head_commit_sha !== request.sha) return null;
-  const comparison = await get(`${base}/repository/compare?from=${previous}&to=${request.sha}&straight=true`);
+  const comparison = await host.compare(previous, request.sha);
   return commitSummary({
     previous, head: request.sha, base: request.target_branch, own: new Set(version.commits.map(item => item.id)),
     commits: [...version.commits].sort((a,b) => Date.parse(a.committed_date) - Date.parse(b.committed_date)).map(item => ({ id: item.id, parents: item.parent_ids, subject: item.title })),
@@ -144,49 +142,48 @@ async function gitlabSummary(get, base, request, comment) {
   }).reason;
 }
 
-async function cancelledJobs(get, base, request, project) {
-  const pipelines = (await allPages(get, `${base}/merge_requests/${request.iid}/pipelines`)).filter(item => item.sha === request.sha);
+async function cancelledJobs(host, source, request, project) {
+  const pipelines = (await source.checks()).filter(item => item.sha === request.sha);
   const latest = Math.max(...pipelines.map(item => item.id));
   const jobs = [];
   for (const pipeline of pipelines) {
     if (pipeline.status === 'canceled' && pipeline.id < latest) continue;
-    const rows = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
+    const rows = await host.jobs(pipeline.id);
     jobs.push(...rows.map(job => ({ name: job.name, id: job.id, result: job.status })));
   }
   return { notices: cancellationNotices(jobs, 'gitlab', project.project),
     pending: pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status)) };
 }
 
-async function reviewedPipelines(get, base, request) {
-  const url = `${base}/merge_requests/${request.iid}`;
+async function reviewedPipelines(host, source, request) {
   const { sha } = request;
   const recent = new Map();
-  for (const item of await allPages(get, `${url}/pipelines`)) {
+  for (const item of await source.checks()) {
     const key = JSON.stringify([item.ref, item.source]);
     if (item.sha === sha && (!recent.has(key) || item.id > recent.get(key).id)) recent.set(key,item);
   }
   const pipelines = [...recent.values()];
-  const detail = await get(url);
+  const detail = await source.request();
   if (detail.sha !== sha) return;
   if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
   if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return null;
   const names = [];
   for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
-    const jobs = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
+    const jobs = await host.jobs(pipeline.id);
     const failed = jobs.filter(job => ['failed', 'canceled'].includes(job.status)).map(job => job.name);
     names.push(...(failed.length ? failed : [`pipeline ${pipeline.id}`]));
   }
-  if ((await get(url)).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
+  if ((await host.request(request.iid, { fresh: true })).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
 }
 
-async function blockingReviewer(get, url, me, comment, ignored) {
-  const reviewers = await get(`${url}/reviewers`);
+async function blockingReviewer(source, me, comment, ignored) {
+  const reviewers = await source.reviews();
   if (reviewers.some(item => item.user.username === me && item.state === 'approved')) return false;
   const others = reviewers.filter(item => humanReviewer(item.user, me, ignored));
   const request = others.find(item => item.state === 'requested_changes');
   if (request) return request.user.username;
   if (!others.length) return null;
-  const discussions = await get(`${url}/discussions?per_page=100`);
+  const discussions = await source.threads();
   for (const thread of discussions) {
     const first = thread.notes?.[0];
     if (first?.resolvable && !first.resolved && after(first.created_at, comment.created_at) && humanReviewer(first.author, me, ignored)
@@ -197,22 +194,14 @@ async function blockingReviewer(get, url, me, comment, ignored) {
 
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReady = false, watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
-  const base = apiBase(project);
+  const host = gitlabAdapter(get, project);
   const since = state?.since ?? null;
-  const updatedAfter = new Date(Date.parse(since ?? now) - overlapMs).toISOString();
-  const requestQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'updated_at', sort: 'desc' });
-  if (since) {
-    requestQuery.set('updated_after', updatedAfter);
-  }
-  const requests = (await get(`${base}/merge_requests?${requestQuery}`)) ?? [];
-  const issueQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'created_at', sort: 'desc' });
-  if (since) {
-    issueQuery.set('created_after', updatedAfter);
-  }
-  const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
+  const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
+  const requests = await host.openRequests(updatedAfter);
+  const issues = await host.issues(updatedAfter);
 
   const known = { ...state?.requests };
-  if (watchReady || watchReviewCI || flagCancelledRuns || holdReviewRequests) await trackedRequests(requests, known, saved => (watchReady && saved.readiness?.summary) || (holdReviewRequests && saved.reviewHold) || (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
+  if (watchReady || watchReviewCI || flagCancelledRuns || holdReviewRequests) await host.tracked(requests, known, saved => (watchReady && saved.readiness?.summary) || (holdReviewRequests && saved.reviewHold) || (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), onError);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -234,11 +223,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const ref = requestRef(project, request);
     const authoredByMe = request.author?.username === me;
     const trackComment = showCommitSubjects && events.review && !authoredByMe && !isDraft(request) && !ignored(request.author) && request.sha;
-    const notesUrl = `${base}/merge_requests/${id}/notes?sort=${(holdReviewRequests || trackComment) ? 'desc' : 'asc'}&order_by=created_at&per_page=100`;
-    const page = (await get(notesUrl)) ?? [];
+    const source = host.ref(id);
+    const page = (await source.comments(holdReviewRequests || trackComment ? 'desc' : 'asc')) ?? [];
     const notes = (holdReviewRequests || trackComment) ? [...page].reverse() : page;
     const seenNotes = new Set(before?.notes ?? []);
-    const pipelines = authoredByMe ? ((await get(`${base}/merge_requests/${request.iid}/pipelines?per_page=5`)) ?? []) : [];
+    const pipelines = authoredByMe ? ((await source.recentPipelines()) ?? []) : [];
     const latest = pipelines[0] ?? null;
     const record = {
       notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
@@ -257,12 +246,12 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           record.ciClaim = before?.ciClaim;
           if (!commented && !released) {
             record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
-              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at, { cacheMiss: false });
+              activeClaim(await source.reactions(), me, now), at, { cacheMiss: false });
           }
           if (commented || released || followingClaim(record.ciClaim, request.sha, now, approvedSince)) {
             record.waitingCI = true;
             if (before?.pendingHead === request.sha) record.pendingHead = request.sha;
-            const text = await reviewedPipelines(get, base, request);
+            const text = await reviewedPipelines(host, source, request);
             if (text === null) record.pendingHead = request.sha;
             if (text) {
               record.waitingCI = false;
@@ -282,10 +271,10 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         const reviewer = usernamesOf(request.reviewers).includes(me);
         if (!authoredByMe && !reviewer && !record.ciClaim) {
           record.ciClaim = await cachedClaim(before?.ciClaim, request.sha, now, async () =>
-            activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now));
+            activeClaim(await source.reactions(), me, now));
         }
         if (authoredByMe || reviewer || record.ciClaim?.active) {
-          const {notices,pending} = await cancelledJobs(get, base, request, project);
+          const {notices,pending} = await cancelledJobs(host, source, request, project);
           record.trackRuns = pending;
           record.cancellations = JSON.stringify([request.sha, ...notices]);
           if (state && notices.length && record.cancellations !== before?.cancellations) {
@@ -302,7 +291,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       const comment = notes.filter(note => !note.system && note.author?.username === me).at(-1);
       if (comment && comment.id !== record.comment?.id && (!record.comment || after(comment.created_at, record.comment.created_at))) {
         try {
-          const versions = await get(`${base}/merge_requests/${id}/versions?per_page=100`);
+          const versions = await source.versions();
           const version = versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
             .sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
           if (version) {
@@ -318,7 +307,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       record.head = request.sha;
       record.comment ??= before?.comment;
       try {
-        record.comment = await latestComment(get, notesUrl, page, me, before);
+        record.comment = await latestComment(source, page, me, before);
         record.searchedNotes = true;
       } catch (error) {
         record.head = before?.head;
@@ -330,7 +319,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       if (!record.readiness?.announced.includes(request.sha)) {
         let needs;
         try {
-          needs = await mergeNeeds(get, `${base}/merge_requests/${id}`, request.sha);
+          needs = await requestNeeds(source, request.sha);
         } catch (error) {
           await onError(error, project, `ready:${id}@${request.sha}`);
           needs = ['readiness data'];
@@ -349,7 +338,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         const moved = before?.commentHead && before.commentHead !== request.sha;
         if (record.commentHead === request.sha) {
           try {
-            const reviewer = await blockingReviewer(get, `${base}/merge_requests/${id}`, me, record.comment, ignoreReviewers);
+            const reviewer = await blockingReviewer(source, me, record.comment, ignoreReviewers);
             approved = reviewer === false;
             if (reviewer) {
               record.reviewHold = reviewer;
@@ -394,7 +383,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       }
       if (showCommitSubjects && !held && record.comment && record.head && record.head !== before?.head) {
         try {
-          const summary = await gitlabSummary(get, base, request, record.comment);
+          const summary = await gitlabSummary(host, source, request, record.comment);
           if (summary) incoming('review', summary);
         } catch (error) {
           record.head = before?.head;
@@ -406,9 +395,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         let decision;
         try {
           decision = await gitlabReview({
-            rules, project: project.project, request, get, draft: isDraft(request),
+            rules, project: project.project, request, ref: source, draft: isDraft(request),
             direct: Boolean(asked) || usernamesOf(request.reviewers).includes(me),
-            url: `${base}/merge_requests/${request.iid}`,
           });
         } catch (error) {
           await onError(error, project, `${ref.ref}@${request.sha}`);

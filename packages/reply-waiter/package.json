@@ -26,6 +26,7 @@
     "slack-watcher.mjs",
     "sentry-watcher.mjs",
     "gitlab-watcher.mjs",
+    "gitlab-adapter.mjs",
     "gitlab-review.mjs",
     "gitlab-fetch.mjs",
     "google-sign-in.mjs",

@@ -588,7 +588,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         for (const text of edits.changes) {
           updates.push({ repo, pull, kind: 'edited', text });
         }
-        if (config.watchReviewThreads && host.threads) {
+        if (config.watchReviewThreads && host.capabilities.has('threads')) {
           const threads = host.threads(pull.number);
           const moved = reviewThreadChanges(threads, nextState.threadsSeen[key] ?? {});
           nextState.threadsSeen[key] = moved.next;

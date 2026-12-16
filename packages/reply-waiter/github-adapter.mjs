@@ -60,6 +60,10 @@ export function githubAdapter(gh, repo) {
   const issue = number => `${root}/issues/${number}`;
   const comparison = (from, to) => `${root}/compare/${from}...${to}`;
   return {
+    capabilities: new Set([
+      'openRequests', 'request', 'reviews', 'comments', 'reviewComments', 'reactions', 'checks', 'statuses', 'files', 'compare', 'timeline',
+      ...(gh.graphql ? ['approvals', 'threads', 'statusRollup', 'removal'] : []),
+    ]),
     openRequests: () => gh(`${root}/pulls?state=open&per_page=100`),
     request: number => gh(pull(number))[0],
     reviews: number => gh(`${pull(number)}/reviews?per_page=100`),
