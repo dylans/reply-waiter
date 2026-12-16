@@ -21,6 +21,8 @@
     "review-policy.mjs",
     "review-claims.mjs",
     "review-poll.mjs",
+    "review-features.mjs",
+    "review-ci.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
     "slack-watcher.mjs",
