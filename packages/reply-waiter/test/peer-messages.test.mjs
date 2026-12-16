@@ -419,3 +419,33 @@ test('the Codex watch worker queues an overdue notice with no pending threads', 
   assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'q', '--message']);
   assert.match(args[4], /no reply to pm-.*check build/);
 });
+test('file-only sends verify private copies, cap previews, detect tampering and expire with history', async () => {
+  const { openAttachment } = await import('../peer-messages.mjs');
+  const store = fixture({ other: { tool: 'claude' } });
+  const file = path.join(store.dir, 'notes');
+  fs.writeFileSync(file, 'a'.repeat(2047) + '⚡hidden');
+  const options = { ...parseSendArgs(['--to', 'other', '--file', file]), fromSession: 'one' };
+  const { message } = send(store, options);
+  const open = () => openAttachment(message.id, { store, fromSession: 'other' });
+  fs.writeFileSync(file, 'changed');
+  const frame = frameMessages(store.takeReady('other'), 'claude');
+  assert.doesNotMatch(frame, /hidden/);
+  assert.match(frame, /SHA-256 [a-f0-9]{64}/);
+  const copy = open();
+  assert.ok(fs.readFileSync(copy, 'utf8').endsWith('hidden'));
+  fs.writeFileSync(copy, 'tampered');
+  assert.throws(open, /hash mismatch/);
+  for (let i = 0; i < 50; i++) store.add('other', { from: message.from, id: String(i), body: 'next' });
+  store.takeReady('other');
+  assert.equal(fs.existsSync(copy), false);
+});
+
+test('unsafe or oversized files never enter the inbox', () => {
+  const store = fixture({ other: { tool: 'claude' } });
+  for (const [name, content] of [['.env.test','a'],['id_test','a'],['a.pem','a'],['notes','PRIVATE KEY'],['notes','ghp_exampletoken'],['notes', Buffer.from([255])],['notes','a'.repeat(262145)]]) {
+    const file = path.join(store.dir, name);
+    fs.writeFileSync(file, content);
+    assert.throws(() => send(store, { to: 'other', fromSession: 'one', file }), /Nothing was sent/);
+  }
+  assert.deepEqual(store.inbox('other'), []);
+});

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMainModule } from './wake-engine/index.mjs';
 import { reviewUsage, runReview } from './review-claims.mjs';
-import { peerAddress, runSend, sendUsage } from './peer-messages.mjs';
+import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -83,6 +83,8 @@ if (isMainModule(import.meta.url)) {
       process.stdout.write(`${await runReview(args, { ghUser: githubUser() })}\n`);
     } else if (command === 'register' || command === 'list') {
       process.stdout.write(peerAddress(command, args) + '\n');
+    } else if (command === 'open') {
+      process.stdout.write(openAttachment(args[0]) + '\n');
     } else if (command === 'send') {
       process.stdout.write(`${runSend(args)}\n`);
     } else if (command === 'install') {
