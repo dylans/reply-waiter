@@ -2,6 +2,7 @@
   "flagCancelledRuns": false,
   "watchReviewCI": false,
   "holdReviewRequests": false,
+  "showCommitSubjects": false,
   "projects": [
     {
       "project": "acme/web",

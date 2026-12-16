@@ -62,6 +62,7 @@ export function readConfig(file = configPath(), profile = null) {
     flagCancelledRuns: config.flagCancelledRuns === true,
     ignoreReviewers: config.ignoreReviewers ?? [],
     holdReviewRequests: config.holdReviewRequests === true,
+    showCommitSubjects: config.showCommitSubjects === true,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -101,7 +102,7 @@ export function makeGh(config, run = execFileSync) {
   }
   const api = apiPath =>
     parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
-  api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }));
+  api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
   api.graphql = (query, variables) =>
     parsed(
       run('gh', ['api', 'graphql', '-f', `query=${query}`, ...Object.entries(variables).flatMap(([name, value]) => ['-F', `${name}=${value}`])], {
@@ -608,7 +609,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         await notifyReview({ repo, pull, now: now(), claims });
       }
       if (announce) {
-        const described = lastReviewed && !released && !reminder ? changes().reason : reason;
+        let described = reason;
+        if (lastReviewed && !released && !reminder) {
+          try {
+            described = changes().reason;
+          } catch (error) {
+            await reporter?.reportOnce(`compare:${key}@${pull.head.sha}`, error, { service: 'github' });
+          }
+        }
         if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
           continue;
         }

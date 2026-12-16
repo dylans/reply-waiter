@@ -721,3 +721,7 @@ Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable th
 ### Hold review reminders while another reviewer requests changes
 
 Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
+
+### Show commit subjects since review
+
+Set `showCommitSubjects` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. Review updates list up to eight subjects and a changed-file count. Base merges collapse into one line. GitLab selects the last merge request version available at your last comment and compares it with the current version. Rewritten heads are identified separately.
