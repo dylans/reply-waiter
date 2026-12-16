@@ -44,14 +44,32 @@ To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to
 
 ## Install selected features
 
-Use `--only` to add hooks directly to Claude Code or Codex. Preview the change with `--dry-run`, then repeat the command without it.
+Use `--only` for a comma-separated mix of groups and watcher names, or `--profile` to start with a role. Combine them to add extra watchers. Preview the change with `--dry-run`, then repeat the command without it.
 
 ```bash
-npx @dylans/reply-waiter@latest install --only github,peers --dry-run
-npx @dylans/reply-waiter@latest install --codex --only replies,peers --dry-run
+npx @dylans/reply-waiter@latest install --only reviews,peers,slack --dry-run
+npx @dylans/reply-waiter@latest install --codex --profile product --only requests --dry-run
 ```
 
-Choose from `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers` and `replies`. The installer copies all files. It merges the selected hooks into the profile and keeps existing ones. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
+<!-- install-options -->
+| Install option | Watchers |
+| --- | --- |
+| `--only replies` | `replies` |
+| `--only peers` | `peers` |
+| `--only reviews` | `github`, `gitlab` |
+| `--only requests` | `slack`, `amadan` |
+| `--only ops` | `errors`, `deploys` |
+| `--only meetings` | `granola` |
+| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers`, `replies` |
+| `--profile engineer` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+| `--profile product` | `github`, `amadan`, `granola`, `peers`, `replies` |
+| `--profile designer` | `github`, `gitlab`, `amadan`, `peers`, `replies` |
+| `--profile infra` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+<!-- /install-options -->
+
+`replies` includes Amadan discussions and Slack threads. `requests` covers Slack owner requests and Amadan branches and assignments. Each [role preset](packages/reply-waiter/README.md#role-presets) selects watchers with at least one event set to `wake` or `batch`. It saves the preset in the shared `profile.json` and keeps your overrides. Adding a watcher with `--only` leaves its delivery settings alone.
+
+The installer copies all files and merges the selected hooks into the tool's settings. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
 
 Restart Claude Code or review and trust the Codex commands in `/hooks`. See [feature names and removal](packages/reply-waiter/README.md#install-selected-features) to turn a feature off.
 
@@ -176,7 +194,7 @@ Work in `packages/reply-waiter`. [Review CI](packages/reply-waiter/review-ci.mjs
 1. Expose the required reads in each supported host adapter and declare them in `capabilities`. A missing capability skips the feature. An empty result means the read succeeded.
 2. Put `poll(ctx)` in a feature module. Declare `requires` and any `setting` or `enabled` condition. Register it in `review-features.mjs` and have the watcher call it and apply its result.
 3. Include the module in `cli.mjs` and the `files` list in `package.json` so the installer copies it from the published package.
-4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and README table. Amadan selects agents in `amadan.json` and uses environment variables for its other options.
+4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. For install groups and role presets, edit `presets.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and tables in both READMEs. Amadan selects agents in `amadan.json` and uses environment variables for its other options.
 5. Add a fixture in `test/poll-parity.test.mjs` for each affected host. Check the notices, saved state and API calls across polls and a restart. Run `npm test` from the repository root. It also checks generated settings and unused exports.
 
 ## Releasing

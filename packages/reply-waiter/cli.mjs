@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordsToolUse, sourceName, watcherNames, watches } from './watcher-runtime.mjs';
+import { installGroups, profilePath, profileWatchers } from './presets.mjs';
 import { isMainModule, withFileLock } from './wake-engine/index.mjs';
 import { reviewUsage, runReview } from './review-claims.mjs';
 import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
@@ -12,7 +13,7 @@ const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
 
-const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--dir <path>] [--dry-run]';
+const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--profile <role>] [--dir <path>] [--dry-run]';
 
 export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
 
@@ -23,15 +24,19 @@ const engineFiles = (from = packageDir) =>
     .sort()
     .map(name => path.join('wake-engine', name));
 
-const installNames = ['github', 'gitlab', 'slack', 'amadan', 'granola', 'errors', 'deploys', 'peers', 'replies'];
-
 function selection(value) {
-  const names = (value ?? '').split(',').map(name => name.trim());
-  const invalid = names.find(name => !installNames.includes(name));
-  if (invalid !== undefined) {
-    throw new Error(`Invalid --only name "${invalid}". Choose from ${installNames.join(', ')}.`);
+  const selected = new Set();
+  for (const name of value.split(',').map(name => name.trim())) {
+    if (Object.hasOwn(installGroups, name)) {
+      for (const watcher of installGroups[name]) selected.add(watcher);
+    } else if (installGroups.all.includes(name)) {
+      selected.add(name);
+    } else {
+      const valid = new Set([...installGroups.all, ...Object.keys(installGroups)]);
+      throw new Error(`Invalid --only name "${name}". Choose from ${[...valid].join(', ')}.`);
+    }
   }
-  return installNames.filter(name => names.includes(name));
+  return installGroups.all.filter(name => selected.has(name));
 }
 
 function selectedHooks(config, only, codex) {
@@ -97,7 +102,7 @@ function mergeCommand(entries, command) {
 
 function mergeHooks(profile, requested) {
   const changes = {};
-  if (!object(profile) || ('hooks' in profile && !object(profile.hooks))) throw new Error('Expected a settings object with a hooks object.');
+  if ('hooks' in profile && !object(profile.hooks)) throw new Error('Expected a settings object with a hooks object.');
   const hooks = profile.hooks ??= {};
   for (const [event, groups] of Object.entries(requested)) {
     if (!(event in hooks)) hooks[event] = [];
@@ -130,41 +135,68 @@ function readSettings(file) {
   }
 }
 
-function installSelected(target, requested, dryRun, copy) {
-  const update = () => {
-    const exists = fs.existsSync(target);
-    const file = exists ? fs.realpathSync(target) : target;
-    const profile = exists ? readSettings(file) : {};
-    const hooks = mergeHooks(profile, requested);
+function settingsFile(target) {
+  const exists = fs.existsSync(target);
+  const file = exists ? fs.realpathSync(target) : target;
+  const data = exists ? readSettings(file) : {};
+  if (!object(data)) throw new Error(`Expected a JSON object in ${file}.`);
+  const save = () => {
+    const draft = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(draft, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+    try {
+      if (exists) fs.chmodSync(draft, fs.statSync(file).mode & 0o777);
+      fs.renameSync(draft, file);
+    } finally {
+      fs.rmSync(draft, { force: true });
+    }
+  };
+  return { file, data, exists, save };
+}
+
+function installSelected({ target, requested, dryRun, copy, profile, profileFile }) {
+  const update = role => {
+    const config = settingsFile(target);
+    const hooks = mergeHooks(config.data, requested);
     const changed = Object.keys(hooks).length > 0;
+    if (role && role.file === config.file) throw new Error('Choose different files for the profile and hooks.');
+    const profileChanged = role && role.data.preset !== profile;
+    if (profileChanged) {
+      role.data.preset = profile;
+      role.data.overrides ??= {};
+    }
     if (!dryRun) {
       copy();
-      if (changed) {
-        const draft = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(draft, JSON.stringify(profile, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-        try {
-          if (exists) fs.chmodSync(draft, fs.statSync(file).mode & 0o777);
-          fs.renameSync(draft, file);
-        } finally {
-          fs.rmSync(draft, { force: true });
-        }
-      }
+      if (profileChanged) role.save();
+      if (changed) config.save();
     }
-    return { target, changed, created: !exists && !dryRun, settings: JSON.stringify({ hooks }, null, 2) };
+    return {
+      target, changed, created: !config.exists && !dryRun, settings: JSON.stringify({ hooks }, null, 2),
+      ...(profile && { profile, profileFile, profileChanged }),
+    };
   };
-  return dryRun ? update() : withFileLock(target, update);
+  if (dryRun) return update(profile && settingsFile(profileFile));
+  if (!profile) return withFileLock(target, update);
+  return withFileLock(profileFile, () => {
+    const role = settingsFile(profileFile);
+    return withFileLock(target, () => update(role));
+  });
 }
 
 export function parseInstallArgs(args, home = os.homedir()) {
   let dir;
-  let only;
+  const names = [];
+  let profile;
   let codex = false;
   let dryRun = false;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--codex') {
       codex = true;
     } else if (args[index] === '--only') {
-      only = selection([...(only ?? []), args[++index]].join(','));
+      names.push(args[++index] ?? '');
+    } else if (args[index] === '--profile') {
+      if (profile) throw new Error('Choose one --profile per install.');
+      profile = args[++index];
+      names.push(...profileWatchers(profile));
     } else if (args[index] === '--dry-run') {
       dryRun = true;
     } else if (args[index] === '--dir' && args[index + 1] && !args[index + 1].startsWith('--')) {
@@ -174,7 +206,7 @@ export function parseInstallArgs(args, home = os.homedir()) {
       throw new Error(usage);
     }
   }
-  const options = { dryRun, ...(only && { only }) };
+  const options = { dryRun, ...(names.length && { only: selection(names.join(',')) }), ...(profile && { profile }) };
   if (!codex) return { dir: dir ?? defaultHooksDir(home), ...options };
   const root = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'));
   return { dir: dir ?? path.join(root, 'hooks'), ...options, codex: true, configFile: path.join(root, 'hooks.json') };
@@ -199,7 +231,7 @@ export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, c
   return JSON.stringify(config, null, 2);
 }
 
-export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, configFile, only }) {
+export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, configFile, only, profile }) {
   const files = [...hookFiles, ...engineFiles(from)];
   if (codex) files.push('codex-reply-waiter.mjs', 'codex-watchers.mjs');
   const settings = settingsSnippet(dir, { home, from, codex, only });
@@ -212,7 +244,8 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
   const result = { dir, files, copied: !dryRun, settings };
   if (only) {
     const target = configFile ?? path.join(home, ...(codex ? ['.codex', 'hooks.json'] : ['.claude', 'settings.json']));
-    return { ...result, codex, ...installSelected(target, JSON.parse(settings).hooks, dryRun, copy) };
+    const selected = installSelected({ target, requested: JSON.parse(settings).hooks, dryRun, copy, profile, profileFile: profilePath(home) });
+    return { ...result, codex, ...selected };
   }
   if (!dryRun) copy();
   if (!codex) return result;
@@ -229,9 +262,13 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
   return { ...result, target, created: false };
 }
 
-function installReport({ dir, files, copied, settings, target, created, codex, changed }) {
+function installReport({ dir, files, copied, settings, target, created, codex, changed, profile, profileFile, profileChanged }) {
   const lines = [`${copied ? 'Copied' : 'Would copy'} to ${dir}:`, ...files.map(file => `  ${file}`), ''];
   if (changed !== undefined) {
+    if (profile) {
+      const verb = profileChanged ? (copied ? 'Set' : 'Would set') : 'Kept';
+      lines.push(`${verb} preset "${profile}" in ${profileFile}.`);
+    }
     lines.push(changed ? `${copied ? 'Updated' : 'Would update'} ${target}.` : `No hook changes for ${target}.`);
     if (copied) lines.push(codex ? 'In Codex, run /hooks to review and trust the hooks.' : 'Restart Claude Code and check /hooks.');
     lines.push(settings);

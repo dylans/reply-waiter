@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { eventKinds, installGroups, presets, profileWatchers } from '../presets.mjs';
 import { schema } from './watcher-schema.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -43,13 +44,40 @@ function output(name, contents) {
   process.exitCode = 1;
 }
 
-const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
-const start = '<!-- watcher-settings -->';
-const end = '<!-- /watcher-settings -->';
-const [before, rest] = readme.split(start);
-const [, after] = rest?.split(end) ?? [];
-if (after === undefined || readme.split(start).length !== 2 || readme.split(end).length !== 2) throw new Error('Expected one watcher settings table');
-output('README.md', [before + start, table(), end + after].join('\n'));
+function installTable() {
+  const rows = ['| Install option | Watchers |', '| --- | --- |'];
+  const add = (option, watchers) => rows.push('| `' + option + '` | ' + watchers.map(name => '`' + name + '`').join(', ') + ' |');
+  for (const [name, watchers] of Object.entries(installGroups)) add('--only ' + name, watchers);
+  for (const name of Object.keys(presets)) add('--profile ' + name, profileWatchers(name));
+  return rows.join('\n');
+}
+
+function roleTable() {
+  const names = Object.keys(presets);
+  const row = cells => '| ' + cells.join(' | ') + ' |';
+  return [
+    row(['Event', ...names.map(name => name[0].toUpperCase() + name.slice(1))]),
+    row(['---', ...names.map(() => '---')]),
+    ...Object.entries(eventKinds).map(([kind, label]) => row([label + ' (`' + kind + '`)', ...names.map(name => presets[name][kind])])),
+  ].join('\n');
+}
+
+function updateReadme(name, tables) {
+  let text = fs.readFileSync(path.join(root, name), 'utf8');
+  for (const [key, contents] of Object.entries(tables)) {
+    const start = '<!-- ' + key + ' -->';
+    const end = '<!-- /' + key + ' -->';
+    const [before, rest] = text.split(start);
+    const [, after] = rest?.split(end) ?? [];
+    if (after === undefined || text.split(start).length !== 2 || text.split(end).length !== 2) throw new Error(`Expected one ${key} table in ${name}`);
+    text = [before + start, contents, end + after].join('\n');
+  }
+  output(name, text);
+}
+
+const install = installTable();
+updateReadme('README.md', { 'watcher-settings': table(), 'install-options': install, 'role-presets': roleTable() });
+updateReadme('../../README.md', { 'install-options': install });
 for (const host of Object.keys(hosts)) output(host + '.example.json', json(values(host, true)) + '\n');
 const modules = Object.keys(hosts).map(host => `export const ${host}Defaults = ${json(values(host))};`);
 const projectDefaults = Object.fromEntries(Object.entries(schema.projects.fields).map(([name, field]) => [name, field.default]));

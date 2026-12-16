@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { hookFiles, install, parseInstallArgs } from '../cli.mjs';
+import { presets } from '../presets.mjs';
 
 const cli = path.resolve(import.meta.dirname, '../cli.mjs');
 const sources = {
@@ -26,7 +27,8 @@ const fixture = (t, codex) => {
   const target = path.join(dir, codex ? 'hooks.json' : 'settings.json');
   const env = { HOME: home, PATH: path.dirname(process.execPath), REPLY_WAITER_STATE_DIR: path.join(home, 'state') };
   const args = only => [...(codex ? ['--codex'] : []), '--only', only];
-  const run = (only, ...extra) => execFileSync(process.execPath, [cli, 'install', ...args(only), ...extra], { env, encoding: 'utf8' });
+  const installArgs = (...args) => execFileSync(process.execPath, [cli, 'install', ...(codex ? ['--codex'] : []), ...args], { env, encoding: 'utf8' });
+  const run = (only, ...extra) => installArgs('--only', only, ...extra);
   const write = text => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(target, text, { mode: 0o600 });
@@ -35,8 +37,96 @@ const fixture = (t, codex) => {
   const fire = (event, data = {}, extra = {}) => commands(settings(), event).map(command => spawnSync('/bin/sh', ['-c', command], {
     env: { ...env, ...extra }, input: JSON.stringify({ session_id: 'test', cwd: home, hook_event_name: event, ...data }), encoding: 'utf8', timeout: 2500,
   }));
-  return { home, dir, target, args, env, run, write, settings, fire };
+  return { home, dir, target, args, env, run, installArgs, write, settings, fire };
 };
+
+test('fixed groups expand to canonical watcher names and mix with individual selections', () => {
+  const select = (...args) => parseInstallArgs(['--only', ...args]).only;
+  assert.deepEqual(select('reviews'), ['github', 'gitlab']);
+  assert.deepEqual(select('requests'), ['slack', 'amadan']);
+  assert.deepEqual(select('ops'), ['errors', 'deploys']);
+  assert.deepEqual(select('meetings'), ['granola']);
+  assert.deepEqual(select('reviews, github,ops', '--only', 'deploys,reviews'), ['github', 'gitlab', 'errors', 'deploys']);
+  assert.deepEqual(select('peers,all,meetings'), Object.keys(sources));
+  assert.deepEqual(select('requests,ops,peers,replies,meetings,reviews'), Object.keys(sources));
+  assert.throws(() => select('reviews,custom'), /custom.*reviews.*requests.*ops.*meetings.*all/);
+});
+
+test('profiles follow wake and batch kinds in the role presets', () => {
+  const select = role => parseInstallArgs(['--profile', role]).only;
+  assert.deepEqual(select('engineer'), ['github', 'gitlab', 'amadan', 'errors', 'deploys', 'peers', 'replies']);
+  assert.deepEqual(select('infra'), select('engineer'));
+  assert.deepEqual(select('product'), ['github', 'amadan', 'granola', 'peers', 'replies']);
+  assert.deepEqual(select('designer'), ['github', 'gitlab', 'amadan', 'peers', 'replies']);
+  const original = presets.product;
+  try {
+    presets.product = { ...original, issue: 'batch', meeting: 'off' };
+    assert.deepEqual(select('product'), ['github', 'amadan', 'errors', 'peers', 'replies']);
+  } finally {
+    presets.product = original;
+  }
+});
+
+for (const codex of [false, true]) {
+  const tool = codex ? 'Codex' : 'Claude Code';
+  test(tool + ' previews and saves the preset and installs the union once, in either order', t => {
+    const f = fixture(t, codex);
+    const file = path.join(f.home, '.config', 'reply-waiter', 'profile.json');
+    const preview = f.installArgs('--profile', 'designer', '--only', 'requests,github', '--dry-run');
+    assert.ok(preview.includes(file));
+    assert.match(preview, /designer/);
+    assert.deepEqual(fs.readdirSync(f.home), []);
+    f.run('github,requests', '--profile', 'designer');
+    assert.deepEqual(f.settings(), JSON.parse(preview.slice(preview.indexOf('{'))));
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { preset: 'designer', overrides: {} });
+    const expected = fixture(t, codex);
+    expected.run('github,gitlab,slack,amadan,peers,replies');
+    assert.deepEqual(f.settings(), expected.settings());
+    const before = fs.readFileSync(f.target, 'utf8');
+    const repeat = f.installArgs('--profile', 'designer', '--only', 'requests,requests');
+    assert.match(repeat, /No hook changes/);
+    assert.equal(fs.readFileSync(f.target, 'utf8'), before);
+    f.run('all');
+    assert.equal(JSON.parse(fs.readFileSync(file)).preset, 'designer');
+    assert.match(f.run('all'), /No hook changes/);
+  });
+}
+
+test('switching profile keeps existing hooks, overrides and scope at the configured path', t => {
+  const f = fixture(t, false);
+  const file = f.env.REPLY_WAITER_PROFILE = path.join(f.home, 'custom.json');
+  const original = { preset: 'engineer', overrides: { review: 'off' }, repos: ['org/repo'], reviewAuthors: ['sam'] };
+  fs.writeFileSync(file, JSON.stringify(original));
+  f.run('ops');
+  const preview = f.installArgs('--profile', 'product', '--dry-run');
+  assert.doesNotMatch(preview, /org\/repo|sam/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), original);
+  f.installArgs('--profile', 'product');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), { ...original, preset: 'product' });
+  assert.match(f.run('ops,meetings'), /No hook changes/);
+});
+
+test('invalid profiles and malformed files cannot change a selection', t => {
+  const f = fixture(t, true);
+  for (const name of ['unknown', 'constructor', '__proto__', '--only', '']) {
+    assert.throws(() => parseInstallArgs(['--profile', name]), /engineer.*product.*designer.*infra/);
+  }
+  assert.throws(() => parseInstallArgs(['--profile']), /engineer.*product.*designer.*infra/);
+  assert.throws(() => parseInstallArgs(['--profile', 'infra', '--profile', 'product']));
+  const file = f.env.REPLY_WAITER_PROFILE = path.join(f.home, 'custom.json');
+  for (const text of ['{', '[]', 'null']) {
+    fs.writeFileSync(file, text);
+    const result = spawnSync(process.execPath, [cli, 'install', '--codex', '--profile', 'infra'], { env: f.env, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.equal(fs.existsSync(f.dir), false);
+  }
+  fs.writeFileSync(file, '{"preset":"designer"}');
+  f.write('[]');
+  const result = spawnSync(process.execPath, [cli, 'install', '--codex', '--profile', 'infra'], { env: f.env, encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"preset":"designer"}');
+});
 
 for (const codex of [false, true]) {
   const tool = codex ? 'Codex' : 'Claude Code';

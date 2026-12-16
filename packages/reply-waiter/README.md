@@ -55,7 +55,7 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install
 ```
 
-It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. Without [`--only`](#install-selected-features), you merge the block into `~/.claude/settings.json` yourself.
+It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. By default you merge the block into `~/.claude/settings.json` yourself. [Select features](#install-selected-features) to have the installer merge them for you.
 
 Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
@@ -71,13 +71,31 @@ Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.js
 
 ## Install selected features
 
-Add `--only` to write the selected hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Use `--dry-run` first to see the files and the hook entries that would be added or updated. It writes nothing and leaves unrelated settings out of the preview.
+Use `--only` with watcher names, fixed groups or both. Use `--profile` for a [role preset](#role-presets). With both options, the installer adds the combined selection once. It writes hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Preview the files, preset and hook changes with `--dry-run`. The preview writes nothing and omits unrelated settings.
 
 ```bash
-npx @dylans/reply-waiter@latest install --only github,replies --dry-run
-npx @dylans/reply-waiter@latest install --only github,replies
-npx @dylans/reply-waiter@latest install --codex --only replies,peers
+npx @dylans/reply-waiter@latest install --only reviews,replies,slack --dry-run
+npx @dylans/reply-waiter@latest install --only reviews,replies,slack
+npx @dylans/reply-waiter@latest install --codex --profile product --only requests
 ```
+
+<!-- install-options -->
+| Install option | Watchers |
+| --- | --- |
+| `--only replies` | `replies` |
+| `--only peers` | `peers` |
+| `--only reviews` | `github`, `gitlab` |
+| `--only requests` | `slack`, `amadan` |
+| `--only ops` | `errors`, `deploys` |
+| `--only meetings` | `granola` |
+| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers`, `replies` |
+| `--profile engineer` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+| `--profile product` | `github`, `amadan`, `granola`, `peers`, `replies` |
+| `--profile designer` | `github`, `gitlab`, `amadan`, `peers`, `replies` |
+| `--profile infra` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+<!-- /install-options -->
+
+A profile selects each watcher with at least one event set to `wake` or `batch`. It updates the shared preset in `~/.config/reply-waiter/profile.json` (or `REPLY_WAITER_PROFILE`) for both tools. Your overrides, repositories and review authors stay in place. `--only` adds hooks without changing event modes. For example, `--profile engineer --only meetings` installs Granola, but the engineer preset keeps meeting notifications off until you override `meeting`. Slack owner requests have no preset event. Select `slack`, `requests` or `all` to include them.
 
 | Name | What it enables |
 |---|---|
@@ -326,7 +344,7 @@ Choose the agents separately in each file under `~/.config/reply-waiter/`. For e
 Use `["codex"]` for Codex alone, `["claude"]` for Claude Code alone (the default), or `[]` to pause a watcher. Keep the other settings and credentials for each service. Thread replies and peer messages work independently.
 
 1. Run `npx @dylans/reply-waiter@latest install --codex --dry-run`. Check the names after `stop` and `post`. Only watchers that record tool activity need `post`.
-2. Run the same command without `--dry-run`. For an existing profile, update the two commands in place, including their watcher lists. Keep a single `Stop` hook and a single `PostToolUse` hook for reply-waiter. The installer leaves existing JSON intact.
+2. Run the same command without `--dry-run`. For an existing profile, update the two commands in place, including their watcher lists. Keep a single `Stop` hook and a single `PostToolUse` hook for reply-waiter. The default installer leaves existing JSON intact. [Selecting features](#install-selected-features) merges the commands for you.
 3. Review the commands in `/hooks`. When enabling both tools, update the [Claude Code hooks](#install-for-claude-code) too. Keep the same state directory for both. Repeat the preview when adding a watcher.
 
 On the same machine, the tools share poll locks, cursors, claims and mailboxes. Existing state needs no conversion. PR and MR updates follow the session that opened the request. A push can transfer a watched branch. Deploy results go to the session that started the deploy. For other events, one session wins the poll or claim and applies any project or folder routing. Reminders follow the existing watcher settings.
@@ -431,21 +449,25 @@ A person who starts reviewing puts 👀 on the pull request (GitHub) or the merg
 
 A preset decides which events wake you, which wait for the end of your turn (batch), and which are off. Without a profile nothing changes. Scope still decides which session hears an event.
 
+<!-- role-presets -->
 | Event | Engineer | Product | Designer | Infra |
-|---|---|---|---|---|
+| --- | --- | --- | --- | --- |
 | Feedback on my PRs (`feedback`) | wake | off | off | wake |
-| Red check, conflict, dismissed approval, merge-queue drop (`attention`) | wake | off | off | wake |
+| Red check, conflict, dismissed approval or merge-queue drop (`attention`) | wake | off | off | wake |
 | Review requested from me (`review`) | wake | off | batch | wake |
 | Reply to a comment I left (`reply`) | wake | wake | wake | wake |
 | New comment on what I own (`comment`) | batch | wake | batch | batch |
 | My PR merged or closed (`closed`) | off | wake | batch | off |
-| Checks turned green after a failure or a pending run (`green`) | wake | off | off | wake |
-| Review thread resolved or unresolved (`thread`) | batch | off | batch | batch |
-| Title or description changed on the same head (`edited`) | batch | off | off | batch |
+| Checks on my PR turned green after a failure or a pending run (`green`) | wake | off | off | wake |
+| A review thread on my PR resolved or unresolved (`thread`) | batch | off | batch | batch |
+| The title or description of my PR changed without a new commit (`edited`) | batch | off | off | batch |
 | Figma comment on my file (`figma`) | off | batch | wake | off |
 | Meeting note naming my customer (`meeting`) | off | wake | off | off |
-| Deploy finished or failed (`deploy`); a failure wakes unless this is off | batch | off | off | wake |
+| Deploy finished or failed (a failure wakes unless deploy is off) (`deploy`) | batch | off | off | wake |
+| New, returning, spiking or assigned error in a project I work on (`issue`) | wake | off | off | wake |
+| New or ready merge request, or new issue, in a GitLab project I work on (`opened`) | wake | off | batch | wake |
 | Message from another agent session on this machine (`peer`) | wake | wake | wake | wake |
+<!-- /role-presets -->
 
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.

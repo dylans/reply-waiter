@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { digestSummary, readJsonFile, recordDigest } from './wake-engine/index.mjs';
 
-const eventKinds = {
+export const eventKinds = {
   feedback: 'Feedback on my PRs',
   attention: 'Red check, conflict, dismissed approval or merge-queue drop',
   review: 'Review requested from me',
@@ -28,10 +28,41 @@ export const presets = {
   infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'wake', issue: 'wake', opened: 'wake', peer: 'wake' },
 };
 
+const watcherKinds = {
+  github: ['feedback', 'attention', 'review', 'closed', 'green', 'thread', 'edited'],
+  gitlab: ['feedback', 'attention', 'green', 'opened'],
+  slack: [],
+  amadan: ['feedback', 'attention', 'green', 'review', 'closed'],
+  granola: ['meeting'],
+  errors: ['issue'],
+  deploys: ['deploy'],
+  peers: ['peer'],
+  replies: ['reply', 'figma', 'comment', 'green', 'thread'],
+};
+
+export const installGroups = {
+  replies: ['replies'],
+  peers: ['peers'],
+  reviews: ['github', 'gitlab'],
+  requests: ['slack', 'amadan'],
+  ops: ['errors', 'deploys'],
+  meetings: ['granola'],
+  all: Object.keys(watcherKinds),
+};
+
+export function profileWatchers(name) {
+  if (!Object.hasOwn(presets, name)) {
+    throw new Error(`Invalid --profile "${name ?? ''}". Choose from ${Object.keys(presets).join(', ')}.`);
+  }
+  return installGroups.all.filter(watcher =>
+    watcherKinds[watcher].some(kind => ['wake', 'batch'].includes(presets[name][kind])),
+  );
+}
+
 const urgentKinds = new Set(['feedback', 'attention', 'reply', 'green', 'issue', 'peer']);
 
-export const profilePath = () =>
-  process.env.REPLY_WAITER_PROFILE ?? path.join(os.homedir(), '.config', 'reply-waiter', 'profile.json');
+export const profilePath = (home = os.homedir()) =>
+  process.env.REPLY_WAITER_PROFILE ?? path.join(home, '.config', 'reply-waiter', 'profile.json');
 
 export function readProfile(file = profilePath()) {
   return readJsonFile(file);
