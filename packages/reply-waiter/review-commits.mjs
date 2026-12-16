@@ -1,6 +1,4 @@
-export const id = 'commits';
-export const setting = 'showCommitSubjects';
-export const requires = ['compare'];
+export const commits = { setting: 'showCommitSubjects', requires: ['compare'], poll };
 
 export const headline = (body, limit = 120) => {
   const plain = String(body ?? '')
@@ -58,6 +56,6 @@ async function pollMergeRequest({ evidence, current, previous = {}, page }) {
   }
 }
 
-export function poll(context) {
+function poll(context) {
   return context.evidence.target?.service === 'gitlab' ? pollMergeRequest(context) : commitSummary(context.evidence);
 }

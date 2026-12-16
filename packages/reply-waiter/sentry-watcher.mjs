@@ -1,44 +1,24 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { folderRepo, sessionRepo } from './github-watcher.mjs';
-import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { accessToken } from './reply-waiter.mjs';
 import {
-  claimLock,
-  exitWhenCodeChanges,
-  insideFolder,
-  isMainModule,
-  mailbox,
-  readHookInput,
-  readJsonFile,
-  releaseLock,
-  safeName,
-  sessionFor,
-  stateFiles,
-  touchSession,
-  unreadAfterMs,
-  wakeSession,
-  writeJsonFile,
+  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
+  unreadAfterMs, wakeSession,
 } from './wake-engine/index.mjs';
 
-export const eventTypes = ['new', 'regression', 'spike', 'assigned'];
 const defaultPollSeconds = 120;
 const defaultSpike = { events: 100, minutes: 60 };
 const wakeFallbackMs = 60 * 60 * 1000;
 const wakeLongPollSeconds = 25;
-const giveUpAfterMs = 24 * 60 * 60 * 1000;
 const keptSamplesMs = 24 * 60 * 60 * 1000;
-
-const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-
-const configPath = () =>
-  process.env.REPLY_WAITER_SENTRY_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'sentry.json');
-
-const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
 
 const eventSwitches = events => {
   const chosen = events ?? {};
@@ -50,7 +30,7 @@ const eventSwitches = events => {
   };
 };
 
-export function readConfig(file = configPath(), home = os.homedir()) {
+export function readConfig(file = configPath('sentry'), home = os.homedir()) {
   const config = readJsonFile(file, null);
   const instances = config?.instances ?? {};
   const projects = (config?.projects ?? [])
@@ -86,7 +66,7 @@ export const tokenEnvName = instance => `REPLY_WAITER_${instance.toUpperCase().r
 export const instanceToken = (instance, env = process.env, readKeychain = keychainItem) =>
   env[tokenEnvName(instance)] || readKeychain(`reply-waiter-${instance}`) || undefined;
 
-export const projectKey = project => `${project.instance}:${project.project}`;
+const projectKey = project => `${project.instance}:${project.project}`;
 
 export function issuesUrl(instance, project) {
   const base = instance.url.replace(/\/+$/, '');
@@ -94,7 +74,7 @@ export function issuesUrl(instance, project) {
   return `${base}/api/0/projects/${encodeURIComponent(instance.org)}/${encodeURIComponent(project.project)}/issues/?${query}`;
 }
 
-export async function fetchIssues({ instance, project, token, fetchImpl = fetch }) {
+async function fetchIssues({ instance, project, token, fetchImpl = fetch }) {
   const response = await fetchImpl(issuesUrl(instance, project), {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30 * 1000),
@@ -204,23 +184,7 @@ export const sessionPlace = (cwd, folders = {}, repoOf = sessionRepo) => ({
   cwd: path.resolve(cwd),
 });
 
-export { insideFolder, sessionFor };
-
-export function routeEvents({ events, projects, sessions, now }) {
-  const byKey = new Map(projects.map(project => [projectKey(project), project]));
-  const routed = new Map();
-  const unrouted = [];
-  for (const event of events) {
-    const project = byKey.get(event.project);
-    const target = project ? sessionFor(project, sessions, now) : null;
-    if (!target) {
-      unrouted.push(event);
-      continue;
-    }
-    routed.set(target, [...(routed.get(target) ?? []), event]);
-  }
-  return { routed, unrouted };
-}
+export const routeEvents = options => routeProjects(projectKey, options);
 
 const describe = event =>
   `- ${event.project}: ${event.issue.shortId ? `${event.issue.shortId} ` : ''}${event.issue.title}${event.issue.culprit ? ` in ${event.issue.culprit}` : ''} (${event.detail}, ${event.issue.count} ${event.issue.count === 1 ? 'event' : 'events'})${event.issue.permalink ? ` ${event.issue.permalink}` : ''}`;
@@ -236,20 +200,9 @@ export function wakeMessage(events) {
   ].join('\n');
 }
 
-export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/sentry-watcher.mjs mute issue.';
+const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/sentry-watcher.mjs mute issue.';
 
-export function sentryStore(dir) {
-  const sessionsFile = path.join(dir, 'sentry-sessions.json');
-  const box = mailbox({ files: stateFiles({ dir, pattern: 'sentry-{kind}-{id}.json' }), fields: ['issues'] });
-  return {
-    dir,
-    box,
-    sessions: () => readJsonFile(sessionsFile, {}),
-    saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
-    state: () => readJsonFile(path.join(dir, 'sentry-watcher.json'), {}),
-    saveState: state => writeJsonFile(path.join(dir, 'sentry-watcher.json'), state),
-  };
-}
+export const sentryStore = dir => projectStore(dir, 'sentry', 'issues');
 
 const digestEntry = event => ({
   kind: 'issue',
@@ -283,7 +236,7 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
   ];
 }
 
-export function wakeWithHint(events, profile) {
+function wakeWithHint(events, profile) {
   const message = wakeMessage(events);
   return message && profile ? `${message}\n${muteHint}` : message;
 }
@@ -335,17 +288,7 @@ export async function waitForSignal({ wakeUrl, token, targets, until, fetchImpl 
   return 'timeout';
 }
 
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'sentry-watcher' });
@@ -368,23 +311,7 @@ if (isMainModule(import.meta.url)) {
   }
   const lock = path.join(stateDir(), 'sentry-watcher.lock');
   if (!claimLock(lock)) {
-    const own = path.join(stateDir(), `sentry-session-${safeName(session)}.lock`);
-    if (!claimLock(own)) {
-      process.exit(0);
-    }
-    try {
-      const giveUpAt = Date.now() + giveUpAfterMs;
-      while (Date.now() < giveUpAt) {
-        const share = store.box.take('pending', session);
-        if (share) {
-          releaseLock(own);
-          wakeSession(wakeWithHint(share.issues, profile));
-        }
-        await pauseFor(15 * 1000);
-      }
-    } finally {
-      releaseLock(own);
-    }
+    await waitForPending('sentry', session, store.box, share => wakeWithHint(share.issues, profile));
     process.exit(0);
   }
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');

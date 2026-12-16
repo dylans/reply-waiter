@@ -1,20 +1,14 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stateDir } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
-  firstReply,
-  missingKeyNotice,
-  repliesFor,
-  postedComment,
-  readAgentComments,
-  rememberAgentComment,
-  serviceCredential,
-  wakeMessage,
+  firstReply, missingKeyNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
+  serviceCredential, wakeMessage,
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
 
@@ -29,10 +23,6 @@ const workerPassMs = 5 * 60 * 1000;
 const scriptPath = fileURLToPath(import.meta.url);
 
 export const queueMode = (env = process.env) => env.REPLY_WAITER_CODEX_MODE === 'queue';
-
-const stateDir = () =>
-  process.env.REPLY_WAITER_STATE_DIR ??
-  path.join(os.homedir(), '.cache', 'reply-waiter');
 
 const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 
@@ -69,8 +59,6 @@ export function liveThreads(threads, now = Date.now()) {
 
 const fetchRepliesFor = (thread, credential) =>
   repliesFor(thread, credential);
-
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function nextReply({
   threads,
@@ -112,7 +100,7 @@ const readSent = sessionId => jsonFiles().readJson('codex-sent', sessionId, {});
 
 const writeSent = (sessionId, sent) => jsonFiles().writeJson('codex-sent', sessionId, sent);
 
-export const queueMessage = (thread, reply) =>
+const queueMessage = (thread, reply) =>
   [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
 
 export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueue, now = Date.now }) {

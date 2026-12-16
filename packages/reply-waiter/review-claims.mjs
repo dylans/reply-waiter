@@ -50,7 +50,7 @@ export function othersClaims(eyes, { me, author = null, now, hours = defaultClai
   return [...freshest].map(([login, at]) => ({ login, at })).sort((a, b) => a.at.localeCompare(b.at));
 }
 
-export function sinceText(at, now) {
+function sinceText(at, now) {
   const minutes = Math.max(0, Math.round((Date.parse(now) - Date.parse(at)) / 60000));
   if (minutes < 1) {
     return 'just now';
@@ -174,7 +174,7 @@ export async function releaseReview(target, { token, fetchImpl = fetch, remember
   return mine.length > 0 ? 'released' : 'nothing to release';
 }
 
-export function ghToken(user = null, run = execFileSync) {
+function ghToken(user = null, run = execFileSync) {
   try {
     return run('gh', ['auth', 'token', ...(user ? ['--user', user] : [])], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
   } catch {

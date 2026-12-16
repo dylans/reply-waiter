@@ -3,26 +3,18 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
+import { stateDir, configPath } from './watcher-runtime.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
-  claimDecision,
-  exitWhenCodeChanges,
-  isMainModule,
-  isRunning,
-  readHookInput,
-  readJsonFile,
-  sessionFor,
-  stateFiles,
-  wakeSession,
+  claimDecision, exitWhenCodeChanges, isMainModule, isRunning, readHookInput, readJsonFile, sessionFor,
+  stateFiles, wakeSession,
 } from './wake-engine/index.mjs';
 
-const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-const configPath = () => process.env.REPLY_WAITER_SLACK_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'slack.json');
 const timestamp = (value) => typeof value === 'string' && /^\d{10}\.\d{6}$/.test(value);
 const folderPath = (folder) => (folder.startsWith('~/') ? path.join(os.homedir(), folder.slice(2)) : path.resolve(folder));
 
-export function readConfig(file = configPath()) {
+export function readConfig(file = configPath('slack')) {
   if (!existsSync(file)) return null;
   const config = readJsonFile(file);
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected a JSON object in slack.json');
@@ -54,7 +46,7 @@ export function readConfig(file = configPath()) {
   };
 }
 
-export async function watcherConfig(reporter, file = configPath()) {
+export async function watcherConfig(reporter, file = configPath('slack')) {
   try {
     return readConfig(file);
   } catch (error) {

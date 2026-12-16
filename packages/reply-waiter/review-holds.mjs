@@ -1,13 +1,11 @@
-export const id = 'holds';
-export const setting = 'holdReviewRequests';
-export const requires = ['reviewEvidence', 'reviews'];
+export const holds = { setting: 'holdReviewRequests', requires: ['reviewEvidence', 'reviews'], poll };
 
 function humanReviewer(user, me, ignored = []) {
   const name = user?.login ?? user?.username;
   return name && name !== me && !user.bot && !user.app_id && !['Bot', 'App'].includes(user.type) && !ignored.includes(name) && !/(?:\[bot\]$|^(?:project|group)_\d+_bot)/i.test(name);
 }
 
-export async function poll({ evidence, me, ignoreReviewers, previous = {}, current, key, skipQueue, anchor }) {
+async function poll({ evidence, me, ignoreReviewers, previous = {}, current, key, skipQueue, anchor }) {
   const { sha, holdEvidence } = evidence;
   const { reviewHold, commentHead, comment } = previous;
   if (anchor) {

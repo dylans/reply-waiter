@@ -1,53 +1,34 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
-import { gitlabAdapter } from './gitlab-adapter.mjs';
+import { gitlabAdapter, projectKey, usernamesOf, after } from './gitlab-adapter.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
-import { sessionFor } from './sentry-watcher.mjs';
 import {
-  claimLock,
-  exitWhenCodeChanges,
-  isMainModule,
-  mailbox,
-  readHookInput,
-  readJsonFile,
-  releaseLock,
-  safeName,
-  stateFiles,
-  touchSession,
-  unreadAfterMs,
-  wakeSession,
-  writeJsonFile,
+  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
+  unreadAfterMs, wakeSession,
 } from './wake-engine/index.mjs';
 
-export const eventKinds = Object.keys(defaults.events);
-const giveUpAfterMs = 24 * 60 * 60 * 1000;
+const eventKinds = Object.keys(defaults.events);
 const overlapMs = 2 * 60 * 1000;
 const keptNotes = 300;
-const keptIssues = 500;
 const reviewNote = /^(approved this merge request|unapproved this merge request|requested changes)/i;
 const readyNote = /^marked this merge request as \*\*ready\*\*/i;
 const reviewRequest = /^requested review from (.+)$/i;
 
-const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-
-const configPath = () =>
-  process.env.REPLY_WAITER_GITLAB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'gitlab.json');
-
-const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
-
 const hostOf = value => String(value ?? gitlabProjectDefaults.host).replace(/^https?:\/\//, '').replace(/\/+$/, '');
 
-export function readConfig(file = configPath(), home = os.homedir()) {
+export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
   const config = readJsonFile(file, null);
   const projects = (config?.projects ?? defaults.projects)
     .filter(project => project?.project && project?.folder)
@@ -72,20 +53,16 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   };
 }
 
-export const projectKey = project => `${project.host}/${project.project}`;
-
 export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
   env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
 
-export const gitlabReader = (token, fetchImpl = fetch) => async url => {
+const gitlabReader = (token, fetchImpl = fetch) => async url => {
   const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
     throw Object.assign(new Error(`GitLab answered ${response.status}`), { status: response.status });
   }
   return response.json();
 };
-
-const usernamesOf = people => (people ?? []).map(person => person?.username).filter(Boolean);
 
 export const isMine = (request, me) =>
   request.author?.username === me || usernamesOf(request.assignees).includes(me) || usernamesOf(request.reviewers).includes(me);
@@ -99,23 +76,14 @@ const requestRef = (project, request) => ({
   url: request.web_url ?? null,
 });
 
-const issueRef = (project, issue) => ({
-  project: projectKey(project),
-  ref: `#${issue.iid}`,
-  title: issue.title ?? 'Untitled issue',
-  url: issue.web_url ?? null,
-});
-
-const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
-
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], ignoreReviewers = [], rules = [], onError = () => {}, ...settings }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
-  const features = reviewFeatures(host, settings);
+  const features = reviewFeatures(host, settings, 'gitlab');
   const since = state?.since ?? null;
   const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
   const requests = [...await host.openRequests(updatedAfter)];
-  const issues = await host.issues(updatedAfter);
+  const issues = await features.issues({ host, project, updatedAfter, state, me, ignored, enabled: events.issue });
 
   const known = { ...state?.requests };
   if (features.readiness || features.reviewCI || features.cancellations || features.holds) {
@@ -124,7 +92,6 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
   }
   const nextRequests = { ...known };
-  const seenIssues = new Set(state?.issues ?? []);
   const found = [];
   const holds = [];
   const readinessDigest = [];
@@ -243,24 +210,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     nextRequests[id] = record;
   }
 
-  for (const issue of issues) {
-    const id = String(issue.iid);
-    if (seenIssues.has(id)) {
-      continue;
-    }
-    seenIssues.add(id);
-    if (!state || !after(issue.created_at, since) || issue.author?.username === me || ignored(issue.author)) {
-      continue;
-    }
-    if (project.mineOnly && !usernamesOf(issue.assignees).includes(me)) {
-      continue;
-    }
-    raise('issue', issueRef(project, issue), `opened by ${issue.author?.username ?? 'someone'}`);
-  }
-
   return {
-    events: found, holds, readinessDigest,
-    state: { since: now, requests: nextRequests, issues: [...seenIssues].slice(-keptIssues) },
+    events: [...found, ...issues.events], holds, readinessDigest,
+    state: { since: now, requests: nextRequests, ...issues.state },
   };
 }
 
@@ -316,21 +268,7 @@ const kindFor = event => {
   return 'opened';
 };
 
-export function routeEvents({ events, projects, sessions, now }) {
-  const byKey = new Map(projects.map(project => [projectKey(project), project]));
-  const routed = new Map();
-  const unrouted = [];
-  for (const event of events) {
-    const project = byKey.get(event.project);
-    const target = project ? sessionFor(project, sessions, now) : null;
-    if (!target) {
-      unrouted.push(event);
-      continue;
-    }
-    routed.set(target, [...(routed.get(target) ?? []), event]);
-  }
-  return { routed, unrouted };
-}
+export const routeEvents = options => routeProjects(projectKey, options);
 
 const label = { mergeReady: 'merge readiness', opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
 
@@ -356,24 +294,14 @@ export function wakeMessage(events) {
   ].join('\n');
 }
 
-export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/gitlab-watcher.mjs mute opened (or feedback, attention).';
+const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/gitlab-watcher.mjs mute opened (or feedback, attention).';
 
-export function wakeWithHint(events, profile) {
+function wakeWithHint(events, profile) {
   const message = wakeMessage(events);
   return message && profile ? `${message}\n${muteHint}` : message;
 }
 
-export function gitlabStore(dir) {
-  const sessionsFile = path.join(dir, 'gitlab-sessions.json');
-  return {
-    dir,
-    box: mailbox({ files: stateFiles({ dir, pattern: 'gitlab-{kind}-{id}.json' }), fields: ['events'] }),
-    sessions: () => readJsonFile(sessionsFile, {}),
-    saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
-    state: () => readJsonFile(path.join(dir, 'gitlab-watcher.json'), {}),
-    saveState: state => writeJsonFile(path.join(dir, 'gitlab-watcher.json'), state),
-  };
-}
+export const gitlabStore = dir => projectStore(dir, 'gitlab', 'events');
 
 const digestEntry = event => ({ kind: kindFor(event), key: event.url ?? `${event.project}${event.ref}`, summary: `${event.project} ${event.ref}: ${label[event.kind]}` });
 
@@ -423,17 +351,7 @@ export async function dryRun({ config, hours = 24, now = new Date().toISOString(
   return { events: result.events, routed: Object.fromEntries(routed), unrouted, errors };
 }
 
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url) && process.argv[2] === 'dry-run') {
   const config = readConfig();
@@ -475,23 +393,7 @@ if (isMainModule(import.meta.url)) {
   }
   const lock = path.join(stateDir(), 'gitlab-watcher.lock');
   if (!claimLock(lock)) {
-    const own = path.join(stateDir(), `gitlab-session-${safeName(session)}.lock`);
-    if (!claimLock(own)) {
-      process.exit(0);
-    }
-    try {
-      const giveUpAt = Date.now() + giveUpAfterMs;
-      while (Date.now() < giveUpAt) {
-        const share = store.box.take('pending', session);
-        if (share) {
-          releaseLock(own);
-          wakeSession(wakeWithHint(share.events, profile));
-        }
-        await pauseFor(15 * 1000);
-      }
-    } finally {
-      releaseLock(own);
-    }
+    await waitForPending('gitlab', session, store.box, share => wakeWithHint(share.events, profile));
     process.exit(0);
   }
   try {

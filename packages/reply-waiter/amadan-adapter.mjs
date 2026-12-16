@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -65,7 +66,7 @@ const readJson = async (cli, args) => {
   return JSON.parse(result.stdout);
 };
 
-export async function amadanCi(thread, cli) {
+async function amadanCi(thread, cli) {
   const result = await cli(['ci', 'status', thread.repo, '-branch', thread.branch]);
   const header = ciHeader.exec(result.stdout);
   if (!header && missingBranch(result)) return null;
@@ -148,6 +149,9 @@ export function amadanCredential(env = process.env, run = execFileSync) {
   return readCli(['auth', 'whoami'], { env, run }) ? 'amadan-cli' : undefined;
 }
 
+export const discussionLink = (hub, repo, id) => `${hub.replace(/\/+$/, '')}/${repo}/-/discussion/${id}`;
+
+export const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function amadanAdapter(thread, cli = args => runAmadan(args, {
   hub: thread.hub,

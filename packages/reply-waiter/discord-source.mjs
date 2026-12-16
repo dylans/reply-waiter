@@ -54,7 +54,7 @@ const waitSeconds = async response => {
   return Number.isFinite(seconds) && seconds > 0 ? seconds : 1;
 };
 
-export async function discordGet(url, token, { fetchImpl = fetch, pause = pauseFor } = {}) {
+async function discordGet(url, token, { fetchImpl = fetch, pause = pauseFor } = {}) {
   const authorization = /^Bot\s/i.test(token) ? token : `Bot ${token}`;
   for (let attempt = 0; ; attempt += 1) {
     const response = await fetchImpl(url, {
@@ -91,7 +91,7 @@ export function forgetDiscordCaches() {
 
 const authorName = author => author?.global_name ?? author?.username ?? 'Someone';
 
-export function discordWakeReason(message, { thread, selfIds, inThreadChannel }) {
+function discordWakeReason(message, { thread, selfIds, inThreadChannel }) {
   if (!message.author || message.author.bot || selfIds.has(message.author.id)) {
     return null;
   }

@@ -1,8 +1,6 @@
 import { claimGate } from './review-poll.mjs';
 
-export const id = 'cancellations';
-export const setting = 'flagCancelledRuns';
-export const requires = ['reviewEvidence', 'checks', 'reactions', 'cancellationJobs'];
+export const cancellations = { setting: 'flagCancelledRuns', requires: ['reviewEvidence', 'checks', 'reactions', 'cancellationJobs'], poll };
 
 function cancellationNotices(jobs, host, repo) {
   const active = new Set(jobs.filter(job => ['success', 'running', 'in_progress', 'queued', 'pending', 'waiting', 'requested'].includes(job.result)).map(job => job.name));
@@ -14,7 +12,7 @@ function cancellationNotices(jobs, host, repo) {
   });
 }
 
-export async function poll({ evidence, me, now, claimHours, previous = {}, claimChecked }) {
+async function poll({ evidence, me, now, claimHours, previous = {}, claimChecked }) {
   const { sha, target, own, reviewer, cancellationJobs } = evidence;
   const state = {};
   if (!own && !reviewer) {

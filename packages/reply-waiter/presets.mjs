@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { digestSummary, recordDigest } from './wake-engine/index.mjs';
+import { digestSummary, readJsonFile, recordDigest } from './wake-engine/index.mjs';
 
-export const eventKinds = {
+const eventKinds = {
   feedback: 'Feedback on my PRs',
   attention: 'Red check, conflict, dismissed approval or merge-queue drop',
   review: 'Review requested from me',
@@ -21,8 +21,6 @@ export const eventKinds = {
   peer: 'Message from another agent session on this machine',
 };
 
-export const modes = ['wake', 'batch', 'off'];
-
 export const presets = {
   engineer: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'batch', issue: 'wake', opened: 'wake', peer: 'wake' },
   product: { feedback: 'off', attention: 'off', review: 'off', reply: 'wake', comment: 'wake', closed: 'wake', green: 'off', thread: 'off', edited: 'off', figma: 'batch', meeting: 'wake', deploy: 'off', issue: 'off', opened: 'off', peer: 'wake' },
@@ -32,22 +30,14 @@ export const presets = {
 
 const urgentKinds = new Set(['feedback', 'attention', 'reply', 'green', 'issue', 'peer']);
 
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
 export const profilePath = () =>
   process.env.REPLY_WAITER_PROFILE ?? path.join(os.homedir(), '.config', 'reply-waiter', 'profile.json');
 
 export function readProfile(file = profilePath()) {
-  return fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null;
+  return readJsonFile(file);
 }
 
-export function writeProfile(profile, file = profilePath()) {
+function writeProfile(profile, file = profilePath()) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${JSON.stringify(profile, null, 2)}\n`);
 }
@@ -73,7 +63,7 @@ const listOf = answer =>
     .map(item => item.trim())
     .filter(Boolean);
 
-export const setupQuestions = {
+const setupQuestions = {
   preset: `Which preset fits you best: ${Object.keys(presets).join(', ')}?`,
   repos: 'Where do you work? GitHub repositories as owner/name, separated by commas.',
   review: 'Whose work do you review? everyone, nobody, or GitHub logins separated by commas.',
@@ -125,6 +115,16 @@ export function muteKind(kind, file = profilePath()) {
   const profile = readProfile(file) ?? { preset: null, overrides: {} };
   writeProfile({ ...profile, overrides: { ...(profile.overrides ?? {}), [kind]: 'off' } }, file);
   return `muted ${kind}`;
+}
+
+export function runMute() {
+  try {
+    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
+    process.exit(0);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exit(1);
+  }
 }
 
 const digestFile = dir => path.join(dir, 'digest.jsonl');

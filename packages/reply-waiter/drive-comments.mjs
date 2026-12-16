@@ -1,3 +1,5 @@
+import { argsOf, commandOf, parsed, visitAll } from './hook-input.mjs';
+
 export const driveScope = 'https://www.googleapis.com/auth/drive.readonly';
 
 const driveApi = 'https://www.googleapis.com/drive/v3/files';
@@ -13,34 +15,9 @@ const replyIdLine = /\bReply ID:\s*([\w-]+)/i;
 
 const editorPath = { document: 'document', spreadsheet: 'spreadsheets', presentation: 'presentation' };
 
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const eachNode = (value, visit) => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    const inner = trimmed.startsWith('{') || trimmed.startsWith('[') ? parsed(trimmed) : null;
-    if (inner !== null) {
-      eachNode(inner, visit);
-    } else {
-      visit(value);
-    }
-  } else if (Array.isArray(value)) {
-    value.forEach(item => eachNode(item, visit));
-  } else if (value && typeof value === 'object') {
-    visit(value);
-    Object.values(value).forEach(item => eachNode(item, visit));
-  }
-};
-
 const firstFound = (value, pick) => {
   let found = null;
-  eachNode(value, node => {
+  visitAll(value, node => {
     found ??= pick(node) ?? null;
   });
   return found;
@@ -50,13 +27,6 @@ const isDriveItem = node =>
   typeof node === 'object' &&
   typeof node.id === 'string' &&
   (node.kind === 'drive#comment' || node.kind === 'drive#reply' || 'htmlContent' in node || 'action' in node || ('content' in node && 'createdTime' in node));
-
-const argsOf = input => (typeof input.tool_input === 'string' ? (parsed(input.tool_input) ?? {}) : (input.tool_input ?? {}));
-
-const commandOf = args => {
-  const command = args.command ?? args.cmd;
-  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
-};
 
 const fileFromArgs = args => {
   for (const [kind, keys] of [
@@ -74,7 +44,7 @@ const fileFromArgs = args => {
   return link ? { fileId: link[2], editor: link[1] ?? null } : null;
 };
 
-export const fileLink = ({ fileId, editor }) =>
+const fileLink = ({ fileId, editor }) =>
   editor ? `https://docs.google.com/${editor}/d/${fileId}/edit` : `https://drive.google.com/open?id=${fileId}`;
 
 const watched = ({ fileId, editor, threadId, postedId }) => ({
@@ -87,8 +57,7 @@ const watched = ({ fileId, editor, threadId, postedId }) => ({
 });
 
 const fromCommand = input => {
-  const args = argsOf(input);
-  const command = commandOf(args);
+  const command = commandOf(input);
   const target = driveCommentCommand.exec(command);
   if (!target || !postVerb.test(command)) {
     return null;

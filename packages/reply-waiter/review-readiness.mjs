@@ -2,9 +2,7 @@ import { login } from './github-adapter.mjs';
 import { requestNeeds } from './gitlab-review.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
 
-export const id = 'readiness';
-export const setting = 'watchReady';
-export const requires = ['request', 'checks', 'reviews', 'comments'];
+export const readiness = { setting: 'watchReady', requires: ['request', 'checks', 'reviews', 'comments'], poll };
 
 function withinLimits(text, limits) {
   const body = String(text ?? '').replace(/[*_`]/g, '');
@@ -74,7 +72,7 @@ function queueNeeds(evidence, config) {
   return needs;
 }
 
-export async function poll({ evidence, key, now, previous, config }) {
+async function poll({ evidence, key, now, previous, config }) {
   const { sha, mergeRequest, detail, events } = evidence;
   const prior = previous.readiness;
   const announced = prior?.announced ?? [];

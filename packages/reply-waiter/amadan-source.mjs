@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
-import { amadanAdapter, amadanCredential, checkoutLookup, firstLine, repoArgument } from './amadan-adapter.mjs';
-export { amadanCi, amadanCredential, checkoutLookup, runAmadan } from './amadan-adapter.mjs';
+import { stringsIn } from './hook-input.mjs';
+import { reviewFeatures } from './review-features.mjs';
+import { amadanAdapter, amadanCredential, checkoutLookup, discussionLink, fingerprint, repoArgument } from './amadan-adapter.mjs';
 import { turnedGreen } from './wake-engine/index.mjs';
+
+export { amadanCredential, runAmadan } from './amadan-adapter.mjs';
 
 const maxThreadReads = 10;
 const ownPostSlackMs = 5 * 1000;
@@ -13,19 +15,7 @@ const postedLines = [
   { pattern: /Review (\d+) requested on (\S+) (?:—|from )/, kind: 'branch' },
 ];
 const verdictWords = { approved: 'was approved', 'changes-requested': 'had changes requested' };
-const stringsIn = value => {
-  if (typeof value === 'string') {
-    return [value];
-  }
-  if (value && typeof value === 'object') {
-    return Object.values(value).flatMap(stringsIn);
-  }
-  return [];
-};
-
-export const discussionLink = (hub, repo, id) => `${hub.replace(/\/+$/, '')}/${repo}/-/discussion/${id}`;
-
-export const branchLink = (hub, repo, branch) => `${hub.replace(/\/+$/, '')}/${repo}/-/branch/${branch}`;
+const branchLink = (hub, repo, branch) => `${hub.replace(/\/+$/, '')}/${repo}/-/branch/${branch}`;
 
 export function amadanPost({ command = '', output, session = null, cwd, now = Date.now(), lookup = checkoutLookup }) {
   const verb = amadanVerb.exec(command);
@@ -98,82 +88,22 @@ export function amadanInbox(repo, cwd, hub = checkoutLookup.hub(cwd)) {
   return { service: 'amadan', repo, hub, cwd, inbox: true, threadId: repo + ':inbox', where: `${hub}/${repo}` };
 }
 
-const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const handoffKeys = ['state', 'next', 'blocked', 'decided'];
-
-function changesSince(thread, previous, { branch, handoff, items = [], me, amadanInboxUnassigned, dependencies = true }) {
+function changesSince({ thread, previous, features }, { branch, handoff, items = [], me, amadanInboxUnassigned, dependencies = true }) {
   const events = [];
   const snapshot = { branch };
-  const add = (kind, key, text) => {
-    const id = fingerprint([thread.hub, thread.repo, key]);
-    events.push({ kind, id, claim: id, text });
-  };
-  if (branch?.outcome && (previous?.branch?.tip !== branch.tip || previous?.branch?.outcome !== branch.outcome)) {
-    add(
-      'closed',
-      [thread.branch, branch.tip, branch.outcome],
-      `${thread.branch} ${branch.outcome}${branch.outcome.startsWith('merged') ? ' into ' + branch.target : ''}`,
-    );
-  }
-  if (handoff) {
-    snapshot.handoff = Object.fromEntries(handoffKeys.map(key => [key, fingerprint(handoff[key] ?? '')]));
-    const changed = handoffKeys.filter(key => previous?.handoff && previous.handoff[key] !== snapshot.handoff[key]);
-    snapshot.handoffRevision = (previous?.handoffRevision ?? 0) + Number(changed.length > 0);
-    if (changed.length)
-      add(
-        'feedback',
-        [thread.branch, snapshot.handoffRevision, snapshot.handoff, previous.handoff],
-        'handoff changed: ' + changed.map(key => `${key} = ${firstLine(handoff[key]).slice(0, 150) || '(cleared)'}`).join('; '),
-      );
-  }
   const mine = thread.inbox ? items.filter(item => item.state === 'open' && item.claimed_by === me) : [];
-  if (thread.inbox) {
-    snapshot.identity = fingerprint(me);
-    snapshot.assignments = {};
-    const unassigned = items.filter(
-      item =>
-        amadanInboxUnassigned &&
-        item.state === 'open' &&
-        item.branch &&
-        item.review === 'pending' &&
-        !item.claimed_by &&
-        item.author !== me,
-    );
-    for (const item of [...mine, ...unassigned]) {
-      if (item.review && item.review !== 'pending') continue;
-      const version = fingerprint([me, item.id, item.claimed_at, item.assigned_by, item.review, item.review_at]);
-      snapshot.assignments[item.id] = version;
-      if (previous?.identity === snapshot.identity && previous.assignments[item.id] !== version) {
-        const action = !item.claimed_by
-          ? 'unassigned review requested'
-          : item.review
-            ? 'review requested'
-            : item.assigned_by
-              ? 'assigned to you'
-              : 'claimed by you';
-        add('review', version, `${action}${item.branch ? ' on ' + item.branch : ''}: ${discussionLink(thread.hub, thread.repo, item.id)}`);
-      }
+  const context = { thread, previous, items, mine };
+  const apply = result => {
+    Object.assign(snapshot, result.state);
+    for (const { kind, key, text } of result.events ?? []) {
+      const id = fingerprint([thread.hub, thread.repo, key]);
+      events.push({ kind, id, claim: id, text });
     }
-  }
-  if (!dependencies) return { snapshot, events };
-  const byId = new Map(items.map(item => [String(item.id), item]));
-  snapshot.dependencies = {};
-  for (const item of thread.inbox
-    ? mine
-    : items.filter(item => (thread.branch ? item.branch === thread.branch : String(item.id) === thread.discussion))) {
-    if (item.state !== 'open') continue;
-    for (const id of item.blocked_on ?? []) {
-      const blocker = byId.get(String(id));
-      const key = item.id + ':' + id;
-      const prior = previous?.dependencies?.[key];
-      const closed = prior?.state === 'open' && blocker?.state === 'closed';
-      const revision = (prior?.revision ?? 0) + Number(closed);
-      snapshot.dependencies[key] = { state: blocker?.state ?? prior?.state, revision };
-      if (closed) {
-        add('feedback', [key, revision], `dependency #${id} closed for discussion #${item.id}`);
-      }
-    }
-  }
+  };
+  if (branch?.outcome) apply(features.landing({ previous, thread, branch }));
+  if (handoff) apply(handoff);
+  if (thread.inbox) apply(features.assignments({ ...context, me, amadanInboxUnassigned }));
+  if (dependencies) apply(features.dependencies(context));
   return { snapshot, events };
 }
 
@@ -190,14 +120,16 @@ export async function amadanActivity(
   } = {},
 ) {
   const host = amadanAdapter(thread, cli, git);
+  const features = reviewFeatures(host, { handoffs }, 'amadan');
+  const context = { thread, previous, features };
   if (thread.inbox) {
     const me = await host.identity();
     const items = await host.discussions();
-    return { replies: [], ...changesSince(thread, previous, { items, me, dependencies, amadanInboxUnassigned }) };
+    return { replies: [], ...changesSince(context, { items, me, dependencies, amadanInboxUnassigned }) };
   }
   if (!thread.branch) {
     const { discussion, posts = [] } = await host.comments(thread.discussion);
-    const extras = dependencies ? changesSince(thread, previous, { items: [discussion, ...(discussion.blockers ?? [])] }) : {};
+    const extras = dependencies ? changesSince(context, { items: [discussion, ...(discussion.blockers ?? [])] }) : {};
     return {
       replies: posts.map(postReply(thread, thread.discussion)),
       discussions: [reviewOf(discussion)].filter(Boolean),
@@ -217,11 +149,11 @@ export async function amadanActivity(
       branch = previous?.branch;
     }
   }
-  if (branch?.outcome) return { replies: [], terminal: true, ...changesSince(thread, previous, { branch }) };
+  if (branch?.outcome) return { replies: [], terminal: true, ...changesSince(context, { branch }) };
   const postedAt = Date.parse(thread.postedAt);
   const after = seconds => Number(seconds) * 1000 > postedAt;
   const { scoped, listed, items } = await host.branchDiscussions(dependencies);
-  const handoff = handoffs ? await host.handoff(onError) : undefined;
+  const handoff = await features.handoff?.({ host, thread, previous, onError });
   const opened = listed.filter(discussion => !discussion.status && after(discussion.created)).map(openedReply(thread));
   const answered = listed.filter(discussion => after(discussion.last_reply ?? 0)).slice(0, maxThreadReads);
   const threads = await Promise.all(
@@ -234,11 +166,7 @@ export async function amadanActivity(
     if (!Array.isArray(visible)) throw new Error('Could not verify Amadan repository');
     branch = { tip: previous?.branch?.tip, outcome: 'closed or abandoned' };
   }
-  const extras = changesSince(thread, previous, { branch, handoff, items: dependencies ? items : [] });
-  if (handoffs && !handoff) {
-    extras.snapshot.handoff = previous?.handoff;
-    extras.snapshot.handoffRevision = previous?.handoffRevision;
-  }
+  const extras = changesSince(context, { branch, handoff, items: dependencies ? items : [] });
   return {
     ...extras,
     terminal: Boolean(branch?.outcome),
