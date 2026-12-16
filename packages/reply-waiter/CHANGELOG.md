@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.14.2
+
+### Patch Changes
+
+- d69d2ec: Deliver Amadan discussion replies to Codex through the Amadan CLI, including replies to branch review requests. Only send Notion lookups for Notion threads.
+
 ## 0.14.1
 
 ### Patch Changes
