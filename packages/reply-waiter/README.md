@@ -496,7 +496,7 @@ Use `reply-waiter send --to <session> --expect-reply --within 4h "Check the buil
 
 Use `reply-waiter send --to <session> --file notes.txt [message]` for one UTF-8 text file up to 256 KiB. The receiver sees a local copy path, size, SHA-256 and up to 2 KiB of untrusted preview. `reply-waiter open pm-xxxxxxxx` checks the hash and prints the path. Copies expire on history rotation or after seven days, checked when sending or opening attachments. Filename and token checks catch common secrets only. Inspect files before sending.
 
-A peer pair pauses on the 12th consecutive alternating reply within 120 seconds of the preceding message. Set `REPLY_WAITER_PEER_LOOP` to change this limit. Both sessions get one notice. A gap over 120 seconds or human input in either session resets the guard. Include the `UserPromptSubmit` entry from the Claude or Codex hook example for immediate resets. Peer frames do not count as human input. Hourly and daily limits still apply.
+A peer pair pauses on the 12th consecutive alternating reply within 120 seconds of the preceding message. Set `REPLY_WAITER_PEER_LOOP` to change this limit. Both sessions get one notice. A gap over 120 seconds resets the count before the pause. Once paused, only human input in either session resumes delivery. Include the `UserPromptSubmit` entry from the Claude or Codex hook example for immediate resets. Peer frames do not count as human input. Hourly and daily limits still apply.
 
 A Claude Code or Codex session can leave a short message for another session on the same machine, for example "I'm rebasing the shared branch" or "port 5432 is mine". The other session gets it when it is idle or ends its turn.
 

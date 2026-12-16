@@ -185,7 +185,7 @@ export function peerStore(dir = peerStateDir()) {
         const prior = pairs[pair];
         const recentTurn = prior && at - prior.at <= 120000;
         const count = recentTurn && prior.from === to ? prior.count + 1 : 0;
-        if (recentTurn && (prior.paused || count >= loopLimit)) {
+        if (prior?.paused || (recentTurn && count >= loopLimit)) {
           const reason = `paused, ${prior.count + 1} messages with no human turn`;
           if (record && !prior.paused) {
             pairs[pair] = { ...prior, paused: true };
@@ -194,7 +194,7 @@ export function peerStore(dir = peerStateDir()) {
               const notice = {
                 id: `pm-${randomBytes(4).toString('hex')}`, sentAt: now, ack: false,
                 from: { session: 'reply-waiter', tool: 'reply-waiter', folder: 'local' },
-                body: `Peer messages between ${from} and ${to} ${reason}. A human turn or a gap over 120 seconds resets the guard.`,
+                body: `Peer messages between ${from} and ${to} ${reason}. A human turn in either session resumes delivery.`,
               };
               locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), notice]));
             }

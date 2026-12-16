@@ -509,13 +509,14 @@ test('only fast alternating replies trip the persistent loop guard and notify ea
   assert.throws(()=>sendAt('a','b',121),/Nothing was sent: paused, 2/);
   assert.throws(()=>sendAt('b','a',122),/paused/);
   for (const session of ['a','b']) assert.equal(store.inbox(session).filter(m=>m.from.tool==='reply-waiter').length,1);
-  sendAt('a','c',123);
+  assert.throws(() => sendAt('a', 'b', 250), /paused/);
+  for (let i = 0; i < 15; i++) sendAt('a', 'c', 123 + i, 12);
   store.humanTurn('a');
-  sendAt('a','b',124);
-  sendAt('b','a',125);
+  sendAt('a','b',251);
+  sendAt('b','a',252);
   store.humanTurn('b');
-  sendAt('a','b',126);
-  for(let i=0;i<50;i++) sendAt(i%2?'a':'b',i%2?'b':'a',250+i*121);
+  sendAt('a','b',253);
+  for(let i=0;i<50;i++) sendAt(i%2?'a':'b',i%2?'b':'a',400+i*121);
   for(let i=0;i<20;i++) {
     sendAt('a','b',7000+i*3);
     sendAt('b','a',7001+i*3);
