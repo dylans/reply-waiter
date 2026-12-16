@@ -608,6 +608,22 @@ test('approval waits have a check link and never count as failures, active sibli
   assert.deepEqual(posts, []);
   assert.deepEqual((await github(blocked.state, { autoRerun })).attention, []);
   checks[0].conclusion = 'success';
+  checks.pop();
   const done = await github(blocked.state, { flagCancelledRuns: false });
   assert.match(githubWake(done, {}), /all checks passed/);
+});
+
+test('a reviewer watching cancellations gets one approval link even with review CI switched off', async () => {
+  const { github, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  routes['commits/' + sha + '/check-runs'] = [
+    { name: 'Tests', conclusion: 'action_required', details_url: 'https://example.org/job/4' },
+    { name: 'Tests', conclusion: 'cancelled' },
+  ];
+  const first = await github();
+  assert.match(githubWake(first), /waiting for maintainer approval.*Tests.*https:\/\/example.org\/job\/4/);
+  assert.doesNotMatch(githubWake(first), /cancelled duplicate|rerun with|failing checks/);
+  assert.deepEqual((await github(first.state)).attention, []);
+  const both = await github({}, { watchReviewCI: true });
+  assert.equal(githubWake(both).match(/waiting for maintainer approval/g)?.length, 1);
 });

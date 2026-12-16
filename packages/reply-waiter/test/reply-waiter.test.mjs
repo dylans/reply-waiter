@@ -432,11 +432,35 @@ test('one wake carries every human reply in order, including a correction after 
     post(0, 'Sam', 'old'),
   ];
   const wake = () => wakeMessage(thread, firstReply(replies, thread, ['4']));
-  assert.match(wake(), /Sam replied.*\nYes\n+Lee replied.*\nCorrection, wait\nCarry on/);
+  assert.match(wake(), /Sam replied.*\nYes\n+Lee: Correction, wait\nCarry on/);
   assert.doesNotMatch(wake(), /mine|automated|old/);
   replies[3].body += '🔵'.repeat(2000);
   const large = wake();
   assert.ok(Buffer.byteLength(large) <= 4096);
-  assert.match(large, /Yes🔵.*…\n+Lee replied.*\nCorrection, wait/);
+  assert.match(large, /Yes🔵.*…\n+Lee: Correction, wait/);
   assert.doesNotMatch(large, /�/);
+});
+
+test('a busy thread keeps short corrections and authors visible within the reply budget', () => {
+  const thread = { service: 'linear', postedAt: '2026-12-01T10:00:00Z' };
+  const replies = Array.from({ length: 100 }, (_, i) => ({
+    id: String(i), createdAt: '2026-12-01T10:01:00Z', author: 'Sam', body: `answer ${i}`,
+  }));
+  replies[0].body = 'Yes'.repeat(3000);
+  replies[99] = { ...replies[99], author: 'Lee', body: 'Correction, wait' };
+  const message = wakeMessage(thread, firstReply(replies, thread, []));
+  assert.ok(Buffer.byteLength(message) <= 4096);
+  assert.equal(message.match(/answer \d+/g)?.length, 98);
+  assert.match(message, /Lee.*Correction, wait/s);
+});
+
+test('an oversized thread flags omissions and retains the latest correction', () => {
+  const thread = { service: 'linear', postedAt: '2026-12-01T10:00:00Z' };
+  const replies = Array.from({ length: 200 }, (_, i) => ({
+    id: String(i), createdAt: '2026-12-01T10:01:00Z', author: 'Sam', body: 'Answer '.repeat(10),
+  }));
+  replies.at(-1).body = 'Wait!';
+  const message = wakeMessage(thread, firstReply(replies, thread, []));
+  assert.ok(Buffer.byteLength(message) <= 4096);
+  assert.match(message, /Answer.*\[51 omitted\].*Sam: Wait!/s);
 });

@@ -17,7 +17,7 @@ export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!
         oid statusCheckRollup { contexts(first:100, after:$after) {
           pageInfo { hasNextPage endCursor }
           nodes {
-            ... on CheckRun { isRequired(pullRequestNumber:$number) status conclusion }
+            ... on CheckRun { isRequired(pullRequestNumber:$number) name detailsUrl url status conclusion }
             ... on StatusContext { isRequired(pullRequestNumber:$number) state }
           }
         } }
@@ -57,7 +57,8 @@ function approvals(gh, owner, name, pull, detail) {
 }
 
 function cancellationJobs(runs, sha, repo) {
-  const jobs = runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => {
+  const currentRuns = runs.filter(run => !run.head_sha || run.head_sha === sha);
+  const jobs = currentRuns.map(run => {
     const url = run.details_url ?? run.html_url ?? '';
     const id = /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(url)?.[1];
     const runUrl = `https://github.com/${repo}/actions/runs/${id}`;
@@ -65,7 +66,7 @@ function cancellationJobs(runs, sha, repo) {
     const jobId = current && id && url.startsWith(runUrl) && /^\/job\/(\d+)(?:[/?#]|$)/.exec(url.slice(runUrl.length))?.[1];
     return { name: run.name, result: run.conclusion ?? run.status, id, current, jobId, runUrl };
   });
-  return { jobs };
+  return { jobs, approval: approvalNotice(currentRuns) };
 }
 
 async function retryJob(gh, client, root, pull, job, reserve) {
@@ -86,12 +87,24 @@ async function retryJob(gh, client, root, pull, job, reserve) {
   return job.runUrl;
 }
 
+export const needsApproval = check => check.conclusion?.toLowerCase() === 'action_required';
+
+export function approvalNotice(checks) {
+  const waiting = checks.filter(needsApproval).map(check => {
+    const url = check.details_url || check.detailsUrl || check.html_url || check.url;
+    return url ? `${check.name} (${url})` : check.name;
+  });
+  if (waiting.length) return `waiting for maintainer approval: ${waiting.join(', ')}`;
+}
+
 function reviewChecks(host, sha) {
   const runs = host.checks(sha);
+  const approval = approvalNotice(runs);
+  if (approval) return { pending: true, approval };
   const statuses = host.statuses(sha);
   if ((!runs.length && !statuses.length) || runs.some(run => run.status !== 'completed' || !run.conclusion) ||
       statuses.some(status => status.state === 'pending')) return { pending: true };
-  const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
+  const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
   failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
   return { failures };
 }

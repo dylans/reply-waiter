@@ -9,7 +9,7 @@ const removalQuery = `query($id: ID!) {
           contexts(first: 100) {
             nodes {
               ... on CheckRun {
-                name conclusion completedAt detailsUrl
+                name conclusion completedAt detailsUrl url
                 checkSuite { workflowRun { event url } }
               }
             }
@@ -20,7 +20,7 @@ const removalQuery = `query($id: ID!) {
   }
 }`;
 
-const outcomes = { FAILURE: 'failed', CANCELLED: 'was cancelled', TIMED_OUT: 'timed out', ACTION_REQUIRED: 'needs action' };
+const outcomes = { FAILURE: 'failed', CANCELLED: 'was cancelled', TIMED_OUT: 'timed out', ACTION_REQUIRED: 'is waiting for maintainer approval' };
 
 function batchMembers(commit, runs, base) {
   const parents = new Map(commit.history.nodes.map((node) => [node.oid, node.parents.nodes[0]?.oid]));
@@ -75,7 +75,9 @@ export function removalDetails(gh, repo, pull, event) {
   const others = [...members].filter((number) => number !== pull.number);
   const peers = others.map((number) => '#' + number).join(', ');
   const descriptions = failed.map((check) => {
-    const link = check.checkSuite?.workflowRun?.url ?? check.detailsUrl;
+    const run = check.checkSuite?.workflowRun?.url;
+    const details = check.detailsUrl ?? check.url;
+    const link = check.conclusion === 'ACTION_REQUIRED' ? details ?? run : run ?? details;
     return `${check.name} ${outcomes[check.conclusion]} in the merge group${link ? ` (${link})` : ''}`;
   });
   if (others.length) descriptions.push(`the batch also held ${peers}`);

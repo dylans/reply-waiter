@@ -29,7 +29,7 @@ function isolatedState(t) {
 
 const pullsUrl = `repos/${repo}/pulls?state=open&per_page=100`;
 
-function github(count, { claimed = true, pending = false, moved = false, denied = false } = {}) {
+function github(count, { claimed = true, pending = false, moved = false, denied = false, approval = false } = {}) {
   const calls = [];
   const errors = [];
   const pulls = Array.from({ length: count }, (_, index) => ({
@@ -42,6 +42,7 @@ function github(count, { claimed = true, pending = false, moved = false, denied 
     if (url.includes('/reactions?')) return claimed ? [{ user: { login: me }, content: 'eyes', created_at: now }] : [];
     if (url.includes('/check-runs?')) {
       if (denied) throw new Error('forbidden');
+      if (approval) return [{ name: 'build', status: 'completed', conclusion: 'action_required', details_url: 'https://example.org/job' }];
       return [{ name: 'build', status: pending ? 'in_progress' : 'completed', conclusion: pending ? null : 'success' }];
     }
     if (url.includes('/status?')) return [{ statuses: [] }];
@@ -299,4 +300,23 @@ test('a GitHub head that moves during the final check clears its pending marker'
   assert.deepEqual(result.state.reviewCI, {});
   assert.deepEqual(result.updates, []);
   assert.deepEqual(moved.calls, [pullsUrl, ...readsFor(1, '00000001').filter(url => !url.includes('/reactions?'))]);
+});
+
+test('an approval wait shares the check read and skips the status and duplicate wake on restart', async t => {
+  isolatedState(t);
+  const first = github(1, { approval: true });
+  const waiting = await first.poll();
+  const [reviews, reactions, runs, status, head] = readsFor(1, '00000001');
+  assert.deepEqual(first.calls, [pullsUrl, reviews, reactions, runs, head]);
+  assert.match(waiting.updates[0].text, /waiting for maintainer approval/);
+  assert.deepEqual(waiting.attention, []);
+  const next = github(1, { approval: true });
+  const repeat = await next.poll(waiting.state);
+  assert.deepEqual(next.calls, [pullsUrl, reviews, runs]);
+  assert.deepEqual(repeat.updates, []);
+  assert.deepEqual(repeat.attention, []);
+  const finished = github(1);
+  const result = await finished.poll(repeat.state);
+  assert.deepEqual(finished.calls, [pullsUrl, reviews, runs, status, head]);
+  assert.match(result.updates[0].text, /checks finished.*green/);
 });

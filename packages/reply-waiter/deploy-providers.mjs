@@ -41,7 +41,7 @@ export function githubDeploymentStatus(statuses) {
   return pending;
 }
 
-const failedConclusions = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required']);
+const failedConclusions = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure']);
 
 export function githubActionsStatus(runs, workflow = null) {
   const chosen = (runs ?? []).filter(run => !workflow || run.workflowName === workflow || run.name === workflow);
@@ -52,6 +52,7 @@ export function githubActionsStatus(runs, workflow = null) {
   if (broken) {
     return failed(`${broken.workflowName || broken.name} ${broken.conclusion.replace(/_/g, ' ')}`, { url: broken.url ?? null });
   }
+  if (chosen.some(run => run.conclusion === 'action_required')) return pending;
   return succeeded({ url: chosen[0].url ?? null });
 }
 

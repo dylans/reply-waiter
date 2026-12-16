@@ -1,4 +1,4 @@
-import { login } from './github-adapter.mjs';
+import { approvalNotice, login, needsApproval } from './github-adapter.mjs';
 import { requestNeeds } from './gitlab-review.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
 
@@ -55,7 +55,9 @@ function queueNeeds(evidence, config) {
   const needs = [];
   if (detail.mergeable_state === 'dirty' || detail.mergeable === false) needs.push('no conflicts');
   else if (detail.mergeable !== true) needs.push('mergeability pending');
-  if (!required.length || !required.every(check => check.state === 'SUCCESS' ||
+  const waiting = approvalNotice(required);
+  if (waiting) needs.push(waiting);
+  if (!required.length || !required.every(check => needsApproval(check) || check.state === 'SUCCESS' ||
       (check.status === 'COMPLETED' && ['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(check.conclusion)))) needs.push('green checks');
   const reviewer = config.readyReviewer;
   const human = pr.latestOpinionatedReviews.nodes.some(review => review.state === 'APPROVED' && review.author?.__typename === 'User' &&

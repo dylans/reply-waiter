@@ -346,5 +346,5 @@ test('Codex queues the first answer and its correction together exactly once', a
   assert.equal(deliverReply(delivery), 'accepted');
   assert.equal(deliverReply(delivery), 'already-sent');
   assert.equal(queue.calls.length, 1);
-  assert.match(queue.calls[0][4], /Sam replied.*reply yes.*Lee replied.*reply correction/s);
+  assert.match(queue.calls[0][4], /Sam replied.*reply yes.*Lee: reply correction/s);
 });
