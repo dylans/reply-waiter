@@ -336,7 +336,7 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now }) {
   const host = githubAdapter(gh, repo);
   const previous = lastReview(host.reviews(pull.number), me);
   if (previous === pull.head.sha) return skip('already reviewed');
-  const { decision, error } = reviewFor({ config, host, repo, pull, me, previous });
+  const { decision, error } = reviewFor({ config, host, repo, pull, me, previous, commits: reviewFeatures(host, config).commits });
   const rule = config.reviewRules?.find(item => item.name === decision.rule);
   const why = error
     ? `policy unavailable (${error.message}), using default`
@@ -505,18 +505,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           cancellations: nextState.cancellations?.[key], reviewHold: prior?.reviewer, commentHead: prior?.sha,
         };
         const result = await features[id]({
-          evidence, key, me, now: now(), previous, claimChecked, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers,
+          evidence, key, me, now: now(), previous, claimChecked, skipQueue, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers,
         });
-        const { state: patch = {}, error, notices, moved, digest } = result;
+        const { state: patch = {}, error, notices, digest } = result;
         if (error) await reporter?.reportOnce(`${errorKey}:${key}@${evidence.sha}`, error, { service: 'github' });
-        if (id === 'reviewCI' && error) patch.pendingHead = previous.pendingHead;
-        for (const [field, value] of Object.entries(patch)) {
-          if (!featureFields[field] || !value || (field === 'reviewCI' && !value.length)) continue;
-          if (field === 'pendingHead' && (moved || value !== evidence.sha)) continue;
-          if (field === 'reviewHold' && skipQueue) continue;
-          nextState[featureFields[field]][key] = field === 'reviewHold' ? { sha: evidence.sha, reviewer: value } : value;
-        }
-        if (digest && !skipQueue) holds.set(key, digest);
+        for (const [field, value] of Object.entries(patch)) nextState[featureFields[field]][key] = value;
+        if (digest) holds.set(key, digest);
         if (notices) attention.push({ repo, pull, reasons: notices });
         return result;
       };
@@ -636,7 +630,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           diffCache.set(key, diff);
         }
       }
-      const { decision, changes, error } = reviewFor({ config, host, repo, pull, me, previous: lastReviewed, diff });
+      const { decision, changes, error } = reviewFor({ config, host, repo, pull, me, previous: lastReviewed, diff, commits: features.commits });
       if (error) {
         await reportPolicyError(reporter, key, pull.head.sha, error);
         delete nextState.reviewInputs[key];

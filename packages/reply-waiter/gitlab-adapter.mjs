@@ -1,8 +1,20 @@
 import { gitlabEyes } from './review-claims.mjs';
 import { allPages, pollReader, trackedRequests } from './review-poll.mjs';
 
-export const versionAt = (versions, comment) => versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
+const versionAt = (versions, comment) => versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
   .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+
+async function latestComment(source, first, me, before) {
+  let notes = first;
+  for (let page = 2; ; page++) {
+    const comment = notes.find(note => !note.system && note.author?.username === me);
+    if (comment) return { id: comment.id, created_at: comment.created_at };
+    if (notes.length < 100 || (before?.searchedNotes && notes.some(note => before.notes.includes(note.id)))) return before?.comment;
+    const next = await source.comments('desc', page);
+    if (next[0]?.id === notes[0].id) throw new Error('GitLab notes page did not advance');
+    notes = next;
+  }
+}
 
 async function blockingReviewer(source, me, comment, isHuman) {
   const reviewers = await source.reviews();
@@ -102,6 +114,23 @@ export function gitlabAdapter(read, project) {
       const mine = notes.filter(note => note.author?.username === me);
       return {
         sha, ref: `!${iid}`, target: { service: 'gitlab', host: 'https://' + project.host, project: project.project, iid },
+        latestComment: (page, before) => latestComment(source, page, me, before),
+        commitRange: async comment => {
+          const versions = await source.versions();
+          const latest = versions.find(item => item.head_commit_sha === sha);
+          const previous = versionAt(versions, comment)?.head_commit_sha;
+          if (!latest || !previous || previous === sha) return;
+          const version = await source.version(latest.id);
+          if (version.head_commit_sha !== sha) return;
+          const comparison = await this.compare(previous, sha);
+          const commits = version.commits.toSorted((a, b) => Date.parse(a.committed_date) - Date.parse(b.committed_date));
+          return {
+            previous, head: sha, base: request.target_branch, own: new Set(commits.map(item => item.id)),
+            commits: commits.map(item => ({ id: item.id, parents: item.parent_ids, subject: item.title })),
+            incomplete: comparison.compare_timeout || version.state === 'overflow',
+            fileCount: comparison.compare_timeout ? 'unknown' : comparison.diffs.length,
+          };
+        },
         async commentVersion(previous) {
           const note = mine.findLast(item => !item.system);
           if (!note || note.id === previous?.id || (previous && !(Date.parse(note.created_at ?? 0) > Date.parse(previous.created_at)))) return;

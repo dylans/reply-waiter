@@ -37,3 +37,12 @@ test('review holds need reviewer evidence and run independently of CI', () => {
     assert.deepEqual(reviewFeatures(host, settings), {});
   }
 });
+
+test('commit subjects require comparisons and remain off by default on both hosts', () => {
+  for (const host of [githubAdapter(assert.fail, 'example/app'), gitlabAdapter(assert.fail, { host: 'example.org', project: 'example/app' })]) {
+    const settings = { showCommitSubjects: true };
+    assert.deepEqual(Object.keys(reviewFeatures(host, settings)), ['commits']);
+    host.capabilities.delete('compare');
+    assert.deepEqual(reviewFeatures(host, settings), {});
+  }
+});
