@@ -1,4 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { turnedGreen } from './wake-engine/index.mjs';
@@ -204,13 +206,20 @@ const branchState = async (thread, cli, previous, git) => {
   if (!base || !name || branch === name) return null;
   if (!tip) return { outcome: 'closed or abandoned', target: name };
   if (!current && previous?.outcome) return previous;
-  const ancestor = async sha => (await read(['merge-base', '--is-ancestor', sha, base])) !== null;
+  const host = new URL(hub).host;
+  if (!repoArgument.test(repo) || [host, ...repo.split('/')].some(part => !part || part === '.' || part === '..'))
+    throw new Error('Invalid mirror path');
+  const root = process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
+  const mirror = path.join(root, 'amadan', host, repo + '.git');
+  const inspect = args => git(mirror, args);
+  const ancestor = async sha => (await inspect(['merge-base', '--is-ancestor', sha, base])) !== null;
   const state = { tip, base, target: name };
   if (previous?.tip === tip && previous.base === base && current && !previous.outcome && !thread.squash) return state;
+  await read(['init', '--bare', '--quiet', mirror]);
   for (const sha of new Set([tip, base])) {
     if (!/^[a-f0-9]{40,64}$/.test(sha)) throw new Error('Invalid Amadan branch ref');
-    if ((await read(['cat-file', '-e', sha + '^{commit}'])) === null) {
-      await read(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', url, sha]);
+    if ((await inspect(['cat-file', '-e', sha + '^{commit}'])) === null) {
+      await inspect(['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', url, sha]);
     }
   }
   if (await ancestor(tip)) return { ...state, outcome: 'merged' };
@@ -235,7 +244,7 @@ export function amadanInbox(repo, cwd, hub = checkoutLookup.hub(cwd)) {
 const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const handoffKeys = ['state', 'next', 'blocked', 'decided'];
 
-function changesSince(thread, previous, { branch, handoff, items = [], me, dependencies = true }) {
+function changesSince(thread, previous, { branch, handoff, items = [], me, amadanInboxUnassigned, dependencies = true }) {
   const events = [];
   const snapshot = { branch };
   const add = (kind, key, text) => {
@@ -265,7 +274,13 @@ function changesSince(thread, previous, { branch, handoff, items = [], me, depen
     snapshot.identity = fingerprint(me);
     snapshot.assignments = {};
     const unassigned = items.filter(
-      item => item.state === 'open' && item.branch && item.review === 'pending' && !item.claimed_by && item.author !== me,
+      item =>
+        amadanInboxUnassigned &&
+        item.state === 'open' &&
+        item.branch &&
+        item.review === 'pending' &&
+        !item.claimed_by &&
+        item.author !== me,
     );
     for (const item of [...mine, ...unassigned]) {
       if (item.review && item.review !== 'pending') continue;
@@ -311,6 +326,7 @@ export async function amadanActivity(
   {
     previous,
     git = gitRead,
+    amadanInboxUnassigned = process.env.REPLY_WAITER_AMADAN_INBOX_UNASSIGNED === '1',
     handoffs = process.env.REPLY_WAITER_AMADAN_HANDOFFS === '1',
     dependencies = process.env.REPLY_WAITER_AMADAN_DEPENDENCIES === '1',
     onError = () => {},
@@ -322,7 +338,7 @@ export async function amadanActivity(
     if (identity.code !== 0 || !identity.stdout.trim()) throw failure(identity);
     const me = identity.stdout.trim();
     const items = await all();
-    return { replies: [], ...changesSince(thread, previous, { items, me, dependencies }) };
+    return { replies: [], ...changesSince(thread, previous, { items, me, dependencies, amadanInboxUnassigned }) };
   }
   if (!thread.branch) {
     const { discussion, posts = [] } = await readJson(cli, ['discuss', 'show', thread.repo, thread.discussion, '-json']);

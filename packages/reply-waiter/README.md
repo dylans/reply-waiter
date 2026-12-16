@@ -115,14 +115,15 @@ What wakes the session:
 - a review verdict on the branch, approved or changes requested (`feedback`);
 - CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
 
-A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git may fetch missing commit objects without updating local branches or FETCH_HEAD. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
+A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
 
 These options are off until set in the hook environment. The first poll establishes a baseline. Later changes are deduplicated on disk.
 
 | Setting | Effect |
 | --- | --- |
 | `REPLY_WAITER_AMADAN_SQUASH=1` | Also read the checkout's `amadan ledger show <branch>` for a squash marker matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
-| `REPLY_WAITER_AMADAN_INBOX=example/app` | At Stop, watch one repository for assignments, claims and pending branch review requests, including unassigned requests from others (`review`). The holder in `claimed_by` is matched against `amadan auth whoami`. The person assigning the work is in `assigned_by`. |
+| `REPLY_WAITER_AMADAN_INBOX=example/app` | At Stop, watch one repository for assignments, claims and pending branch review requests (`review`). The holder in `claimed_by` is matched against `amadan auth whoami`. The person assigning the work is in `assigned_by`. |
+| `REPLY_WAITER_AMADAN_INBOX_UNASSIGNED=1` | Also include pending unassigned branch reviews from other authors in the inbox. |
 | `REPLY_WAITER_AMADAN_HANDOFFS=1` | Report changes to state, next, blocked and decided on watched branches (`feedback`). |
 | `REPLY_WAITER_AMADAN_DEPENDENCIES=1` | Report open dependencies that close on watched discussions, branch discussions and inbox items you hold (`feedback`). Branch and inbox watches use the repository-wide discussion list so dependencies can cross branches. |
 

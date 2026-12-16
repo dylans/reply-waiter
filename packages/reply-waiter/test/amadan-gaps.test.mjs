@@ -24,11 +24,21 @@ const stored = activity => JSON.parse(JSON.stringify(activity.snapshot));
 function fixture() {
   const data = { present: true, main, items: [], handoff: {}, ledger: '', calls: [] };
   const git = async (cwd, args) => {
-    assert.equal(cwd, thread.cwd);
+    if (['remote', 'ls-remote', 'init'].includes(args[0])) assert.equal(cwd, thread.cwd);
+    else assert.ok(cwd.endsWith('/amadan/example.org/example/app.git'));
+    if (args[0] === 'init') {
+      assert.equal(args[1], '--bare');
+      assert.ok(args.at(-1).endsWith('/amadan/example.org/example/app.git'));
+      return '';
+    }
+    if (args[0] === 'fetch') {
+      data.fetched = cwd;
+      return '';
+    }
     if (args[0] === 'remote') return hub + '/' + repo;
     if (args[0] === 'ls-remote')
       return 'ref: refs/heads/main\tHEAD\n' + data.main + '\tHEAD' + (data.present ? '\n' + tip + '\trefs/heads/topic' : '');
-    if (args[0] === 'cat-file') return '';
+    if (args[0] === 'cat-file') return null;
     assert.deepEqual(args.slice(0, 2), ['merge-base', '--is-ancestor']);
     assert.equal(args[3], data.main);
     return args[2] === data.ancestor ? '' : null;
@@ -157,7 +167,7 @@ test('the inbox filters by holder, catches requests and claims, and persists acr
     });
   const result = await run();
   assert.match(result.message, /review requested on topic/);
-  assert.match(result.message, /unassigned review requested on public-topic/);
+  assert.doesNotMatch(result.message, /public-topic/);
   assert.match(result.message, /claimed by you/);
   assert.match(result.message, /assigned to you/);
   assert.doesNotMatch(result.message, /discussion\/[34]/);
@@ -184,6 +194,8 @@ test('a reachable tip wakes once even when the branch survives and multiple sess
       pause: async () => assert.fail('terminal watch kept polling'),
     });
   assert.match((await run('a')).message, /topic merged into main/);
+  assert.ok(data.fetched.endsWith('/amadan/example.org/example/app.git'));
+  threadStore(dir).json.remove('amadan-snapshot', hub + '/' + thread.threadId);
   markSeen(threadStore(dir), 'a', Date.now());
   assert.equal(await run('b'), null);
   assert.deepEqual(threadStore(dir).json.filesOf('watch'), []);
@@ -198,4 +210,17 @@ test('a discussion uses its own blocker data without another list call', async (
   const result = await poll(stored(first), { dependencies: true }, watch);
   assert.equal(result.events.length, 1);
   assert.ok(data.calls.every(call => call === 'discuss show example/app 1 -json'));
+});
+
+test('inbox baseline is quiet and unassigned branch reviews require separate opt-in', async () => {
+  const { data, poll } = fixture();
+  const inbox = amadanInbox(repo, '/checkout', hub);
+  data.items = [{ id: 1, state: 'open', claimed_by: 'reader', assigned_by: 'other' }];
+  const first = await poll(undefined, {}, inbox);
+  assert.deepEqual(first.events, []);
+  data.items.push({ id: 2, state: 'open', review: 'pending', branch: 'topic', author: 'other' });
+  assert.deepEqual((await poll(stored(first), {}, inbox)).events, []);
+  const enabled = await poll(stored(first), { amadanInboxUnassigned: true }, inbox);
+  assert.equal(enabled.events.length, 1);
+  assert.match(enabled.events[0].text, /unassigned review requested/);
 });
