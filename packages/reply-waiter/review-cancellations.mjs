@@ -18,8 +18,8 @@ export async function poll({ evidence, me, now, claimHours, previous = {}, claim
   const { sha, target, own, reviewer, cancellationJobs } = evidence;
   const state = {};
   if (!own && !reviewer) {
-    state.ciClaim = claimChecked ? previous.ciClaim : await claimGate(evidence, previous.ciClaim, { me, now, claimHours });
-    if (!state.ciClaim?.active) return { state };
+    if (!claimChecked) state.ciClaim = await claimGate(evidence, previous.ciClaim, { me, now, claimHours });
+    if (!(state.ciClaim ?? previous.ciClaim)?.active) return { state };
   }
   try {
     const { jobs, pending } = await cancellationJobs();

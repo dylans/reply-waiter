@@ -103,6 +103,12 @@ for (const host of ['github', 'gitlab']) {
     ]);
     assert.match(branch, /feature/);
     assert.doesNotMatch(branch, /merged main/);
+    const basedOnMain = await summary([
+      ['side', ['old'], 'base only'],
+      ['topic', ['side'], 'own work'],
+      [sha, ['old', 'topic'], 'merge teammate branch'],
+    ]);
+    assert.match(basedOnMain, /1 new commit since your review\n  own work\n  files changed: 2/);
     const dirty = await summary([[sha, ['old'], '<em>Title</em>  \u202e\u0003  safe ' + 'x'.repeat(120)]]);
     assert.match(dirty, /Title safe x/);
     assert.doesNotMatch(dirty, /<em>|\u202e|\u0003|x{100}/);
@@ -195,4 +201,97 @@ test('GitLab finds an older review beyond 100 notes and keeps it across head cha
     ['desc', '2'],
     ['desc', '1'],
   ]);
+});
+
+test('GitHub shares the comparison between a merge rule and the subject alert', async () => {
+  const { github, calls, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: 'old' }];
+  routes['compare/old...' + sha] = [{
+    files: [{}], commits: [{ sha, parents: [{ sha: 'old' }], commit: { message: 'One change' } }],
+  }];
+  const options = { reviewRules: [{ name: 'skip', when: { mergeOnly: true }, action: 'ignore' }] };
+  const first = await github({}, options);
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews', 'compare/old...' + sha, 'issues/1/reactions']);
+  assert.equal(first.toReview[0].reason, '1 new commit since your review\n  One change\n  files changed: 1');
+  calls.length = 0;
+  const repeat = await github(JSON.parse(JSON.stringify(first.state)), options);
+  assert.deepEqual(repeat.toReview, []);
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews']);
+});
+
+test('GitLab shares the comment version across holds and summaries, then retries a failed comparison', async () => {
+  const { gitlab, routes, calls, lookup } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 4, author: { username: me }, created_at: '2026-12-14T11:30:00Z' }];
+  routes['merge_requests/1/versions'] = [
+    { id: 1, head_commit_sha: 'old', created_at: '2026-12-14T11:00:00Z' },
+    { id: 2, head_commit_sha: sha, created_at: now },
+  ];
+  routes['merge_requests/1/versions/2'] = { head_commit_sha: sha, commits: [{ id: sha, parent_ids: ['old'], title: 'One change' }] };
+  routes['repository/compare'] = { diffs: [{}] };
+  const errors = [];
+  const first = await gitlab(undefined, {
+    holdReviewRequests: true,
+    get(url) {
+      const data = lookup(url);
+      if (url.includes('/repository/compare?')) throw new Error('denied');
+      return data;
+    },
+    onError: (error, project, key) => errors.push([key, error.message]),
+  });
+  assert.deepEqual(errors, [['compare:1@' + sha, 'denied']]);
+  const reads = ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/versions', 'merge_requests/1/versions/2', 'repository/compare'];
+  assert.deepEqual(calls, reads);
+  calls.length = 0;
+  const retry = await gitlab(JSON.parse(JSON.stringify(first.state)), { holdReviewRequests: true });
+  assert.deepEqual(calls, reads);
+  assert.deepEqual(retry.events.map(event => event.detail), ['1 new commit since your review\n  One change\n  files changed: 1']);
+  calls.length = 0;
+  assert.deepEqual((await gitlab(retry.state, { holdReviewRequests: true })).events, []);
+  assert.deepEqual(calls, reads.slice(0, 3));
+});
+
+test('a failed GitLab version lookup preserves the hold while recording the newer comment', async () => {
+  const { gitlab, routes, calls, lookup } = fixture();
+  const before = { since: now, requests: { 1: {
+    comment: { id: 1, created_at: '2026-12-14T11:10:00Z' }, commentHead: sha, reviewHold: 'other', notes: [1],
+  } } };
+  routes['merge_requests/1/notes'] = [{ id: 2, author: { username: me }, created_at: now }];
+  routes['merge_requests/1/reviewers'] = [{ state: 'requested_changes', user: { username: 'other' } }];
+  const errors = [];
+  const held = await gitlab(before, {
+    holdReviewRequests: true,
+    get(url) {
+      if (url.includes('/versions?')) throw new Error('unavailable');
+      return lookup(url);
+    },
+    onError: (error, project, key) => errors.push([key, error.message]),
+  });
+  assert.deepEqual(errors, [['comment-version:1', 'unavailable']]);
+  assert.equal(held.state.requests[1].reviewHold, 'other');
+  assert.equal(held.state.requests[1].commentHead, sha);
+  assert.deepEqual(held.state.requests[1].comment, { id: 2, created_at: now });
+  assert.deepEqual(held.events, []);
+  assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/reviewers']);
+});
+
+test('GitHub distinguishes missing, rewritten and incomplete history', async () => {
+  const { lookup, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: 'old' }];
+  const errors = [];
+  const run = async page => {
+    lookup.page = () => {
+      if (page instanceof Error) throw page;
+      return page;
+    };
+    const result = await check({
+      config: { repos: [repo], watchReviewQueue: true, ignoreAuthors: [], showCommitSubjects: true },
+      me, state: {}, gh: lookup, now: () => now, reporter: { reportOnce: (key, error) => errors.push([key, error.message]) },
+    });
+    return result.toReview[0].reason;
+  };
+  assert.equal(await run(Object.assign(new Error('gone'), { status: 1, stderr: '404' })), 'head rewritten since your review');
+  assert.equal(await run({ commits: [], files: [], total_commits: 4 }), 'new commits since your review (incomplete comparison)');
+  assert.deepEqual(errors, []);
+  assert.equal(await run(undefined), 'new commits since your review');
+  assert.deepEqual(errors, [['compare:example/app#1@' + sha, 'Missing comparison']]);
 });

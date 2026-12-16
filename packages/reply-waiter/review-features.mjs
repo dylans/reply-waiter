@@ -1,8 +1,9 @@
 import * as reviewCI from './review-ci.mjs';
 import * as cancellations from './review-cancellations.mjs';
 import * as holds from './review-holds.mjs';
+import * as commits from './review-commits.mjs';
 
-const registry = [reviewCI, cancellations, holds];
+const registry = [reviewCI, cancellations, holds, commits];
 
 export function reviewCandidate(author, me, draft, ignored) {
   return author !== me && !draft && !ignored;

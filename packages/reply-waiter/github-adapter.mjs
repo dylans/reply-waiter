@@ -128,6 +128,25 @@ export function githubAdapter(client, repo) {
       const url = comparison(from, to);
       return gh.page ? gh.page(url) : gh(url)[0];
     },
+    commitRange(previous, head, base) {
+      let page;
+      try {
+        page = this.compare(previous, head);
+      } catch (error) {
+        if (error.status === 1 && /404/.test(String(error.stderr))) return { rewritten: true };
+        throw error;
+      }
+      if (!page) throw new Error('Missing comparison');
+      const commits = page.commits.map(item => ({
+        id: item.sha, parents: item.parents.map(parent => parent.sha), subject: item.commit.message,
+      }));
+      const own = commits.some(item => item.parents.length > 1) ? this.baseCommits(base, head) : commits.map(item => item.id);
+      return {
+        previous, head, base, commits, own: new Set(own),
+        rewritten: (page.merge_base_commit && page.merge_base_commit.sha !== previous) || ['behind', 'diverged'].includes(page.status),
+        incomplete: page.total_commits > commits.length, fileCount: page.files.length === 300 ? '300+' : page.files.length,
+      };
+    },
     commits: (from, to) => gh(comparison(from, to)).flatMap(page => page.commits ?? []),
     baseCommits: (base, to) => gh(comparison(encodeURIComponent(base), to) + '?per_page=100').flatMap(page => page.commits.map(item => item.sha)),
   };

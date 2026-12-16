@@ -25,6 +25,7 @@
     "review-ci.mjs",
     "review-cancellations.mjs",
     "review-holds.mjs",
+    "review-commits.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
     "slack-watcher.mjs",

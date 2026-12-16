@@ -7,8 +7,9 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures } from './review-features.mjs';
 import { gitlabReview, requestNeeds } from './gitlab-review.mjs';
-import { readiness, headline, commitSummary, reviewRules } from './review-policy.mjs';
-import { gitlabAdapter, versionAt } from './gitlab-adapter.mjs';
+import { readiness, reviewRules } from './review-policy.mjs';
+import { headline } from './review-commits.mjs';
+import { gitlabAdapter } from './gitlab-adapter.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -112,38 +113,10 @@ const issueRef = (project, issue) => ({
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-async function latestComment(source, first, me, before) {
-  let notes = first;
-  for (let page = 2; ; page++) {
-    const comment = notes.find(note => !note.system && note.author?.username === me);
-    if (comment) return { id: comment.id, created_at: comment.created_at };
-    if (notes.length < 100 || (before?.searchedNotes && notes.some(note => before.notes.includes(note.id)))) return before?.comment;
-    const next = await source.comments('desc', page);
-    if (next[0]?.id === notes[0].id) throw new Error('GitLab notes page did not advance');
-    notes = next;
-  }
-}
-
-async function gitlabSummary(host, source, request, comment) {
-  const versions = await source.versions();
-  const latest = versions.find(item => item.head_commit_sha === request.sha);
-  const previous = versionAt(versions, comment)?.head_commit_sha;
-  if (!latest || !previous || previous === request.sha) return null;
-  const version = await source.version(latest.id);
-  if (version.head_commit_sha !== request.sha) return null;
-  const comparison = await host.compare(previous, request.sha);
-  return commitSummary({
-    previous, head: request.sha, base: request.target_branch, own: new Set(version.commits.map(item => item.id)),
-    commits: [...version.commits].sort((a,b) => Date.parse(a.committed_date) - Date.parse(b.committed_date)).map(item => ({ id: item.id, parents: item.parent_ids, subject: item.title })),
-    incomplete: comparison.compare_timeout || version.state === 'overflow',
-    fileCount: comparison.compare_timeout ? 'unknown' : comparison.diffs.length,
-  }).reason;
-}
-
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReady = false, watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
-  const features = reviewFeatures(host, { watchReviewCI, flagCancelledRuns, holdReviewRequests });
+  const features = reviewFeatures(host, { watchReviewCI, flagCancelledRuns, holdReviewRequests, showCommitSubjects });
   const since = state?.since ?? null;
   const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
   const requests = [...await host.openRequests(updatedAfter)];
@@ -170,7 +143,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const ignoredAuthor = ignored(request.author);
     const reviewable = reviewCandidate(request.author?.username, me, draft, ignoredAuthor);
     const candidate = request.sha && reviewable;
-    const trackComment = showCommitSubjects && events.review && candidate;
+    const trackComment = features.commits && events.review && candidate;
     const source = host.ref(id);
     const descending = Boolean(features.holds || trackComment);
     const page = (await source.comments(descending ? 'desc' : 'asc')) ?? [];
@@ -184,11 +157,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const checkCI = features.reviewCI && events.review && candidate;
     const checkRuns = features.cancellations && events.pipeline && request.sha && !draft && !ignoredAuthor;
     const checkHold = features.holds && reviewable;
-    const evidence = (checkCI || checkRuns || checkHold) && host.reviewEvidence(request, notes, me);
-    const runFeature = async (name, evidence, errorKey) => {
+    const evidence = (checkCI || checkRuns || checkHold || trackComment) && host.reviewEvidence(request, notes, me);
+    const runFeature = async (name, evidence, errorKey, options) => {
       const previous = { ...before, ciClaim: record.ciClaim ?? before?.ciClaim };
       const result = await features[name]({
-        evidence, me, now, previous, current: record, ignoreReviewers, key: ref.project + ref.ref, claimChecked: Boolean(record.ciClaim),
+        evidence, me, now, previous, current: record, ignoreReviewers, key: ref.project + ref.ref, claimChecked: Boolean(record.ciClaim), ...options,
       }).catch(error => ({ error }));
       Object.assign(record, result.state);
       if (result.error) await onError(result.error, project, errorKey);
@@ -200,24 +173,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       const { notices } = await runFeature('cancellations', evidence, `cancelled:${id}@${request.sha}`);
       if (state && notices) raise('pipeline', ref, notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
     }
-    if (checkHold && request.sha) {
-      const anchor = await evidence.commentVersion(before?.comment).catch(async error => {
-        await onError(error, project, `comment-version:${id}`);
-      });
-      record.comment = anchor ? anchor.comment : before?.comment;
-      record.commentHead = anchor ? anchor.commentHead : before?.commentHead;
-    }
-    if (trackComment) {
-      record.head = request.sha;
-      record.comment ??= before?.comment;
-      try {
-        record.comment = await latestComment(source, page, me, before);
-        record.searchedNotes = true;
-      } catch (error) {
-        record.head = before?.head;
-        await onError(error, project, `review-comment:${id}`);
-      }
-    }
+    if (checkHold && request.sha) await runFeature('holds', evidence, `comment-version:${id}`, { anchor: true });
+    if (trackComment) await runFeature('commits', evidence, `review-comment:${id}`, { page });
     if (watchReady && authoredByMe && !draft && request.sha) {
       record.readiness = before?.readiness;
       if (!record.readiness?.announced.includes(request.sha)) {
@@ -265,14 +222,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           incoming('review', `${who} asked you to review`);
         }
       }
-      if (showCommitSubjects && !held && record.comment && record.head && record.head !== before?.head) {
-        try {
-          const summary = await gitlabSummary(host, source, request, record.comment);
-          if (summary) incoming('review', summary);
-        } catch (error) {
-          record.head = before?.head;
-          await onError(error, project, `compare:${id}@${request.sha}`);
-        }
+      if (trackComment && !held) {
+        const { notice } = await runFeature('commits', evidence, `compare:${id}@${request.sha}`);
+        if (notice) incoming('review', notice);
       }
       if (candidates.length) {
         const asked = candidates.find(event => event.kind === 'review' && event.detail.endsWith('asked you to review'));
