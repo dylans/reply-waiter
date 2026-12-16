@@ -169,3 +169,10 @@ export function reviewFor({ config, gh, repo, pull, me, previous, diff = {} }) {
     return { decision: reviewDecision({ ...inputs, rules: [] }), error, changes: () => ({ reason: 'new commits since your review' }) };
   }
 }
+
+export function humanReviewer(user, me, ignored = []) {
+  const name = user?.login ?? user?.username;
+  return name && name !== me && !user.bot && !user.app_id && !['Bot', 'App'].includes(user.type) && !ignored.includes(name) && !/(?:\[bot\]$|^(?:project|group)_\d+_bot)/i.test(name);
+}
+
+export const heldReview = (key, reviewer) => ({ kind: 'review', key, summary: `held: waiting on ${reviewer} change request` });
