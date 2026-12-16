@@ -1,5 +1,24 @@
 # @dylans/reply-waiter
 
+## 0.13.0
+
+### Minor Changes
+
+- 005176e: Report merged and abandoned Amadan branches. Add optional review inbox, squash detection, handoff and dependency notifications.
+- 88c0e85: Register and list local peer names and resolve them when sending.
+- 21b489b: Request and link peer replies with persistent deadlines and one overdue reminder.
+- 00e1fa2: Send a local text attachment and verify its stored copy by SHA-256.
+- a13bc78: Pause rapid alternating peer replies until a human turn.
+- 5a0e31a: Report finished checks on changes you review on GitHub and GitLab with the optional `watchReviewCI` setting.
+- 6e4abec: Hold review reminders while another reviewer requests changes on GitHub and GitLab with the optional `holdReviewRequests` setting.
+- 4a32e17: Flag cancelled duplicate checks on GitHub and GitLab with the optional `flagCancelledRuns` setting.
+- f0b3c07: Show commit subjects since review on GitHub and GitLab with the optional `showCommitSubjects` setting.
+- 42746bd: Notify authors when their changes are ready on GitHub and GitLab with the optional `watchReady` setting.
+
+### Patch Changes
+
+- 6b385fb: Follow checks after an external claim release on GitHub and GitLab and reuse GitHub check runs across notices.
+
 ## 0.12.0
 
 ### Minor Changes
