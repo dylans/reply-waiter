@@ -332,7 +332,7 @@ test('batched peer messages wait for the next Codex Stop instead of interrupting
   assert.match(codexPeerStop(options), /Build finished/);
 });
 
-test('peer names move within a tool and resolve before spending', async () => {
+test('peer names move across tools and resolve before spending', async () => {
   const { peerAddress } = await import('../peer-messages.mjs');
   const store = fixture({ old: { tool: 'codex' }, fresh: { tool: 'codex' }, other: { tool: 'claude' } });
   const register = (id, name) => peerAddress('register', [name], { store, env: { CODEX_THREAD_ID: id }, now: t0 });
@@ -347,5 +347,6 @@ test('peer names move within a tool and resolve before spending', async () => {
   assert.throws(() => ask('fresh'), /Limit reached/);
   assert.match(peerAddress('list', [], { store }), /build\tcodex\tfresh\t.*2026/);
   register('other', 'build');
-  assert.throws(() => ask('build'), /Multiple tools/);
+  assert.equal(ask('build').delivery.session, 'other');
+  assert.match(store.inbox('fresh').at(-1).body, /lost the peer name build/);
 });

@@ -85,7 +85,7 @@ export function peerStore(dir = peerStateDir()) {
       if (!current?.tool || !isLive(sessions, session, now)) throw new Error('Register from a live peer session.');
       if (!/^[a-z0-9-]{1,32}$/.test(name) || Object.hasOwn(sessions, name)) throw new Error('Invalid or conflicting peer name.');
       for (const [id, entry] of Object.entries(sessions)) {
-        if (id === session || entry.name !== name || entry.tool !== current.tool) continue;
+        if (id === session || entry.name !== name) continue;
         delete entry.name;
         locked(inboxFile(id), () => writeJsonFile(inboxFile(id), [...inbox(id), {
           id: `pm-${randomBytes(4).toString('hex')}`, from: { session, tool: current.tool, folder: current.cwd },
