@@ -47,7 +47,7 @@ Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
 ```bash
 mkdir -p ~/.claude/hooks
-cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs drive-comments.mjs google-sign-in.mjs microsoft-graph.mjs ~/.claude/hooks/
+cp *.mjs ~/.claude/hooks/
 cp -R wake-engine ~/.claude/hooks/
 ```
 
@@ -285,7 +285,7 @@ Install it next to `reply-waiter.mjs`, which it imports:
 
 ```bash
 mkdir -p ~/.codex/hooks
-cp reply-waiter.mjs discord-source.mjs thread-routing.mjs presets.mjs error-report.mjs atlassian.mjs codex-reply-waiter.mjs microsoft-graph.mjs peer-messages.mjs ~/.codex/hooks/
+cp *.mjs ~/.codex/hooks/
 cp -R wake-engine ~/.codex/hooks/
 ```
 
