@@ -6,6 +6,7 @@
   "watchReady": false,
   "readyReviewerMax": { "blocking": 0 },
   "readyReviewerCheck": null,
+  "readyReviewerGraceSeconds": 300,
   "readyReviewer": "review-bot[bot]",
   "repos": [
     "your-org/your-repo"

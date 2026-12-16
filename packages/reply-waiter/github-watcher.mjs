@@ -66,6 +66,7 @@ export function readConfig(file = configPath(), profile = null) {
     watchReady: config.watchReady === true,
     readyReviewer: config.readyReviewer,
     readyReviewerCheck: config.readyReviewerCheck,
+    readyReviewerGraceSeconds: config.readyReviewerGraceSeconds,
     readyReviewerMax: config.readyReviewerMax,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
@@ -438,7 +439,9 @@ function withinLimits(text, limits) {
   return Object.entries(limits).every(([field, limit]) => Number.isSafeInteger(limit) && limit >= 0 && counts[field] <= limit);
 }
 
-function cleanReview(reviews, comments, runs, reviewer, checkName, sha, limits, requireCounts) {
+function cleanReview(reviews, comments, runs, config, sha, limits) {
+  const { readyReviewer: reviewer, readyReviewerCheck: checkName, readyReviewerGraceSeconds: grace = 300 } = config;
+  const requireCounts = Object.keys(config.readyReviewerMax ?? {}).length > 0;
   const results = reviews.filter(item => item.commit_id === sha && login(item) === reviewer);
   if (!results.length) {
     if (!checkName) return false;
@@ -447,10 +450,12 @@ function cleanReview(reviews, comments, runs, reviewer, checkName, sha, limits, 
     const output = [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean).join('\n');
     if (/\d+\s+blocking/i.test(output)) return withinLimits(output, limits);
     const start = Date.parse(run.started_at);
-    const end = Date.parse(run.completed_at);
+    const end = Date.parse(run.completed_at) + (Number.isSafeInteger(grace) && grace >= 0 ? grace * 1000 : 0);
+    const stale = new Set(reviews.filter(item => login(item) === reviewer && item.commit_id !== sha)
+      .map(item => /#issuecomment-(\d+)\b/.exec(item.body ?? '')?.[1]));
     const summary = comments.filter(comment => {
       const posted = Date.parse(comment.created_at);
-      return login(comment) === reviewer && start <= posted && posted <= end && /\d+\s+blocking/i.test(comment.body);
+      return login(comment) === reviewer && !stale.has(String(comment.id)) && start <= posted && posted <= end && /\d+\s+blocking/i.test(comment.body);
     }).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
     return summary ? withinLimits(summary.body, limits) : !requireCounts;
   }
@@ -500,7 +505,7 @@ function queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs) {
   }
   else if (detail.mergeable_state === 'blocked') needs.push('merge requirements');
   const limits = { blocking: 0, ...config.readyReviewerMax };
-  if (reviewer && !cleanReview(reviews, comments, runs, reviewer, config.readyReviewerCheck, sha, limits, Object.keys(config.readyReviewerMax ?? {}).length > 0)) {
+  if (reviewer && !cleanReview(reviews, comments, runs, config, sha, limits)) {
     const summary = Object.entries(limits).map(([key, value]) => value + ' ' + key).join(', ');
     needs.push(`${reviewer} review with ${summary}`);
   }

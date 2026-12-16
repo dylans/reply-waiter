@@ -198,8 +198,18 @@ test('GitHub paginates required checks and binds the latest reviewer summary to 
   checkRun.started_at = '2026-12-14T11:59:00Z';
   checkRun.completed_at = '2026-12-14T12:01:00Z';
   comment.body = '🔴 **0 blocking** · 0 suggestions · 0 questions';
+  assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
+  routes['pulls/1/reviews'] = [];
   assert.equal((await run(counts)).updates.length, 1);
-  for (const posted of ['2026-12-14T11:58:59Z', '2026-12-14T12:01:01Z']) {
+  for (const seconds of [58, 70, 300]) {
+    comment.created_at = new Date(Date.parse(checkRun.completed_at) + seconds * 1000).toISOString();
+    assert.equal((await run(counts)).updates.length, 1);
+    assert.match((await run({ ...counts, readyReviewerGraceSeconds: 0 })).readinessDigest[0].summary, /review-bot/);
+  }
+  pr.headRefOid = 'newer';
+  assert.match((await run(counts)).readinessDigest[0].summary, /current open head/);
+  pr.headRefOid = sha;
+  for (const posted of ['2026-12-14T11:58:59Z', '2026-12-14T12:06:01Z']) {
     comment.created_at = posted;
     assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
   }
@@ -213,6 +223,7 @@ test('GitHub paginates required checks and binds the latest reviewer summary to 
   checkRun.conclusion = 'success';
   comment.body = '0 blocking · 0 suggestions';
   assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
+  routes['pulls/1/reviews'] = [companion];
   companion.commit_id = sha;
   comment.id = 82;
   assert.match((await run(fallback)).readinessDigest[0].summary, /review-bot/);
