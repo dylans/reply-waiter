@@ -31,7 +31,7 @@ import {
 import { reviewCandidate, cachedClaim, activeClaim, followingClaim, checkRunsFor } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
 import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { cancellationNotices, releasedAt, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
+import { cancellationNotices, recentRelease, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -400,8 +400,8 @@ function reviewedChecks(gh, repo, pull, runs) {
   const sha = pull.head.sha;
   const base = `repos/${repo}/commits/${sha}`;
   const statuses = gh(`${base}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context);
-  if (!runs.length && !statuses.length) return;
-  if (runs.some(run => run.status !== 'completed' || !run.conclusion) || statuses.some(status => status.state === 'pending')) return;
+  if (!runs.length && !statuses.length) return null;
+  if (runs.some(run => run.status !== 'completed' || !run.conclusion) || statuses.some(status => status.state === 'pending')) return null;
   const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
   failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
   if (gh(`repos/${repo}/pulls/${pull.number}`)[0]?.head?.sha === sha) return finishedChecks(`#${pull.number}`, sha, failures);
@@ -529,7 +529,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
     ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
-    ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, ciClaims: { ...state.ciClaims } } : {}),
+    ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, waitingCI: {}, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.holdReviewRequests ? { reviewHolds: {} } : {}),
     ...(config.watchReady ? { readiness: { ...state.readiness } } : {}),
     threadsSeen: { ...state.threadsSeen },
@@ -642,26 +642,39 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (!checkCI && !checkRuns && skipQueue) continue;
       const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
       const lastReviewed = lastReview(gh, repo, pull, me, reviews);
+      let blocker;
+      let canHold = false;
+      if (config.holdReviewRequests && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)))) {
+        const current = reviews.filter(review => review.commit_id === pull.head.sha);
+        const latest = new Map(current.filter(review => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)).map(review => [login(review), review]));
+        const mine = latest.get(me);
+        canHold = !mine || mine.state === 'DISMISSED';
+        if (canHold) blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
+      }
       let eyes;
       const reactions = () => eyes ??= githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`));
       if (checkCI) {
         try {
           const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
-          const at = releasedAt({service:'github',repo,number:pull.number},me,pull.head.sha,now());
+          const release = recentRelease({service:'github',repo,number:pull.number},me,pull.head.sha,now());
           const approvedSince = time => reviews.some(review => login(review) === me && review.state === 'APPROVED' && Date.parse(review.submitted_at) >= time);
-          const released = at && !approvedSince(Date.parse(at));
+          const at = release?.at;
+          const released = at && !approvedSince(release.started ?? Date.parse(at));
           if (!reviewing && !released) {
             nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
-              activeClaim(reactions(), me, now(), config.reviewClaimHours), at);
+              activeClaim(reactions(), me, now(), config.reviewClaimHours), at, { cacheMiss: false });
           }
           if (reviewing || released || followingClaim(nextState.ciClaims[key], pull.head.sha, now(), approvedSince)) {
             const text = reviewedChecks(gh, repo, pull, headRuns());
             if (text) {
-              updates.push({ repo, pull, kind: 'review', text });
+              if (!blocker && state.waitingCI?.[key] === pull.head.sha) updates.push({ repo, pull, kind: 'review', text });
               nextState.reviewCI[key] = [...(nextState.reviewCI[key] ?? []), pull.head.sha];
+            } else if (text === null) {
+              nextState.waitingCI[key] = pull.head.sha;
             }
           }
         } catch (error) {
+          if (state.waitingCI?.[key] === pull.head.sha) nextState.waitingCI[key] = pull.head.sha;
           await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
         }
       }
@@ -674,21 +687,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (reviewed || nextState.ciClaims[key]?.active) await checkCancellations();
       }
       if (skipQueue) continue;
-      let released = false;
-      if (config.holdReviewRequests && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)))) {
-        const current = reviews.filter(review => review.commit_id === pull.head.sha);
-        const latest = new Map(current.filter(review => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)).map(review => [login(review), review]));
-        const mine = latest.get(me);
-        if (!mine || mine.state === 'DISMISSED') {
-          const blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
-          if (blocker) {
-            nextState.reviewHolds[key] = { sha: pull.head.sha, reviewer: login(blocker) };
-            continue;
-          }
-          released = state.reviewHolds?.[key]?.sha === pull.head.sha;
-          if (released) delete nextState.announcedHeads[key];
-        }
+      if (blocker) {
+        nextState.reviewHolds[key] = { sha: pull.head.sha, reviewer: login(blocker) };
+        continue;
       }
+      const released = canHold && state.reviewHolds?.[key]?.sha === pull.head.sha;
+      if (released) delete nextState.announcedHeads[key];
       const reason = released ? 'change request cleared' : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
       if (!reason) {
         continue;

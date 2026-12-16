@@ -143,9 +143,13 @@ function releaseFile(target, me) {
   return path.join(process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter'), 'released-' + id + '.json');
 }
 
-export function releasedAt(target, me, sha, now) {
+export function recentRelease(target, me, sha, now) {
   const entry = readJsonFile(releaseFile(target, me));
-  if (entry?.sha === sha && Date.parse(now) - Date.parse(entry.at) < 21600000) return entry.at;
+  if (entry?.sha === sha && Date.parse(now) - Date.parse(entry.at) < 21600000) return entry;
+}
+
+export function releasedAt(target, me, sha, now) {
+  return recentRelease(target, me, sha, now)?.at;
 }
 
 export async function releaseReview(target, { token, fetchImpl = fetch, rememberAt }) {
@@ -162,7 +166,10 @@ export async function releaseReview(target, { token, fetchImpl = fetch, remember
   for (const eye of mine) {
     await client.remove(eye.id);
   }
-  if (sha) writeJsonFile(releaseFile(target, me), {sha, at: rememberAt});
+  if (sha) {
+    const started = mine.map(eye => Date.parse(eye.at)).filter(Number.isFinite);
+    writeJsonFile(releaseFile(target, me), { sha, at: rememberAt, started: started.length ? Math.max(...started) : undefined });
+  }
   return mine.length > 0 ? 'released' : 'nothing to release';
 }
 
