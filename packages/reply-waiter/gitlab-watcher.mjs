@@ -257,7 +257,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           record.ciClaim = before?.ciClaim;
           if (!commented && !released) {
             record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
-              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at);
+              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at, { cacheMiss: false });
           }
           if (commented || released || followingClaim(record.ciClaim, request.sha, now, approvedSince)) {
             record.waitingCI = true;

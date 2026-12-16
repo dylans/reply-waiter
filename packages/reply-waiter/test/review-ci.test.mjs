@@ -375,3 +375,66 @@ test('a pending head does not authorize a first-poll completion on a different h
   const mr = await gitlab({ since: now, requests: { 1: { waitingCI: true, pendingHead: 'old' } } });
   assert.deepEqual(mr.events.filter(event => event.kind === 'review'), []);
 });
+
+test('a four-minute GitHub claim after a negative poll follows pending checks through release', async () => {
+  const { lookup, routes, calls } = fixture();
+  const at = minutes => new Date(Date.parse(now) + minutes * 60000).toISOString();
+  const poll = (state, minutes) => check({
+    config: { repos: [repo], ignoreAuthors: [], watchReviewCI: true },
+    state, me, gh: lookup, now: () => at(minutes),
+  });
+  const build = { name: 'build', status: 'in_progress' };
+  routes['commits/' + sha + '/check-runs'] = [build];
+  const initial = await poll({}, 0);
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: at(1) }];
+  const claimed = await poll(initial.state, 1);
+  assert.equal(claimed.state.waitingCI[repo + '#1'], sha);
+  routes['issues/1/reactions'] = [];
+  const removed = await poll(claimed.state, 5);
+  assert.equal(calls.filter(route => route.endsWith('/reactions')).length, 2);
+  const released = await poll(removed.state, 12);
+  assert.deepEqual(released.updates, []);
+  Object.assign(build, { status: 'completed', conclusion: 'success' });
+  const finished = await poll(released.state, 20);
+  assert.deepEqual(finished.updates.map(update => update.text), ['checks finished on #1 at abcdef12: green']);
+  assert.deepEqual((await poll(finished.state, 21)).updates, []);
+});
+
+test('GitLab finds a new claim after a miss and carries the pending head across a pipeline read failure', async () => {
+  const { gitlab, routes, lookup } = fixture();
+  const first = await gitlab();
+  const pipeline = { id: 1, sha, status: 'running' };
+  routes['merge_requests/1/pipelines'] = [pipeline];
+  routes['merge_requests/1/award_emoji'] = [{ user: { username: me }, name: 'eyes', created_at: now }];
+  const claimed = await gitlab(first.state, { now: '2026-12-14T12:01:00Z' });
+  assert.equal(claimed.state.requests[1].pendingHead, sha);
+  const errors = [];
+  const interrupted = await gitlab(claimed.state, {
+    now: '2026-12-14T12:02:00Z',
+    get(url) {
+      if (url.includes('/pipelines?')) throw new Error('pipeline unavailable');
+      return lookup(url);
+    },
+    onError: error => errors.push(error.message),
+  });
+  assert.deepEqual(errors, ['pipeline unavailable']);
+  assert.equal(interrupted.state.requests[1].pendingHead, sha);
+  pipeline.status = 'success';
+  const finished = await gitlab(interrupted.state, { now: '2026-12-14T12:03:00Z' });
+  assert.equal(finished.events.find(event => event.kind === 'review').detail, 'checks finished on !1 at abcdef12: green');
+});
+
+test('GitHub forgets pending heads on closure or lost eligibility but keeps them through a failed read', async () => {
+  const { github, lookup, routes } = fixture();
+  const key = repo + '#1';
+  const poll = gh => check({ config: { repos: [repo], ignoreAuthors: [], watchReviewCI: true }, me, state: pendingPull, gh, now: () => now });
+  assert.deepEqual((await poll(() => [])).state.waitingCI, {});
+  assert.deepEqual((await github(pendingPull)).state.waitingCI, {});
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  const failed = await poll(url => {
+    if (url.includes('/check-runs?')) throw new Error('unavailable');
+    return lookup(url);
+  });
+  assert.equal(failed.state.waitingCI[key], sha);
+  assert.deepEqual((await github(pendingPull, { ignoreAuthors: ['author'] })).state.waitingCI, {});
+});

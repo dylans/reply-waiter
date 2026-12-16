@@ -29,8 +29,8 @@ export function reviewCandidate(author, me, draft, ignored) {
   return Boolean(author && author !== me && !draft && !ignored);
 }
 
-export async function cachedClaim(previous, sha, now, read, releasedAt) {
-  if (previous?.sha === sha && previous.releasedAt === releasedAt && Date.parse(now) - previous.checked < 600000) return previous;
+export async function cachedClaim(previous, sha, now, read, releasedAt, { cacheMiss = true } = {}) {
+  if (previous?.sha === sha && (previous.active || cacheMiss) && previous.releasedAt === releasedAt && Date.parse(now) - previous.checked < 600000) return previous;
   const { active, present, started } = await read();
   const prior = previous?.sha === sha ? previous : null;
   const checked = Date.parse(now);

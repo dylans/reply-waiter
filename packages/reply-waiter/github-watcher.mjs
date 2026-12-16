@@ -529,7 +529,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
     ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
-    ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, waitingCI: { ...state.waitingCI }, ciClaims: { ...state.ciClaims } } : {}),
+    ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, waitingCI: {}, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.holdReviewRequests ? { reviewHolds: {} } : {}),
     ...(config.watchReady ? { readiness: { ...state.readiness } } : {}),
     threadsSeen: { ...state.threadsSeen },
@@ -662,19 +662,19 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           const released = at && !approvedSince(release.started ?? Date.parse(at));
           if (!reviewing && !released) {
             nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
-              activeClaim(reactions(), me, now(), config.reviewClaimHours), at);
+              activeClaim(reactions(), me, now(), config.reviewClaimHours), at, { cacheMiss: false });
           }
           if (reviewing || released || followingClaim(nextState.ciClaims[key], pull.head.sha, now(), approvedSince)) {
             const text = reviewedChecks(gh, repo, pull, headRuns());
             if (text) {
               if (!blocker && state.waitingCI?.[key] === pull.head.sha) updates.push({ repo, pull, kind: 'review', text });
-              delete nextState.waitingCI[key];
               nextState.reviewCI[key] = [...(nextState.reviewCI[key] ?? []), pull.head.sha];
             } else if (text === null) {
               nextState.waitingCI[key] = pull.head.sha;
             }
           }
         } catch (error) {
+          if (state.waitingCI?.[key] === pull.head.sha) nextState.waitingCI[key] = pull.head.sha;
           await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
         }
       }
