@@ -29,10 +29,11 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
-import { reviewCandidate, cachedClaim, activeClaim, followingClaim, checkRunsFor } from './review-poll.mjs';
-import { removalDetails } from './merge-queue.mjs';
+import { reviewCandidate, cachedClaim, activeClaim, followingClaim } from './review-poll.mjs';
+import { githubAdapter } from './github-adapter.mjs';
+export { readinessQuery, reviewThreadsQuery } from './github-adapter.mjs';
 import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { cancellationNotices, recentRelease, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
+import { cancellationNotices, recentRelease, finishedChecks, defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
 
@@ -119,9 +120,6 @@ export function makeGh(config, run = execFileSync) {
     );
   return api;
 }
-
-export const reviewThreadsQuery =
-  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
 
 export function reviewThreadChanges(threads, seen) {
   const changes = [];
@@ -318,7 +316,7 @@ export function explainReview(target, { profile = readProfile(), config = readCo
   reviewRules(config.reviewRules);
   gh ??= makeGh(config);
   const me = gh('user')[0]?.login;
-  const pull = gh(`repos/${repo}/pulls/${match[2]}`)[0];
+  const pull = githubAdapter(gh, repo).request(match[2]);
   const { action, why } = currentReview({ repo, pull, gh, me, handled, profile, config, now });
   if (action === 'ignore') return `${repo}#${pull.number}@${pull.head.sha} ignore — ${why}`;
   const timing = modeFor(profile, 'review') === 'batch' || action === 'queue' ? 'batched' : 'immediate';
@@ -335,15 +333,16 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now }) {
   if (config.ignoreAuthors.includes(login(pull))) return skip('ignored author');
   if (handled[key] === pull.head.sha) return skip('already handled');
   if (activeBound(routingStore(stateDir()).bound(), now)[key]) return skip('bound to another watcher');
-  const previous = lastReview(gh, repo, pull, me);
+  const host = githubAdapter(gh, repo);
+  const previous = lastReview(host.reviews(pull.number), me);
   if (previous === pull.head.sha) return skip('already reviewed');
-  const { decision, error } = reviewFor({ config, gh, repo, pull, me, previous });
+  const { decision, error } = reviewFor({ config, host, repo, pull, me, previous });
   const rule = config.reviewRules?.find(item => item.name === decision.rule);
   const why = error
     ? `policy unavailable (${error.message}), using default`
     : rule ? `rule ${rule.name} matched ${JSON.stringify(rule.when)}` : 'no matching rule';
   if (decision.action === 'ignore') return skip(why);
-  if (reviewClaims(gh, repo, pull, me, now, config).length) return skip('another reviewer claimed this PR');
+  if (reviewClaims(host, pull, me, now, config).length) return skip('another reviewer claimed this PR');
   if (modeFor(profile, 'review') === 'off' || (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull)))) return skip('profile muted this review');
   return { ...decision, why, error };
 }
@@ -362,7 +361,7 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
     try {
       gh ??= makeGh(config);
       me ??= gh('user')[0]?.login;
-      const current = gh(`repos/${repo}/pulls/${pull.number}`)[0];
+      const current = githubAdapter(gh, repo).request(pull.number, { fresh: true });
       if (pull.head.sha !== current?.head?.sha) return false;
       const latest = currentReview({ repo, pull: current, config, profile, gh, me, handled, now });
       if (latest.error) {
@@ -380,12 +379,12 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
   return share;
 }
 
-const lastReview = (gh, repo, pull, me, reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`)) =>
+const lastReview = (reviews, me) =>
   reviews
     .filter(review => login(review) === me && review.state !== 'PENDING').at(-1)?.commit_id;
 
-const reviewClaims = (gh, repo, pull, me, now, config) =>
-  othersClaims(githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`)), {
+const reviewClaims = (host, pull, me, now, config) =>
+  othersClaims(host.reactions(pull.number), {
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
@@ -396,35 +395,15 @@ function cancelledChecks(runs, repo, sha) {
   })), 'github', repo);
 }
 
-function reviewedChecks(gh, repo, pull, runs) {
+function reviewedChecks(host, pull, runs) {
   const sha = pull.head.sha;
-  const base = `repos/${repo}/commits/${sha}`;
-  const statuses = gh(`${base}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context);
+  const statuses = host.statuses(sha);
   if (!runs.length && !statuses.length) return null;
   if (runs.some(run => run.status !== 'completed' || !run.conclusion) || statuses.some(status => status.state === 'pending')) return null;
   const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
   failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
-  if (gh(`repos/${repo}/pulls/${pull.number}`)[0]?.head?.sha === sha) return finishedChecks(`#${pull.number}`, sha, failures);
+  if (host.request(pull.number, { fresh: true })?.head?.sha === sha) return finishedChecks(`#${pull.number}`, sha, failures);
 }
-
-export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
-  repository(owner:$owner,name:$name) {
-    pullRequest(number:$number) {
-      state isDraft headRefOid reviewDecision
-      latestOpinionatedReviews(first:100,writersOnly:true) { nodes { state author { __typename login } } }
-      reviewRequests(first:100) { nodes { requestedReviewer { ... on Team { slug } } } }
-      commits(last:1) { nodes { commit {
-        oid statusCheckRollup { contexts(first:100, after:$after) {
-          pageInfo { hasNextPage endCursor }
-          nodes {
-            ... on CheckRun { isRequired(pullRequestNumber:$number) status conclusion }
-            ... on StatusContext { isRequired(pullRequestNumber:$number) state }
-          }
-        } }
-      } } }
-    }
-  }
-}`;
 
 function withinLimits(text, limits) {
   const body = String(text ?? '').replace(/[*_`]/g, '');
@@ -468,28 +447,12 @@ function cleanReview(reviews, comments, runs, config, sha, limits) {
   });
 }
 
-function queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs) {
-  const [owner, name] = repo.split('/');
+function queueNeeds(host, pull, detail, reviews, config, comments, runs) {
+  const evidence = host.approvals(pull, detail);
+  if (!evidence) return ['current open head'];
+  const { pr, required } = evidence;
   const sha = pull.head.sha;
   const needs = [];
-  const required = [];
-  const variables = { owner, name, number: pull.number };
-  let pr;
-  let head;
-  for (;;) {
-    const response = gh.graphql(readinessQuery, variables);
-    pr = response?.data?.repository?.pullRequest;
-    if (response?.errors?.length || !pr) throw new Error('Readiness unavailable');
-    head = pr.commits.nodes[0]?.commit;
-    if (pr.isDraft || pr.state !== 'OPEN' || pr.headRefOid !== sha || head?.oid !== sha || detail?.head?.sha !== sha) return ['current open head'];
-    const contexts = head.statusCheckRollup?.contexts;
-    if (!contexts) break;
-    required.push(...contexts.nodes.filter(check => check.isRequired));
-    if (!contexts.pageInfo.hasNextPage) break;
-    const cursor = contexts.pageInfo.endCursor;
-    if (!cursor || cursor === variables.after) throw new Error('Missing readiness cursor');
-    variables.after = cursor;
-  }
   if (detail.mergeable_state === 'dirty' || detail.mergeable === false) needs.push('no conflicts');
   else if (detail.mergeable !== true) needs.push('mergeability pending');
   if (!required.length || !required.every(check => check.state === 'SUCCESS' ||
@@ -543,10 +506,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const hasCiRules = config.reviewRules?.some(rule => rule.when.ci);
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
   for (const repo of config.repos) {
-    const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
+    const host = githubAdapter(gh, repo);
+    const pulls = host.openRequests();
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
-      const headRuns = checkRunsFor(gh, repo, pull.head?.sha);
+      const headRuns = host.checks(pull.head?.sha);
       const checkCancellations = async () => {
         try {
           const notices = cancelledChecks(headRuns(), repo, pull.head.sha);
@@ -562,11 +526,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         openNow.add(key);
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
-        const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
-        const comments = gh(`repos/${repo}/issues/${pull.number}/comments?per_page=100`);
+        const reviews = host.reviews(pull.number);
+        const comments = host.comments(pull.number);
         const items = [
           ...reviews,
-          ...gh(`repos/${repo}/pulls/${pull.number}/comments?per_page=100`),
+          ...host.reviewComments(pull.number),
           ...comments,
         ];
         const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
@@ -575,14 +539,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           feedback.push({ repo, pull, items: fresh });
         }
         const events = timelineReasons(
-          gh(`repos/${repo}/issues/${pull.number}/timeline?per_page=100`),
+          host.timeline(pull.number),
           nextState.eventsSeen[key] ?? lookbackStart,
         );
         if (events.length > 0) {
           for (const entry of events) {
             if (!entry.removal) continue;
             try {
-              const details = removalDetails(gh, repo, pull, entry.removal);
+              const details = host.removal(pull, entry.removal);
               if (details) entry.reason += `: ${details}`;
             } catch (error) {
               await reporter?.reportOnce(`merge-queue:${key}:${entry.at}`, error, { service: 'github' });
@@ -592,12 +556,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           attention.push({ repo, pull, reasons: events.map(entry => entry.reason) });
         }
         if (!pull.draft) {
-          const detail = gh(`repos/${repo}/pulls/${pull.number}`)[0];
+          const detail = host.request(pull.number);
           const runs = headRuns();
           if (config.watchReady && !state.readiness?.[key]?.announced.includes(pull.head.sha)) {
             let needs;
             try {
-              needs = queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs);
+              needs = queueNeeds(host, pull, detail, reviews, config, comments, runs);
             } catch (error) {
               await reporter?.reportOnce(`ready:${key}@${pull.head.sha}`, error, { service: 'github' });
               needs = ['readiness data'];
@@ -624,10 +588,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         for (const text of edits.changes) {
           updates.push({ repo, pull, kind: 'edited', text });
         }
-        if (config.watchReviewThreads && gh.graphql) {
-          const [owner, name] = repo.split('/');
-          const data = gh.graphql(reviewThreadsQuery, { owner, name, number: pull.number });
-          const threads = data?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+        if (config.watchReviewThreads && host.threads) {
+          const threads = host.threads(pull.number);
           const moved = reviewThreadChanges(threads, nextState.threadsSeen[key] ?? {});
           nextState.threadsSeen[key] = moved.next;
           for (const text of moved.changes) {
@@ -640,8 +602,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const checkCI = config.watchReviewCI && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull))) && !nextState.reviewCI[key]?.includes(pull.head.sha);
       const checkRuns = config.flagCancelledRuns && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)));
       if (!checkCI && !checkRuns && skipQueue) continue;
-      const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
-      const lastReviewed = lastReview(gh, repo, pull, me, reviews);
+      const reviews = host.reviews(pull.number);
+      const lastReviewed = lastReview(reviews, me);
       let blocker;
       let canHold = false;
       if (config.holdReviewRequests && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)))) {
@@ -652,7 +614,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (canHold) blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
       }
       let eyes;
-      const reactions = () => eyes ??= githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`));
+      const reactions = () => eyes ??= host.reactions(pull.number);
       if (checkCI) {
         try {
           const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
@@ -665,7 +627,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
               activeClaim(reactions(), me, now(), config.reviewClaimHours), at, { cacheMiss: false });
           }
           if (reviewing || released || followingClaim(nextState.ciClaims[key], pull.head.sha, now(), approvedSince)) {
-            const text = reviewedChecks(gh, repo, pull, headRuns());
+            const text = reviewedChecks(host, pull, headRuns());
             if (text) {
               if (!blocker && state.waitingCI?.[key] === pull.head.sha) updates.push({ repo, pull, kind: 'review', text });
               nextState.reviewCI[key] = [...(nextState.reviewCI[key] ?? []), pull.head.sha];
@@ -715,7 +677,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           diffCache.set(key, diff);
         }
       }
-      const { decision, changes, error } = reviewFor({ config, gh, repo, pull, me, previous: lastReviewed, diff });
+      const { decision, changes, error } = reviewFor({ config, host, repo, pull, me, previous: lastReviewed, diff });
       if (error) {
         await reportPolicyError(reporter, key, pull.head.sha, error);
         delete nextState.reviewInputs[key];
@@ -770,7 +732,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     }
     delete nextState.ownOpen[key];
     if (nextState.readiness) delete nextState.readiness[key];
-    const detail = gh(`repos/${own.repo}/pulls/${own.number}`)[0];
+    const detail = githubAdapter(gh, own.repo).request(own.number);
     if (detail?.state === 'closed') {
       closed.push({
         repo: own.repo,
@@ -1026,7 +988,7 @@ export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, e
 }
 
 export function verifyClaim(gh, me, repo, number) {
-  const pull = gh(`repos/${repo}/pulls/${number}`)[0];
+  const pull = githubAdapter(gh, repo).request(number, { fresh: true });
   if (!pull) {
     return `${repo}#${number} was not found`;
   }

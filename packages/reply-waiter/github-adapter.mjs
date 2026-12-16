@@ -1,0 +1,84 @@
+import { removalDetails } from './merge-queue.mjs';
+import { githubEyes } from './review-claims.mjs';
+import { checkRunsFor } from './review-poll.mjs';
+
+export const reviewThreadsQuery =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
+
+export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
+  repository(owner:$owner,name:$name) {
+    pullRequest(number:$number) {
+      state isDraft headRefOid reviewDecision
+      latestOpinionatedReviews(first:100,writersOnly:true) { nodes { state author { __typename login } } }
+      reviewRequests(first:100) { nodes { requestedReviewer { ... on Team { slug } } } }
+      commits(last:1) { nodes { commit {
+        oid statusCheckRollup { contexts(first:100, after:$after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on CheckRun { isRequired(pullRequestNumber:$number) status conclusion }
+            ... on StatusContext { isRequired(pullRequestNumber:$number) state }
+          }
+        } }
+      } } }
+    }
+  }
+}`;
+
+const statusQuery = `query($owner:String!, $name:String!, $sha:String!) {
+  repository(owner:$owner, name:$name) {
+    object(expression:$sha) { ... on Commit { statusCheckRollup { state } } }
+  }
+}`;
+
+function approvals(gh, owner, name, pull, detail) {
+  const sha = pull.head.sha;
+  const required = [];
+  const variables = { owner, name, number: pull.number };
+  let pr;
+  let head;
+  for (;;) {
+    const response = gh.graphql(readinessQuery, variables);
+    pr = response?.data?.repository?.pullRequest;
+    if (response?.errors?.length || !pr) throw new Error('Readiness unavailable');
+    head = pr.commits.nodes[0]?.commit;
+    if (pr.isDraft || pr.state !== 'OPEN' || pr.headRefOid !== sha || head?.oid !== sha || detail?.head?.sha !== sha) return null;
+    const contexts = head.statusCheckRollup?.contexts;
+    if (!contexts) break;
+    required.push(...contexts.nodes.filter(check => check.isRequired));
+    if (!contexts.pageInfo.hasNextPage) break;
+    const cursor = contexts.pageInfo.endCursor;
+    if (!cursor || cursor === variables.after) throw new Error('Missing readiness cursor');
+    variables.after = cursor;
+  }
+  return { pr, required };
+}
+
+export function githubAdapter(gh, repo) {
+  const [owner, name] = repo.split('/');
+  const root = `repos/${repo}`;
+  const pull = number => `${root}/pulls/${number}`;
+  const issue = number => `${root}/issues/${number}`;
+  const comparison = (from, to) => `${root}/compare/${from}...${to}`;
+  return {
+    openRequests: () => gh(`${root}/pulls?state=open&per_page=100`),
+    request: number => gh(pull(number))[0],
+    reviews: number => gh(`${pull(number)}/reviews?per_page=100`),
+    comments: number => gh(`${issue(number)}/comments?per_page=100`),
+    reviewComments: number => gh(`${pull(number)}/comments?per_page=100`),
+    timeline: number => gh(`${issue(number)}/timeline?per_page=100`),
+    reactions: number => githubEyes(gh(`${issue(number)}/reactions?content=eyes&per_page=100`)),
+    files: number => gh(`${pull(number)}/files?per_page=100`),
+    checks: sha => checkRunsFor(gh, repo, sha),
+    statuses: sha => gh(`${root}/commits/${sha}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context),
+    statusRollup: sha => gh.graphql(statusQuery, { owner, name, sha }),
+    approvals: (request, detail) => approvals(gh, owner, name, request, detail),
+    threads: gh.graphql && (number => gh.graphql(reviewThreadsQuery, { owner, name, number })?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? []),
+    removal: (request, event) => removalDetails(gh, repo, request, event),
+    compare(from, to) {
+      const url = comparison(from, to);
+      return gh.page ? gh.page(url) : gh(url)[0];
+    },
+    commits: (from, to) => gh(comparison(from, to)).flatMap(page => page.commits ?? []),
+    baseCommits: (base, to) => gh(comparison(encodeURIComponent(base), to) + '?per_page=100').flatMap(page => page.commits.map(item => item.sha)),
+  };
+}
