@@ -1,12 +1,13 @@
 # reply-waiter
 
-Hooks that bring a coding agent back when a person answers it:
+Claude Code and Codex can wake on [conversation replies](#tokens), [Amadan discussions](#amadan) and [messages from another session](#peer-messages-sessions-on-one-machine-talk-to-each-other). The separate [Living Spec kit](#living-spec-waiters) supports answers on both tools and task assignments on Claude Code.
 
-- **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion, GitLab, Amadan, Jira or Confluence.
-- **Codex:** waits at the end of the turn for that reply, then continues with it.
-- **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
-- **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
-- **Deploy status (Claude Code):** wakes the session when a deploy it started, by merging, pushing or running a deploy command, finishes or fails, on GitHub, GitLab, Vercel, Netlify, Fly.io, Render, Railway, Cloudflare Workers and Pages, Flux or Kargo. See [Deploy status](#deploy-status-deploys-a-session-started).
+These watchers default to Claude Code. [Opt in per watcher for Codex](#codex-watchers).
+
+- [GitHub](#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) reviews, feedback and CI
+- [Slack owner requests](#optional-slack-owner-requests) and [Amadan branches and assignments](#amadan)
+- [GlitchTip and Sentry issues](#glitchtip-and-sentry-errors-in-projects-you-work-on) and [deploy status](#deploy-status-deploys-a-session-started)
+- [Granola meeting notes](#granola-meeting-notes-that-match-your-filters)
 
 With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
@@ -118,13 +119,13 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 | `amadan discuss reply <ns>/<repo> <id> …` | that discussion |
 | `amadan discuss new <ns>/<repo> …` | the new discussion |
 | `amadan discuss verdict <ns>/<repo> <id> pending` (asking for another look) | that review |
-| `amadan branch review-request <ns>/<repo> <branch> …` | the new review discussion in Codex, or all discussions, verdicts and CI on the branch in Claude Code |
+| `amadan branch review-request <ns>/<repo> <branch> …` | the review discussion, plus branch discussions, verdicts and CI when the watcher is enabled |
 
 The hook starts a watch when the CLI confirms the post (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`). Reading a discussion with `amadan discuss show` does not start a watch. Amadan's separate `amadan pr reply` threads are not covered.
 
 Codex delivers new replies together at the end of the turn or through [queue mode](#queue-mode-opt-in). A post tagged with the same agent session ID cannot wake that session.
 
-**Claude Code** also watches branch activity and offers an optional inbox. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
+For [Codex branch and inbox updates](#codex-watchers), create `~/.config/reply-waiter/amadan.json` with `{"agents":["claude","codex"]}`. Set `REPLY_WAITER_AMADAN_INBOX` for assignments. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
 
 - A reply in a watched discussion, or a new reply or discussion on a watched branch (`reply`). Tasks are discussions too, but a new task is not a reply.
 - A review verdict on the branch, approved or changes requested (`feedback`).
@@ -172,7 +173,9 @@ The agent posts through a Slack MCP tool that sends, posts or replies (scheduled
 
 #### Optional Slack owner requests
 
-To send requests without first posting from an agent, enable `slack-watcher.mjs` in the `Stop` hooks from `settings.example.json`. Run `npx @dylans/reply-waiter install` to copy the hook files. Copy `slack.example.json` to `~/.config/reply-waiter/slack.json` and replace the example IDs and folders. Without a configuration and a token the watcher exits.
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/slack.json`.
+
+For Claude Code, enable `slack-watcher.mjs` under `Stop` in `settings.example.json`. Copy `slack.example.json` to `~/.config/reply-waiter/slack.json` and replace the example IDs and folders. Without a configuration and a token the watcher exits.
 
 Use a Slack app **user token** for your own account. Store it in the Keychain service `reply-waiter-slack` or set `SLACK_TOKEN` in the hook environment. The watcher checks your ID with [auth.test](https://docs.slack.dev/reference/methods/auth.test/). The watcher never posts, reacts or downloads files.
 
@@ -284,6 +287,27 @@ By default the Codex version waits at the end of the turn:
 - While it waits, the session looks busy. Interrupt it to type something else; the next turn's end waits again.
 - It waits up to 55 minutes per turn end (`REPLY_WAITER_CODEX_WAIT_SECONDS`, default 3300), under the hook's 3600-second timeout. A thread is dropped a day after the comment.
 
+### Codex watchers
+
+Choose the agents separately in each file under `~/.config/reply-waiter/`. For example, this `github.json` lets both tools watch one repository.
+
+```json
+{
+  "agents": ["claude", "codex"],
+  "repos": ["example/app"]
+}
+```
+
+Use `["codex"]` for Codex alone, `["claude"]` for Claude Code alone (the default), or `[]` to pause a watcher. Keep the other settings and credentials for each service. Thread replies and peer messages work independently.
+
+1. Run `npx @dylans/reply-waiter@latest install --codex --dry-run`. Check the names after `stop` and `post`. Only watchers that record tool activity need `post`.
+2. Run the same command without `--dry-run`. For an existing profile, update the two commands in place, including their watcher lists. Keep a single `Stop` hook and a single `PostToolUse` hook for reply-waiter. The installer leaves existing JSON intact.
+3. Review the commands in `/hooks`. When enabling both tools, update the [Claude Code hooks](#install-for-claude-code) too. Keep the same state directory for both. Repeat the preview when adding a watcher.
+
+On the same machine, the tools share poll locks, cursors, claims and mailboxes. Existing state needs no conversion. PR and MR updates follow the session that opened the request. A push can transfer a watched branch. Deploy results go to the session that started the deploy. For other events, one session wins the poll or claim and applies any project or folder routing. Reminders follow the existing watcher settings.
+
+`Stop` waits even without a pending thread when a watcher is active. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode-opt-in) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
+
 ### Queue mode (opt-in)
 
 Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
@@ -321,7 +345,9 @@ Run the matching command from the kit and follow its hook setup instructions.
 
 ## GitHub: feedback on your PRs and PRs to review
 
-`github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/github.json`.
+
+`github-watcher.mjs` checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
 - someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
 - one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
@@ -352,7 +378,7 @@ Several sessions often work in one repository at once. Each of your pull request
 - `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. A `git push` of the pull request's branch from another session moves the claim too. The session that loses a claim is told.
 - Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
 
-GitHub routing is Claude Code only for now; the Codex hooks don't watch GitHub.
+Both tools share the same routing records when enabled.
 
 ### Scope
 
@@ -422,6 +448,7 @@ Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/
 | `readyReviewerGraceSeconds` | integer | 300 | GitHub | Seconds to allow for a delayed summary after the check finishes. |
 | `readyReviewer` | string | null | GitHub | Reviewer whose summary must pass for readiness. |
 | `ignoreReviewers` | array | [] | GitHub, GitLab | Reviewers whose change requests cannot hold reminders. |
+| `agents` | array | ["claude"] | GitHub, GitLab | Enable this watcher for `claude`, `codex` or both. See [Codex watchers](#codex-watchers). |
 | `repos` | array | [] | GitHub | Watch owner/name repositories. An empty list falls back to your profile. |
 | `projects` | array | [] | GitLab | Each project needs a project path and a session folder. See [GitLab setup](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on). |
 | `projects[].host` | string | "gitlab.com" | GitLab | GitLab server for this project. |
@@ -449,7 +476,7 @@ The GitHub Stop hook in `settings.example.json` reads these options from `github
 
 Quiet hours discard the tab for that commit. Reminders cannot reopen it. The watcher skips CI and muted or batched reviews. If the PR is already claimed or handled, the watcher skips the tab for that commit, even after the claim expires. Opening a page never claims, comments on, approves or marks a PR reviewed. The watcher uses `open` on macOS, `xdg-open` on Linux and the Windows URL handler. If the browser command fails, the hook reports the error once through the configured error reporter and keeps the review link in the notification.
 
-Then [install the Claude Code hooks](#install-for-claude-code) and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+For Claude Code, [install the Claude Code hooks](#install-for-claude-code) and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 If you reviewed a GitHub pull request and have nothing to post, mark its current head as handled. Reminders resume on the next push. Replace `acme/app#123` and the example SHA with the pull request and commit you checked.
 
@@ -565,7 +592,9 @@ Queued policy decisions stay in the local mailbox. Before delivery the watcher c
 
 ## Granola: meeting notes that match your filters
 
-`granola-watcher.mjs` is not a reply waiter: nobody replies in Granola. It runs in the background after each turn, like the GitHub watcher, and every 5 minutes reads the notes Granola updated since its last look. It wakes the session when a new note matches one of your filters:
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/granola.json`.
+
+`granola-watcher.mjs` checks for updated notes every five minutes. It wakes the session when a new note matches one of your filters:
 
 - `titles`: words in the note or calendar event title;
 - `people`: a name or email of an attendee, invitee or the organizer;
@@ -592,7 +621,7 @@ Copy `granola.example.json` to `~/.config/reply-waiter/granola.json` and edit th
 security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Then copy `granola-watcher.mjs` with the same files as the Sentry watcher (below) to `~/.claude/hooks/` and add its `Stop` entry from `settings.example.json`. Granola's API is in beta, so field names may change.
+For Claude Code, [install the hooks](#install-for-claude-code) and enable the `Stop` entry for `granola-watcher.mjs` in `settings.example.json`. Granola's API is in beta, so field names may change.
 
 ## Peer messages: sessions on one machine talk to each other
 
@@ -649,7 +678,9 @@ Off until you give it a DSN. Then a hook that crashes, or a poll that fails for 
 
 ## GlitchTip and Sentry: errors in projects you work on
 
-`sentry-watcher.mjs` watches GlitchTip or Sentry projects and wakes the session working on a project when one of its issues needs a look, so that session can read the stack and fix it. It runs in the background after each turn, like the GitHub watcher. One watcher per machine reads every project and hands each issue to the right session.
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/sentry.json`. Codex uses polling even when Claude Code waits for a Wake server signal.
+
+`sentry-watcher.mjs` watches GlitchTip or Sentry projects and wakes the session working on a project when one of its issues needs a look, so that session can read the stack and fix it. One watcher per machine reads every project and hands each issue to the right session.
 
 What wakes a session, each on by default and switched off with `false` under `events`:
 
@@ -671,11 +702,13 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `watcher-defaults.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+For Claude Code, [install the hooks](#install-for-claude-code) and enable the `Stop` entry for `sentry-watcher.mjs` in `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## GitLab: merge requests, issues and pipelines in projects you work on
 
-`gitlab-watcher.mjs` watches GitLab projects and wakes the session working on one when something there needs it. It runs in the background after each turn, like the GitHub watcher. One watcher per machine reads every project and hands each update to the right session.
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/gitlab.json`. The post hook records the MR URL printed by `glab mr create`.
+
+`gitlab-watcher.mjs` watches GitLab projects and wakes the session working on one when something there needs it. One watcher per machine reads every project and hands each update to the right session.
 
 What wakes a session, each on by default and switched off with `false` under `events`:
 
@@ -694,7 +727,7 @@ See the [watcher settings](#github-and-gitlab-watcher-settings). Copy `gitlab.ex
 
 To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
 
-Then copy `gitlab-watcher.mjs`, `gitlab-review.mjs` and `review-policy.mjs` with the same files as the Sentry watcher to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`.
+For Claude Code, [install the hooks](#install-for-claude-code) and enable the `Stop` entry for `gitlab-watcher.mjs` in `settings.example.json`.
 
 ### Choosing GitLab reviews
 
@@ -724,6 +757,8 @@ Use the [GitHub rule syntax](#choosing-what-to-review) with these GitLab conditi
 `review` asks the agent to review the current head, `notify` leaves it to a human, `queue` batches it and `ignore` skips it. The watcher only reads GitLab. Invalid rules or unavailable required data fall back to ordinary events. The dry run shows matched decisions for delivered events and reports errors.
 
 ## Deploy status: deploys a session started
+
+For [Codex](#codex-watchers), add `"agents": ["claude", "codex"]` to `~/.config/reply-waiter/deploy.json`.
 
 `deploy-watcher.mjs` wakes the session when a deploy it started finishes or fails, with a line such as `dev deploy of 1a2b3c4 failed: health check timed out (Vercel, https://…)`. It has two hook entries in `settings.example.json`: a `post` entry under `PostToolUse` that notes deploys from shell commands, and a `Stop` entry that waits for them.
 
@@ -798,7 +833,7 @@ Without a credential, the deploy isn't watched and the session is told once how 
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that started it. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 
-Then copy `deploy-watcher.mjs`, `deploy-commands.mjs`, `deploy-providers.mjs`, `reply-waiter.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add both entries from `settings.example.json`. Nothing is ever written to a provider or a cluster.
+For Claude Code, [install the hooks](#install-for-claude-code) and enable both deploy entries in `settings.example.json`. Nothing is ever written to a provider or a cluster.
 
 ## Updating the hooks
 
@@ -827,6 +862,7 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 
 ## Not checked yet
 
+- Codex watcher delivery and routing across both tools have fixture coverage. Live checks against the services are still pending.
 - Linear and Notion still need a live check that a person's reply wakes the waiting session.
 - Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.

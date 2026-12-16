@@ -8,7 +8,7 @@ Claude Code and Codex:
 - **Other sessions**: [peer messages](packages/reply-waiter/README.md#peer-messages-sessions-on-one-machine-talk-to-each-other) between Claude Code and Codex on one machine
 - **Living Spec**: [answers to agent questions](packages/reply-waiter/README.md#living-spec-waiters), through its separate write-back kit
 
-Claude Code only:
+These watchers run in Claude Code by default. [Enable individual watchers for Codex](packages/reply-waiter/README.md#codex-watchers) in their configuration files.
 
 - **Reviews**: [GitHub](packages/reply-waiter/README.md#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](packages/reply-waiter/README.md#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) feedback, PRs to review and CI
 - **Requests**: your own messages in chosen [Slack channels](packages/reply-waiter/README.md#optional-slack-owner-requests), and [Amadan](packages/reply-waiter/README.md#amadan) branches and assignments
@@ -40,7 +40,7 @@ npx @dylans/reply-waiter@latest install --codex
 
 Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
-See [Codex delivery modes](packages/reply-waiter/README.md#codex).
+To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to each [watcher configuration](packages/reply-waiter/README.md#codex-watchers) you want. Run the installer with `--codex --dry-run` to see the selected watchers and [choose a delivery mode](packages/reply-waiter/README.md#codex).
 
 ## In action
 
@@ -89,16 +89,17 @@ flowchart TD
     R -->|Now| A["Claude Code asyncRewake"]
     R -->|Pending or batched| M["Session mailbox"]
     M --> A
-    X["Codex"] -->|PostToolUse| F["Save the thread for this session"]
-    F -->|Default| B["Stop polls for a reply<br/>and continues the turn"]
-    F -->|Queue mode| Q["A worker polls and runs<br/>codex queue for this session"]
+    X["Codex"] -->|PostToolUse| T
+    X -->|Enabled watchers| W
+    M -->|Codex Stop| B["Continue the turn"]
+    M -->|Codex queue| Q["Queue a message for the owner"]
 ```
 
-Claude Code and Codex follow replies when an agent posts with the Amadan CLI. For a branch review request, Codex follows the review discussion. Claude Code also watches the branch and can check the [Amadan inbox](packages/reply-waiter/README.md#amadan).
+Both tools follow replies to Amadan discussions. The [Amadan watcher](packages/reply-waiter/README.md#amadan) adds branch activity and an optional assignment inbox.
 
-Claude Code starts watchers at `Stop`. Slack can watch for requests from a configured owner. A deploy belongs to the session that started it, while Granola looks up a live session in a configured folder.
+Watchers share locks and cursors on one machine. Updates go to the session that opened a pull or merge request, pushed a watched branch or started a deploy. For unowned events, one eligible session gets the wake. Folder filters still apply.
 
-Codex shares the wake engine's state files and worker locks. Its default `Stop` hook waits for a thread reply and returns a block decision to continue the turn. In [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in), the turn can end while the worker waits.
+Codex can hold the turn open at `Stop` or deliver through [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in) after the turn ends.
 
 ### How a review poll works
 
@@ -162,7 +163,7 @@ Work in `packages/reply-waiter`. [Review CI](packages/reply-waiter/review-ci.mjs
 1. Expose the required reads in each supported host adapter and declare them in `capabilities`. A missing capability skips the feature. An empty result means the read succeeded.
 2. Put `poll(ctx)` in a feature module. Declare `requires` and any `setting` or `enabled` condition. Register it in `review-features.mjs` and have the watcher call it and apply its result.
 3. Include the module in `cli.mjs` and the `files` list in `package.json` so the installer copies it from the published package.
-4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and README table. Amadan uses environment variables.
+4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and README table. Amadan selects agents in `amadan.json` and uses environment variables for its other options.
 5. Add a fixture in `test/poll-parity.test.mjs` for each affected host. Check the notices, saved state and API calls across polls and a restart. Run `npm test` from the repository root. It also checks generated settings and unused exports.
 
 ## Releasing

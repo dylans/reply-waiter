@@ -3,13 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordsToolUse, watcherNames, watches } from './watcher-runtime.mjs';
 import { isMainModule } from './wake-engine/index.mjs';
 import { reviewUsage, runReview } from './review-claims.mjs';
 import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
 
 const usage = 'usage: reply-waiter install [--codex] [--dir <path>] [--dry-run]';
 
@@ -49,12 +50,21 @@ export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, c
   const placeholder = codex ? '$HOME/.codex/hooks' : '$HOME/.claude/hooks';
   const standard = codex ? path.join(home, '.codex', 'hooks') : defaultHooksDir(home);
   const where = dir === standard ? placeholder : JSON.stringify(quotedForShell).slice(1, -1);
-  return example.replaceAll(placeholder, () => where).trim();
+  const settings = example.replaceAll(placeholder, () => where).trim();
+  if (!codex) return settings;
+  const enabled = watcherNames.filter(name => watches(name, 'codex', home));
+  if (!enabled.length) return settings;
+  const config = JSON.parse(settings);
+  for (const event of ['Stop', 'PostToolUse']) {
+    const names = event === 'Stop' ? enabled : enabled.filter(recordsToolUse);
+    if (names.length) config.hooks[event][0].hooks[0].command += ' ' + names.join(' ');
+  }
+  return JSON.stringify(config, null, 2);
 }
 
 export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, configFile }) {
   const files = [...hookFiles, ...engineFiles(from)];
-  if (codex) files.push('codex-reply-waiter.mjs');
+  if (codex) files.push('codex-reply-waiter.mjs', 'codex-watchers.mjs');
   const settings = settingsSnippet(dir, { home, from, codex });
   if (!dryRun) {
     fs.mkdirSync(path.join(dir, 'wake-engine'), { recursive: true });

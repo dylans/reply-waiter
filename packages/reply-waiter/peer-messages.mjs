@@ -8,6 +8,7 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile } from './presets.mjs';
 import {
   claimLock,
+  withFileLock as locked,
   exitWhenCodeChanges,
   isLive,
   isMainModule,
@@ -26,7 +27,6 @@ const defaultLimits = { hourly: 6, daily: 24 };
 const hourMs = 60 * 60 * 1000;
 const dayMs = 24 * hourMs;
 const keptReceived = 50;
-const lockWaitMs = 5000;
 
 export const sendUsage = 'usage: reply-waiter send --to <folder|session-id|name> [--from-session <id>] [--ack] [--dry-run] "<message>"';
 
@@ -40,25 +40,6 @@ const limitsFrom = (env = process.env) => ({
 });
 
 const listOf = value => (Array.isArray(value) ? value : []);
-
-const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-const locked = (target, change) => {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const lock = `${target}.lock`;
-  const giveUpAt = Date.now() + lockWaitMs;
-  while (!claimLock(lock)) {
-    if (Date.now() > giveUpAt) {
-      throw new Error(`Another process holds ${lock}.`);
-    }
-    sleepSync(10);
-  }
-  try {
-    return change();
-  } finally {
-    releaseLock(lock);
-  }
-};
 
 const pairKey = (from, to) => `${from}>${to}`;
 

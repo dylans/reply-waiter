@@ -3,7 +3,8 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
@@ -17,7 +18,7 @@ import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
-  unreadAfterMs, wakeSession,
+  unreadAfterMs,
 } from './wake-engine/index.mjs';
 
 const eventKinds = Object.keys(defaults.events);
@@ -49,6 +50,7 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? defaults.ignoreAuthors).map(name => String(name).toLowerCase()),
+    trackOwners: Array.isArray(config.agents) && config.agents.includes('codex'),
     events: Object.fromEntries(eventKinds.map(kind => [kind, (chosen[kind] ?? defaults.events[kind]) !== false])),
     pollSeconds: config.pollSeconds ?? defaults.pollSeconds,
   };
@@ -110,6 +112,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const before = known[id];
     if (project.mineOnly && !isMine(request, me)) continue;
     const ref = requestRef(project, request);
+    if (settings.trackOwners && request.source_branch && request.source_project_id === request.target_project_id) ref.branch = request.source_branch;
     const authoredByMe = request.author?.username === me;
     const draft = isDraft(request);
     const ignoredAuthor = ignored(request.author);
@@ -328,7 +331,9 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
     }
   }
   recordOff(store.dir, off.map(digestEntry), now);
-  const { routed, unrouted } = routeEvents({ events: kept, projects: config.projects, sessions: store.sessions(), now });
+  const sessions = store.sessions();
+  const ownerOf = config.trackOwners ? event => watcherOwner(store.dir, 'gitlab', event, sessions, now) : undefined;
+  const { routed, unrouted } = routeEvents({ events: kept, projects: config.projects, sessions, now, ownerOf });
   recordOff(store.dir, unrouted.map(digestEntry), now);
   let own = [];
   for (const [target, share] of routed) {
@@ -381,6 +386,7 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'dry-run') {
 }
 
 if (isMainModule(import.meta.url)) {
+  if (!watches('gitlab')) process.exit(0);
   const reporter = errorReporter({ hook: 'gitlab-watcher' });
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
@@ -393,10 +399,10 @@ if (isMainModule(import.meta.url)) {
   const profile = readProfile();
   const store = gitlabStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
-  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const waiting = [...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
   if (waiting.length > 0) {
-    wakeSession(wakeWithHint(waiting, profile));
+    wakeWatcher(wakeWithHint(waiting, profile));
   }
   const lock = path.join(stateDir(), 'gitlab-watcher.lock');
   if (!claimLock(lock)) {
@@ -423,9 +429,10 @@ if (isMainModule(import.meta.url)) {
         const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
         if (message) {
           releaseLock(lock);
-          wakeSession(message);
+          wakeWatcher(message);
         }
       }
+      if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }
   } finally {

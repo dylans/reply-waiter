@@ -3,10 +3,11 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { stateDir, giveUpAfterMs } from './watcher-runtime.mjs';
+import { rememberOwner } from './watcher-ownership.mjs';
+import { stateDir, giveUpAfterMs, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
-  adoptWatches, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
+  adoptWatches, branchOwner, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
   takeOverdue, threadStore,
 } from './thread-routing.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
@@ -16,6 +17,7 @@ import { atlassianComment, atlassianCredential, atlassianService, confluenceRepl
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
+import { fingerprint } from './amadan-adapter.mjs';
 import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
 import { claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
@@ -643,10 +645,11 @@ function replyBatchBody(replies) {
   }).join('\n\n');
 }
 
-export function firstReply(replies, thread, agentCommentIds) {
+export function firstReply(replies, thread, agentCommentIds, accept = () => true) {
   const postedAt = Date.parse(thread.postedAt);
   const incoming = replies
     .filter(reply => !reply.byApp && Date.parse(reply.createdAt) > postedAt && !agentCommentIds.some(id => sameId(id, reply.id)))
+    .filter(accept)
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   if (!incoming.length) return null;
   const first = incoming[0];
@@ -1079,14 +1082,20 @@ export async function runThreadHook({
   if (heldForTurn.length > 0) {
     return delivered(heldForTurn, false);
   }
-  const overdue = takeOverdue(store, { session, now: now() });
+  const overdue = codexPoll ? { handed: [] } : takeOverdue(store, { session, now: now() });
   if (overdue.handed.length > 0) {
     return delivered(overdue.handed, true);
   }
   const own = thread ? startWatch(store, { session, thread, now: now(), pid }) : null;
-  const adopted = adoptWatches(store, { session, now: now(), pid, canPoll: service => Boolean(credential(service)), holding: own ? [own.id] : [] });
-  const watches = [own, ...adopted].filter(Boolean);
-  if (watches.length === 0) {
+  const canPoll = (service, watch) => {
+    const standing = service === 'amadan' && (watch.thread.branch || watch.thread.inbox);
+    if (codexPoll && (!standing || (watch.thread.inbox && watch.session !== session))) return false;
+    if (standing && !watches('amadan')) return false;
+    return Boolean(credential(service));
+  };
+  const adopted = adoptWatches(store, { session, now: now(), pid, canPoll, holding: own ? [own.id] : [] });
+  const activeWatches = [own, ...adopted].filter(Boolean);
+  if (activeWatches.length === 0) {
     return null;
   }
   const eventSources = {
@@ -1107,6 +1116,8 @@ export async function runThreadHook({
     const wakeNow = [];
     for (const event of found.events) {
       if (event.claim && !claimDecision(store.markers, 'amadan-' + event.claim)) continue;
+      if (service === 'amadan' && event.kind === 'feedback' && !event.claim && watches('amadan', 'codex') &&
+          !claimDecision(store.markers, 'amadan-' + fingerprint([key, event.id]))) continue;
       if (event.head && !claimDecision(store.markers, `${service}-${event.kind}-${key}-${event.head}`)) {
         continue;
       }
@@ -1124,18 +1135,27 @@ export async function runThreadHook({
   };
   const poll = async watch => {
     try {
+      const owner = branchOwner(store, watch, now());
+      if (owner && owner !== session) return { moved: true };
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
       const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
-      const reply = firstReply(activity.replies, watch.thread, ids);
+      if (owner && branchOwner(store, watch, now()) !== session) return { moved: true };
+      let alreadyDelivered = false;
+      const reply = firstReply(activity.replies, watch.thread, ids, item => {
+        if (!owner || claimDecision(store.markers, 'amadan-' + fingerprint([key, item.id]))) return true;
+        alreadyDelivered = true;
+        return false;
+      });
       if (reply && !activity.events?.length) return { reply };
       const outcome = watch.thread.service in eventSources ? followEvents(watch, activity) : null;
       if (key && activity.snapshot && JSON.stringify(activity.snapshot) !== JSON.stringify(previous)) {
         store.json.writeJson('amadan-snapshot', key, activity.snapshot);
       }
       if (reply) return { events: [reply, ...(outcome?.events ?? [])], terminal: true };
-      return activity.terminal ? { events: [], ...outcome, terminal: true } : outcome;
+      if (alreadyDelivered && !outcome) return 'lost';
+      return activity.terminal || alreadyDelivered ? { events: [], ...outcome, terminal: true } : outcome;
     } catch (error) {
       if (lostAccess(error)) {
         return 'lost';
@@ -1145,7 +1165,7 @@ export async function runThreadHook({
     }
   };
   const found = await nextThreadEvent({
-    watches,
+    watches: activeWatches,
     poll,
     pause,
     pollMs,
@@ -1155,6 +1175,7 @@ export async function runThreadHook({
       if (due.length > 0) {
         return { due };
       }
+      if (schedulePoll(pollMs)) return { due: [] };
       const { handed } = takeOverdue(store, { session, now: now() });
       return handed.length > 0 ? { handed } : null;
     },
@@ -1164,6 +1185,10 @@ export async function runThreadHook({
     return null;
   }
   found.others.forEach(watch => letGo(store, watch, pid));
+  if (found.moved) {
+    letGo(store, found.watch, pid);
+    return null;
+  }
   if (found.due) {
     return delivered(found.due, false);
   }
@@ -1201,8 +1226,11 @@ if (isMainModule(import.meta.url)) {
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
-  const inbox = input.hook_event_name === 'Stop' && process.env.REPLY_WAITER_AMADAN_INBOX;
+  if (codexPoll && !watches('amadan')) process.exit(0);
+  if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude');
+  const inbox = input.hook_event_name === 'Stop' && watches('amadan') && process.env.REPLY_WAITER_AMADAN_INBOX;
   const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input);
+  if (thread?.service === 'amadan' && thread.branch && !watches('amadan')) thread.branch = null;
   const sessionId = input.session_id ?? 'session';
   const store = threadStore(stateDir());
   markSeen(store, sessionId, Date.now());
@@ -1258,7 +1286,7 @@ if (isMainModule(import.meta.url)) {
   }
   if (thread && !serviceCredential(thread.service)) {
     if (claimNotice(sessionId, thread.service)) {
-      wakeSession(missingKeyNotice(thread.service));
+      wakeWatcher(missingKeyNotice(thread.service));
     }
     process.exit(0);
   }
@@ -1285,6 +1313,7 @@ if (isMainModule(import.meta.url)) {
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {
-    wakeSession(outcome.message);
+    if (codexPoll) markSeen(store, sessionId, Date.now());
+    wakeWatcher(outcome.message);
   }
 }

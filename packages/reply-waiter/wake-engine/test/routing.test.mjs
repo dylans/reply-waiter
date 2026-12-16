@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -16,6 +18,7 @@ import {
   touchSession,
 } from '../index.mjs';
 
+const run = promisify(execFile);
 const freshBox = () =>
   mailbox({ files: stateFiles({ dir: fs.mkdtempSync(path.join(os.tmpdir(), 'wake-engine-')), pattern: 'box-{kind}-{id}.json' }), fields: ['items', 'notes'] });
 
@@ -117,4 +120,22 @@ test('folder matching includes descendants of the filesystem root and excludes s
   assert.equal(insideFolder(project, project), true);
   assert.equal(insideFolder(path.join(root, 'application'), project), false);
   assert.equal(insideFolder(path.join(project, '..', 'elsewhere'), project), false);
+});
+
+test('concurrent additions and competing mailbox readers deliver each item once', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailbox-workers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const worker = command => run(process.execPath, ['--input-type=module', '-e', [
+    "import { mailbox, stateFiles } from './index.mjs';",
+    "const files = stateFiles({ dir: process.argv[1], pattern: 'box-{kind}-{id}.json' });",
+    'const box = mailbox({ files });',
+    command,
+  ].join('\n'), dir], { cwd: path.resolve(import.meta.dirname, '..') });
+  await Promise.all(['a', 'b'].map(source => worker(
+    "for (let n = 0; n < 30; n++) box.add('pending', 'owner', { items: [{ id: '" + source + "' + n }] });",
+  )));
+  const reads = await Promise.all(['a', 'b'].map(() => worker("console.log(JSON.stringify(box.take('pending', 'owner')?.items ?? []));")));
+  const ids = reads.flatMap(({ stdout }) => JSON.parse(stdout)).map(item => item.id);
+  assert.equal(ids.length, 60);
+  assert.equal(new Set(ids).size, 60);
 });

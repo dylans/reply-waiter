@@ -16,6 +16,9 @@
   "readyReviewerCheck": null,
   "readyReviewerGraceSeconds": 300,
   "readyReviewer": "review-bot[bot]",
+  "agents": [
+    "claude"
+  ],
   "repos": [
     "your-org/your-repo"
   ],

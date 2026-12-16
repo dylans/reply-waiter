@@ -5,10 +5,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { watcherOwner } from './watcher-ownership.mjs';
 import { parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
-import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -250,11 +251,7 @@ const stateFile = () => path.join(stateDir(), `${stateName}.json`);
 
 const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedHeads: {} });
 
-const writeState = state => {
-  const file = stateFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(state, null, 2));
-};
+const writeState = state => writeJsonFile(stateFile(), state);
 
 export function explainReview(target, { profile = readProfile(), config = readConfig(configPath('github'), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:changes|files)?)?$/.exec(target);
@@ -688,10 +685,12 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     })),
     now,
   );
-  const shares = routeResult(kept, { claims, sessions, starter: session, now, scope });
-  store.saveClaims(
-    expireClaims(claims, { closedKeys: result.closed.map(({ repo, pull }) => pullKey(repo, pull.number)), sessions, now }),
-  );
+  const ownerOf = watches('github', 'codex')
+    ? (repo, branch) => watcherOwner(store.dir, 'github', { project: 'github.com/' + repo, branch }, sessions, now)
+    : undefined;
+  const shares = routeResult(kept, { claims, sessions, starter: session, now, scope, ownerOf });
+  const closedKeys = result.closed.map(({ repo, pull }) => pullKey(repo, pull.number));
+  withFileLock(store.claimsFile, () => store.saveClaims(expireClaims(store.claims(), { closedKeys, sessions, now })));
   let own = emptyShare();
   const sent = [];
   for (const [target, share] of shares) {
@@ -722,6 +721,7 @@ export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, e
     if (share) {
       return share;
     }
+    if (schedulePoll(everyMs)) return null;
     await pause(everyMs);
   }
   return null;
@@ -742,6 +742,7 @@ const runsAsScript = isMainModule(import.meta.url);
 const repoOfFolder = folders => cwd => sessionRepo(cwd) ?? folderRepo(cwd, folders);
 
 if (runsAsScript && process.argv[2] === 'post') {
+  if (!watches('github')) process.exit(0);
   const input = readHookInput();
   if (shellTools.test(input.tool_name ?? '')) {
     recordToolUse(input, {
@@ -772,8 +773,11 @@ if (runsAsScript && process.argv[2] === 'claim') {
   if (flag === '--session' && sessionArg) {
     const store = routingStore(stateDir());
     const key = pullKey(repo, Number(number));
-    const result = applyClaim(store.claims(), { key, session: sessionArg, branch: null, at: new Date().toISOString() });
-    store.saveClaims(result.claims);
+    const result = withFileLock(store.claimsFile, () => {
+      const claim = applyClaim(store.claims(), { key, session: sessionArg, branch: null, at: new Date().toISOString() });
+      store.saveClaims(claim.claims);
+      return claim;
+    });
     if (result.displaced) {
       store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, sessionArg)] });
     }
@@ -830,6 +834,7 @@ if (runsAsScript && process.argv[2] === 'handled') {
 }
 
 if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bind', 'unbind'].includes(process.argv[2])) {
+  if (!watches('github')) process.exit(0);
   const reporter = errorReporter({ hook: 'github-watcher' });
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
@@ -848,13 +853,13 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   const config = { ...found, repos };
   const session = input.session_id ?? 'session';
   const store = routingStore(stateDir());
-  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
+  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
   const waiting = mergeShares(store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
   if (waiting.toReview.some(entry => entry.decision)) {
     await refreshReviews(waiting, { config: found, profile, reporter });
   }
   if (!isEmptyShare(waiting)) {
-    wakeSession(wakeMessage(waiting, config));
+    wakeWatcher(wakeMessage(waiting, config));
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
@@ -868,7 +873,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
       const share = await waitForOwn({ store, session, giveUpAt: Date.now() + giveUpAfterMs });
       if (share) {
         releaseLock(own);
-        wakeSession(wakeMessage(share, config));
+        wakeWatcher(wakeMessage(share, config));
       }
     } finally {
       releaseLock(own);
@@ -897,9 +902,10 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
         if (message && !repeated) {
           releaseLock(lock);
-          wakeSession(message);
+          wakeWatcher(message);
         }
       }
+      if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }
   } finally {

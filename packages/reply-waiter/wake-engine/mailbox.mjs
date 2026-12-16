@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { withFileLock } from './lock.mjs';
 import { readJsonFile, writeJsonFile } from './state.mjs';
 import { unreadAfterMs } from './takeover.mjs';
 import { ageOf } from './time.mjs';
@@ -30,18 +31,25 @@ export function mailbox({ files, fields = ['items'] }) {
   const shape = shareShape(fields);
   const take = (kind, session) => {
     const file = files.fileFor(kind, session);
-    const share = readJsonFile(file, null);
-    fs.rmSync(file, { force: true });
-    return share && !shape.isEmpty(share) ? shape.merge(share) : null;
+    if (!fs.existsSync(file)) return null;
+    return withFileLock(file, () => {
+      const share = readJsonFile(file, null);
+      fs.rmSync(file, { force: true });
+      return share && !shape.isEmpty(share) ? shape.merge(share) : null;
+    });
   };
   const add = (kind, session, share, at = new Date().toISOString()) => {
     if (shape.isEmpty(share)) {
       return;
     }
     const file = files.fileFor(kind, session);
-    writeJsonFile(file, { ...shape.merge(readJsonFile(file, shape.empty()), shape.stamp(share, at)), session });
+    withFileLock(file, () => {
+      writeJsonFile(file, { ...shape.merge(readJsonFile(file, shape.empty()), shape.stamp(share, at)), session });
+    });
   };
-  const takeFrom = (file, keep, decide = () => true) => {
+  const takeFrom = (file, keep, decide = () => true) =>
+    fs.existsSync(file) ? withFileLock(file, () => partition(file, keep, decide)) : shape.empty();
+  const partition = (file, keep, decide) => {
     const stored = readJsonFile(file, null);
     if (!stored) {
       return shape.empty();

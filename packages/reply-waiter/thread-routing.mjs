@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { watcherOwner } from './watcher-ownership.mjs';
+import { watches } from './watcher-runtime.mjs';
 import {
   ageOf,
   claimDecision,
@@ -51,16 +53,26 @@ export function endWatch(store, watch, pid = process.pid) {
 
 export const letGo = (store, watch, pid = process.pid) => store.locks.releaseLock('wait', watch.id, pid);
 
+export function branchOwner(store, watch, now) {
+  const { hub, repo, branch, service } = watch.thread;
+  if (!branch || service !== 'amadan' || !watches('amadan', 'codex')) return null;
+  const project = hub.replace(/^https?:\/\//, '') + '/' + repo;
+  return watcherOwner(store.dir, 'amadan', { project, branch }, {}, now) ?? watch.session;
+}
+
 export function adoptWatches(store, { session, now, pid = process.pid, canPoll = () => true, holding = [], quietAfterMs = unreadAfterMs }) {
   const held = new Set(holding);
   const adopted = [];
   const ownerAway = owner => owner === session || ageOf(store.json.readSince(owner, 0, 'seen'), now) > quietAfterMs;
   for (const file of store.json.filesOf('watch')) {
     const watch = readJsonFile(file, null);
-    if (!watch?.id || !watch.thread || held.has(watch.id) || !ownerAway(watch.session) || !store.locks.claimLock('wait', watch.id, pid)) {
+    if (!watch?.id || !watch.thread || held.has(watch.id)) continue;
+    const owner = branchOwner(store, watch, now);
+    if (owner ? owner !== session : !ownerAway(watch.session)) continue;
+    if (!store.locks.claimLock('wait', watch.id, pid)) {
       continue;
     }
-    if (canPoll(watch.thread.service)) {
+    if (canPoll(watch.thread.service, watch)) {
       adopted.push(watch);
     } else {
       letGo(store, watch, pid);
