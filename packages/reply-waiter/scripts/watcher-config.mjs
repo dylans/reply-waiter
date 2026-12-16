@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { eventKinds, installGroups, presets, profileWatchers } from '../presets.mjs';
+import { eventKinds, installGroups, presets, profileWatchers, providers } from '../presets.mjs';
 import { schema } from './watcher-schema.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -45,9 +45,14 @@ function output(name, contents) {
 }
 
 function installTable() {
-  const rows = ['| Install option | Watchers |', '| --- | --- |'];
-  const add = (option, watchers) => rows.push('| `' + option + '` | ' + watchers.map(name => '`' + name + '`').join(', ') + ' |');
-  for (const [name, watchers] of Object.entries(installGroups)) add('--only ' + name, watchers);
+  const rows = ['| Provider | What wakes a session | Claude Code | Codex |', '| --- | --- | --- | --- |'];
+  for (const [name, { watcher, services, wakes }] of Object.entries(providers)) {
+    const codex = !watcher ? 'Yes' : services ? 'Replies, opt in for watcher' : 'Opt in';
+    rows.push('| `' + name + '` | ' + wakes + ' | Yes | ' + codex + ' |');
+  }
+  rows.push('', '| Install option | Providers |', '| --- | --- |');
+  const add = (option, names) => rows.push('| `' + option + '` | ' + names.map(name => '`' + name + '`').join(', ') + ' |');
+  for (const [name, names] of Object.entries(installGroups)) add('--only ' + name, names);
   for (const name of Object.keys(presets)) add('--profile ' + name, profileWatchers(name));
   return rows.join('\n');
 }

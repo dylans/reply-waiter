@@ -263,7 +263,12 @@ const calendarInvite = input => {
   };
 };
 
-export function postedComment(input) {
+export function postedComment(input, follows = () => true) {
+  const thread = parseComment(input, follows);
+  return thread && follows(thread.service) ? thread : null;
+}
+
+function parseComment(input, follows) {
   const tool = input.tool_name ?? '';
   if (atlassianService(input)) {
     return atlassianComment(input);
@@ -286,7 +291,7 @@ export function postedComment(input) {
     if (isDiscordPostCommand(command)) {
       return discordComment(input);
     }
-    const amadan = amadanPost({ command, output: input.tool_response, session: input.session_id, cwd: input.cwd });
+    const amadan = follows('amadan') && amadanPost({ command, output: input.tool_response, session: input.session_id, cwd: input.cwd });
     if (amadan) {
       return amadan;
     }
@@ -1233,18 +1238,25 @@ if (isMainModule(import.meta.url)) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
-  const { restricted, amadan, replies, names } = hookFeatures(process.argv.slice(2));
-  const accepts = ({ thread }) => standingAmadan(thread) ? amadan : replies && !codexPoll;
+  const { restricted, amadan, follows, names } = hookFeatures(process.argv.slice(2));
+  const accepts = ({ thread }) => standingAmadan(thread) ? amadan : !codexPoll && follows(thread.service);
   if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude', restricted ? names : undefined);
   const branches = amadan && watches('amadan');
   const inbox = input.hook_event_name === 'Stop' && branches && process.env.REPLY_WAITER_AMADAN_INBOX;
-  const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input);
+  const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input, follows);
   if (thread?.service === 'amadan' && thread.branch && !branches) thread.branch = null;
   if (thread && !accepts({ thread })) process.exit(0);
   const sessionId = input.session_id ?? 'session';
   const store = threadStore(stateDir());
   markSeen(store, sessionId, Date.now(), accepts);
-  const watched = thread || !replies ? null : watchedWait(input);
+  const watched = thread ? null : watchedWait(input);
+  if (watched && restricted) {
+    const selected = target => {
+      const service = typeof target === 'string' && /^([a-z]+):.+/.exec(target)?.[1];
+      return follows(service) || names.includes(service);
+    };
+    if (!Array.isArray(watched.targets) || !watched.targets.length || !watched.targets.every(selected)) process.exit(0);
+  }
   const wakeAt = process.env.WAKE_URL?.replace(/\/+$/, '');
   if (watched && wakeAt) {
     const token = accessToken(wakeAt);

@@ -71,46 +71,54 @@ Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.js
 
 ## Install selected features
 
-Use `--only` with watcher names, fixed groups or both. Use `--profile` for a [role preset](#role-presets). With both options, the installer adds the combined selection once. It writes hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Preview the files, preset and hook changes with `--dry-run`. The preview writes nothing and omits unrelated settings.
+Use `--only` with provider names, fixed groups or both. Use `--profile` for a [role preset](#role-presets). With both options, the installer adds the combined selection once. It writes hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Preview the files, preset and hook changes with `--dry-run`. The preview writes nothing and omits unrelated settings.
 
 ```bash
-npx @dylans/reply-waiter@latest install --only reviews,replies,slack --dry-run
-npx @dylans/reply-waiter@latest install --only reviews,replies,slack
-npx @dylans/reply-waiter@latest install --codex --profile product --only requests
+npx @dylans/reply-waiter@latest install --only reviews,google,slack --dry-run
+npx @dylans/reply-waiter@latest install --only reviews,google,slack
+npx @dylans/reply-waiter@latest install --codex --profile product --only ops
 ```
 
 <!-- install-options -->
-| Install option | Watchers |
+| Provider | What wakes a session | Claude Code | Codex |
+| --- | --- | --- | --- |
+| `github` | Pull requests, checks and review threads | Yes | Opt in |
+| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Replies, opt in for watcher |
+| `slack` | Thread replies and owner requests | Yes | Replies, opt in for watcher |
+| `amadan` | Discussion replies, branches and assignments | Yes | Replies, opt in for watcher |
+| `linear` | Issue comment replies | Yes | Yes |
+| `notion` | Discussion replies | Yes | Yes |
+| `figma` | File comment replies | Yes | Yes |
+| `atlassian` | Jira and Confluence comment replies | Yes | Yes |
+| `discord` | Message replies | Yes | Yes |
+| `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes |
+| `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes |
+| `granola` | Meeting notes | Yes | Opt in |
+| `sentry` | Sentry and GlitchTip issues | Yes | Opt in |
+| `deploys` | Deploy results | Yes | Opt in |
+| `peers` | Messages from other local sessions | Yes | Yes |
+
+| Install option | Providers |
 | --- | --- |
-| `--only replies` | `replies` |
-| `--only peers` | `peers` |
+| `--only replies` | `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft` |
 | `--only reviews` | `github`, `gitlab` |
 | `--only requests` | `slack`, `amadan` |
-| `--only ops` | `errors`, `deploys` |
+| `--only ops` | `sentry`, `deploys` |
 | `--only meetings` | `granola` |
-| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers`, `replies` |
-| `--profile engineer` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
-| `--profile product` | `github`, `amadan`, `granola`, `peers`, `replies` |
-| `--profile designer` | `github`, `gitlab`, `amadan`, `peers`, `replies` |
-| `--profile infra` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `sentry`, `deploys`, `peers` |
+| `--profile engineer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
+| `--profile product` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `peers` |
+| `--profile designer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `peers` |
+| `--profile infra` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
 <!-- /install-options -->
 
-A profile selects each watcher with at least one event set to `wake` or `batch`. It updates the shared preset in `~/.config/reply-waiter/profile.json` (or `REPLY_WAITER_PROFILE`) for both tools. Your overrides, repositories and review authors stay in place. `--only` adds hooks without changing event modes. For example, `--profile engineer --only meetings` installs Granola, but the engineer preset keeps meeting notifications off until you override `meeting`. Slack owner requests have no preset event. Select `slack`, `requests` or `all` to include them.
+Each provider includes all its sources. For example, `--only slack` follows Slack threads and enables owner requests in configured channels. Groups expand to whole providers, so `--only replies` also includes the GitLab, Slack and Amadan watchers. For a smaller install, name just the providers you use. The shared reply hook skips other services and their credential lookups, including for saved waits.
 
-| Name | What it enables |
-|---|---|
-| `github`, `gitlab` | Reviews, feedback and CI for the chosen host |
-| `slack` | Owner requests in configured channels |
-| `amadan` | Branch reviews, CI and the optional assignment inbox |
-| `granola` | Meeting notes matching your filters |
-| `errors` | GlitchTip and Sentry issues from `sentry.json` |
-| `deploys` | Deploy status from `deploy.json` |
-| `peers` | Messages between local agent sessions |
-| `replies` | Replies to posts the agent makes, including Slack threads and Amadan discussions |
+A profile selects each provider with at least one event set to `wake` or `batch`. It updates the shared preset in `~/.config/reply-waiter/profile.json` (or `REPLY_WAITER_PROFILE`) for both tools. Your overrides, repositories and review authors stay in place. Every current profile enables replies. To limit replies to specific providers, use `--only` alone. Adding a provider leaves its event modes alone. For example, `--profile engineer --only meetings` installs Granola, but the engineer preset keeps meeting notifications off until you override `meeting`.
 
 All hook files are copied. Only the selected features get new entries. Credentials, service settings and [Codex watcher opt-in](#codex-watchers) still apply. Restart Claude Code and check `/hooks`, or review and trust the new commands in Codex with `/hooks`.
 
-Rerun with another list to add features. Shared commands gain the new names once. A full install stays enabled. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want.
+Rerun with another list to add providers. Shared commands gain the new names once. A full install stays enabled. If you customized the Codex tool matcher, add any new tool patterns to it yourself. The installer preserves custom matchers. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want.
 
 ## Tokens
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordsToolUse, sourceName, watcherNames, watches } from './watcher-runtime.mjs';
-import { installGroups, profilePath, profileWatchers } from './presets.mjs';
+import { installGroups, profilePath, profileWatchers, providers } from './presets.mjs';
 import { isMainModule, withFileLock } from './wake-engine/index.mjs';
 import { reviewUsage, runReview } from './review-claims.mjs';
 import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
@@ -28,7 +28,7 @@ function selection(value) {
   const selected = new Set();
   for (const name of value.split(',').map(name => name.trim())) {
     if (Object.hasOwn(installGroups, name)) {
-      for (const watcher of installGroups[name]) selected.add(watcher);
+      for (const provider of installGroups[name]) selected.add(provider);
     } else if (installGroups.all.includes(name)) {
       selected.add(name);
     } else {
@@ -39,6 +39,19 @@ function selection(value) {
   return installGroups.all.filter(name => selected.has(name));
 }
 
+const codexMatchers = Object.values(providers).map(provider => provider.codexMatcher).filter(Boolean);
+
+function extendCodexMatcher(group, requested) {
+  if (typeof group.matcher !== 'string' || group.hooks.length !== 1) return false;
+  const base = readSettings(path.join(packageDir, 'codex-hooks.example.json')).hooks.PostToolUse[0].matcher;
+  const extend = matcher => [base, ...codexMatchers.filter(pattern => matcher.includes(pattern))].join('|');
+  if (extend(group.matcher) !== group.matcher) return false;
+  const updated = extend(group.matcher + '|' + requested);
+  if (updated === group.matcher) return false;
+  group.matcher = updated;
+  return true;
+}
+
 function selectedHooks(config, only, codex) {
   const hooks = {};
   for (const [event, groups] of Object.entries(config.hooks)) {
@@ -47,22 +60,16 @@ function selectedHooks(config, only, codex) {
       for (const hook of group.hooks) {
         const file = hook.command.match(/\/([\w-]+)\.mjs"/)[1];
         if (file === 'codex-reply-waiter' || file === 'reply-waiter') {
-          const names = only.filter(name => codex
-            ? event === 'Stop' || name === 'replies' || name === 'peers' || recordsToolUse(sourceName(name))
-            : name === 'amadan' || name === 'replies');
+          const names = only.filter(name => installGroups.replies.includes(name) || (codex
+            ? event === 'Stop' || name === 'peers' || recordsToolUse(sourceName(name))
+            : event === 'PostToolUse' && name === 'github'));
           if (!names.length) continue;
           entries.push({ ...hook, command: hook.command + ' --only ' + names.join(',') });
         } else if (file === 'peer-messages') {
           if (only.includes('peers')) entries.push(hook);
         } else if (only.some(name => sourceName(name) + '-watcher' === file)) {
-          entries.push(event === 'PostToolUse' && file === 'github-watcher'
-            ? { ...hook, command: hook.command + ' --only github' }
-            : hook);
+          entries.push(hook);
         }
-      }
-      if (!codex && event === 'PostToolUse' && group.matcher === 'Bash' && only.includes('gitlab')) {
-        const template = group.hooks.find(hook => hook.command.includes('/github-watcher.mjs"'));
-        entries.push({ ...template, command: template.command.replace('/github-watcher.mjs" post', '/gitlab-watcher.mjs" post') });
       }
       if (entries.length) (hooks[event] ??= []).push({ ...group, hooks: entries });
     }
@@ -75,11 +82,8 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 function mergeCommand(entries, command) {
   const suffix = / --only ([a-z,]+)$/.exec(command);
   const base = suffix ? command.slice(0, suffix.index) : command;
-  if (entries.some(hook => hook.command === base)) return true;
-  if (base.endsWith('/gitlab-watcher.mjs" post')) {
-    const legacy = base.replace(/gitlab-watcher\.mjs" post$/, 'reply-waiter.mjs"');
-    if (entries.some(hook => hook.command === legacy)) return true;
-  }
+  const full = entries.find(hook => hook.command === base);
+  if (full) return { entry: full, changed: false };
   if (!suffix) return false;
   for (const entry of entries) {
     if (!entry.command.startsWith(base + ' ')) continue;
@@ -93,9 +97,8 @@ function mergeCommand(entries, command) {
       const extra = suffix[1].split(',').map(sourceName).filter(name => watcherNames.includes(name));
       merged = [...new Set([...prior, ...extra])].join(' ');
     }
-    if (merged === args) return true;
     entry.command = base + ' ' + merged;
-    return entry;
+    return { entry, changed: merged !== args };
   }
   return false;
 }
@@ -113,8 +116,14 @@ function mergeHooks(profile, requested) {
       const additions = [];
       for (const hook of group.hooks) {
         const match = mergeCommand(commands, hook.command);
-        if (!match) additions.push(hook);
-        else if (match !== true) (changes[event] ??= []).push({ ...group, hooks: [match] });
+        if (!match) {
+          additions.push(hook);
+          continue;
+        }
+        const previous = existing.find(item => item.hooks.includes(match.entry));
+        const updateMatcher = event === 'PostToolUse' && hook.command.includes('/codex-reply-waiter.mjs" post') &&
+          previous.matcher !== group.matcher && extendCodexMatcher(previous, group.matcher);
+        if (updateMatcher || match.changed) (changes[event] ??= []).push({ ...previous, hooks: [match.entry] });
       }
       if (additions.length) {
         const entry = { ...group, hooks: additions };
@@ -219,7 +228,14 @@ export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, c
   const standard = codex ? path.join(home, '.codex', 'hooks') : defaultHooksDir(home);
   const where = dir === standard ? placeholder : JSON.stringify(quotedForShell).slice(1, -1);
   const settings = example.replaceAll(placeholder, () => where).trim();
-  if (only) return JSON.stringify(selectedHooks(JSON.parse(settings), only, codex), null, 2);
+  if (only) {
+    const config = JSON.parse(settings);
+    if (codex) {
+      const post = config.hooks.PostToolUse[0];
+      post.matcher = [post.matcher, ...only.map(name => providers[name].codexMatcher).filter(Boolean)].join('|');
+    }
+    return JSON.stringify(selectedHooks(config, only, codex), null, 2);
+  }
   if (!codex) return settings;
   const enabled = watcherNames.filter(name => watches(name, 'codex', home));
   if (!enabled.length) return settings;

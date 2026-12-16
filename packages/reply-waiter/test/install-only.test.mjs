@@ -6,18 +6,23 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { hookFiles, install, parseInstallArgs } from '../cli.mjs';
 import { presets } from '../presets.mjs';
+import { hookFeatures } from '../watcher-runtime.mjs';
 
 const cli = path.resolve(import.meta.dirname, '../cli.mjs');
+const replies = {
+  gitlab: ['gitlab'], slack: ['slack'], amadan: ['amadan'], linear: ['linear'], notion: ['notion'], figma: ['figma'],
+  atlassian: ['jira', 'confluence'], discord: ['discord'], google: ['gmail', 'calendar', 'drive'], microsoft: ['teams', 'outlook', 'sharepoint'],
+};
+const replyProviders = Object.keys(replies);
 const sources = {
-  github: ['github-watcher', 'github-watcher'],
-  gitlab: ['gitlab-watcher', 'gitlab-watcher'],
-  slack: ['slack-watcher'],
-  amadan: ['reply-waiter', 'reply-waiter'],
+  github: ['github-watcher', ['reply-waiter', 'github-watcher']],
+  gitlab: [['reply-waiter', 'gitlab-watcher'], 'reply-waiter'],
+  slack: [['reply-waiter', 'slack-watcher'], 'reply-waiter'],
+  ...Object.fromEntries(replyProviders.slice(2).map(name => [name, ['reply-waiter', 'reply-waiter']])),
   granola: ['granola-watcher'],
-  errors: ['sentry-watcher'],
+  sentry: ['sentry-watcher'],
   deploys: ['deploy-watcher', 'deploy-watcher'],
   peers: ['peer-messages', null, 'peer-messages'],
-  replies: ['reply-waiter', 'reply-waiter'],
 };
 const commands = ({ hooks }, event) => (hooks[event] ?? []).flatMap(group => group.hooks.map(hook => hook.command));
 const fixture = (t, codex) => {
@@ -40,13 +45,15 @@ const fixture = (t, codex) => {
   return { home, dir, target, args, env, run, installArgs, write, settings, fire };
 };
 
-test('fixed groups expand to canonical watcher names and mix with individual selections', () => {
+test('fixed groups expand to canonical provider names and mix with individual selections', () => {
   const select = (...args) => parseInstallArgs(['--only', ...args]).only;
+  assert.deepEqual(select('replies'), replyProviders);
+  assert.deepEqual(select('google,requests,slack,linear'), ['slack', 'amadan', 'linear', 'google']);
   assert.deepEqual(select('reviews'), ['github', 'gitlab']);
   assert.deepEqual(select('requests'), ['slack', 'amadan']);
-  assert.deepEqual(select('ops'), ['errors', 'deploys']);
+  assert.deepEqual(select('ops'), ['sentry', 'deploys']);
   assert.deepEqual(select('meetings'), ['granola']);
-  assert.deepEqual(select('reviews, github,ops', '--only', 'deploys,reviews'), ['github', 'gitlab', 'errors', 'deploys']);
+  assert.deepEqual(select('reviews, github,ops', '--only', 'deploys,reviews'), ['github', 'gitlab', 'sentry', 'deploys']);
   assert.deepEqual(select('peers,all,meetings'), Object.keys(sources));
   assert.deepEqual(select('requests,ops,peers,replies,meetings,reviews'), Object.keys(sources));
   assert.throws(() => select('reviews,custom'), /custom.*reviews.*requests.*ops.*meetings.*all/);
@@ -54,14 +61,14 @@ test('fixed groups expand to canonical watcher names and mix with individual sel
 
 test('profiles follow wake and batch kinds in the role presets', () => {
   const select = role => parseInstallArgs(['--profile', role]).only;
-  assert.deepEqual(select('engineer'), ['github', 'gitlab', 'amadan', 'errors', 'deploys', 'peers', 'replies']);
+  assert.deepEqual(select('engineer'), ['github', ...replyProviders, 'sentry', 'deploys', 'peers']);
   assert.deepEqual(select('infra'), select('engineer'));
-  assert.deepEqual(select('product'), ['github', 'amadan', 'granola', 'peers', 'replies']);
-  assert.deepEqual(select('designer'), ['github', 'gitlab', 'amadan', 'peers', 'replies']);
+  assert.deepEqual(select('product'), ['github', ...replyProviders, 'granola', 'peers']);
+  assert.deepEqual(select('designer'), ['github', ...replyProviders, 'peers']);
   const original = presets.product;
   try {
     presets.product = { ...original, issue: 'batch', meeting: 'off' };
-    assert.deepEqual(select('product'), ['github', 'amadan', 'errors', 'peers', 'replies']);
+    assert.deepEqual(select('product'), ['github', ...replyProviders, 'sentry', 'peers']);
   } finally {
     presets.product = original;
   }
@@ -72,18 +79,18 @@ for (const codex of [false, true]) {
   test(tool + ' previews and saves the preset and installs the union once, in either order', t => {
     const f = fixture(t, codex);
     const file = path.join(f.home, '.config', 'reply-waiter', 'profile.json');
-    const preview = f.installArgs('--profile', 'designer', '--only', 'requests,github', '--dry-run');
+    const preview = f.installArgs('--profile', 'designer', '--only', 'ops,github', '--dry-run');
     assert.ok(preview.includes(file));
     assert.match(preview, /designer/);
     assert.deepEqual(fs.readdirSync(f.home), []);
-    f.run('github,requests', '--profile', 'designer');
+    f.run('github,ops', '--profile', 'designer');
     assert.deepEqual(f.settings(), JSON.parse(preview.slice(preview.indexOf('{'))));
     assert.deepEqual(JSON.parse(fs.readFileSync(file)), { preset: 'designer', overrides: {} });
     const expected = fixture(t, codex);
-    expected.run('github,gitlab,slack,amadan,peers,replies');
+    expected.run('github,replies,peers,sentry,deploys');
     assert.deepEqual(f.settings(), expected.settings());
     const before = fs.readFileSync(f.target, 'utf8');
-    const repeat = f.installArgs('--profile', 'designer', '--only', 'requests,requests');
+    const repeat = f.installArgs('--profile', 'designer', '--only', 'ops,ops');
     assert.match(repeat, /No hook changes/);
     assert.equal(fs.readFileSync(f.target, 'utf8'), before);
     f.run('all');
@@ -141,13 +148,14 @@ for (const codex of [false, true]) {
       for (const file of hookFiles) assert.ok(fs.existsSync(path.join(result.dir, file)), file);
       const events = ['Stop', 'PostToolUse', 'UserPromptSubmit'];
       for (const [index, event] of events.entries()) {
-        const script = codex && name === 'peers' && index === 1 ? 'codex-reply-waiter' : scripts[index];
-        const selected = commands(f.settings(), event);
-        assert.equal(selected.length, script ? 1 : 0, event);
-        if (!script) continue;
+        const scriptsForEvent = [scripts[index] ?? []].flat();
         const shared = codex && event !== 'UserPromptSubmit';
-        assert.ok(selected[0].includes('/' + (shared ? 'codex-reply-waiter' : script) + '.mjs"'), selected[0]);
-        if (shared || script === 'reply-waiter') assert.ok(selected[0].endsWith(' --only ' + name), selected[0]);
+        const expected = shared && (scriptsForEvent.length || name === 'peers') ? ['codex-reply-waiter'] : scriptsForEvent;
+        const selected = commands(f.settings(), event);
+        assert.deepEqual(selected.map(command => path.basename(command.split('"')[1], '.mjs')), expected, event);
+        for (const command of selected.filter(command => command.includes('reply-waiter.mjs'))) {
+          assert.ok(command.endsWith(' --only ' + name), command);
+        }
       }
     });
   }
@@ -167,7 +175,7 @@ for (const codex of [false, true]) {
     const current = f.settings();
     current.hooks.Stop.flatMap(group => group.hooks).find(hook => hook.command.includes('reply-waiter.mjs')).timeout = 125;
     f.write(JSON.stringify(current));
-    f.run('replies,peers,github');
+    f.run('linear,peers,github');
     const after = f.settings();
     assert.deepEqual(after.env, original.env);
     assert.deepEqual(after.hooks.SessionStart, original.hooks.SessionStart);
@@ -177,12 +185,12 @@ for (const codex of [false, true]) {
       const shared = commands(after, event).filter(cmd => cmd.includes('reply-waiter.mjs'));
       assert.equal(shared.length, 1);
       assert.match(shared[0], /\bamadan\b/);
-      assert.match(shared[0], /\breplies\b/);
+      assert.match(shared[0], /\blinear\b/);
       if (codex) assert.match(shared[0], /\bgithub\b/);
     }
     assert.equal(after.hooks.Stop.flatMap(group => group.hooks).find(hook => hook.command.includes('reply-waiter.mjs')).timeout, 125);
     const before = fs.readFileSync(f.target, 'utf8');
-    f.run('github,replies,amadan,peers');
+    f.run('github,linear,amadan,peers');
     assert.equal(fs.readFileSync(f.target, 'utf8'), before);
     assert.equal(fs.statSync(f.target).mode & 0o777, 0o600);
   });
@@ -243,8 +251,14 @@ for (const codex of [false, true]) {
     const f = fixture(t, codex);
     const full = install({ home: f.home, dir: path.join(f.dir, 'hooks'), codex, dryRun: true });
     f.write(full.settings);
-    f.run('github,gitlab,errors,deploys,replies,peers,amadan');
-    assert.deepEqual(f.settings(), JSON.parse(full.settings));
+    f.run('github,gitlab,sentry,deploys,replies,peers,amadan');
+    const existing = JSON.parse(full.settings);
+    if (codex) {
+      const matcher = f.settings().hooks.PostToolUse[0].matcher;
+      assert.match('mcp__discord__send_message', new RegExp(matcher));
+      existing.hooks.PostToolUse[0].matcher = matcher;
+    }
+    assert.deepEqual(f.settings(), existing);
   });
 }
 
@@ -287,10 +301,10 @@ test('adding a Codex watcher extends an older command in place and the preview m
   fs.writeFileSync(path.join(config, 'github.json'), '{"agents":["codex"]}');
   const full = install({ home: f.home, dir: path.join(f.dir, 'hooks'), codex: true, dryRun: true });
   f.write(full.settings);
-  const preview = f.run('gitlab,errors,peers', '--dry-run');
+  const preview = f.run('gitlab,sentry,peers', '--dry-run');
   const changes = JSON.parse(preview.slice(preview.indexOf('{')));
   assert.deepEqual(f.settings(), JSON.parse(full.settings));
-  f.run('gitlab,errors,peers');
+  f.run('gitlab,sentry,peers');
   for (const event of ['PostToolUse', 'Stop']) {
     assert.equal(commands(f.settings(), event).length, 1);
     assert.deepEqual(commands(f.settings(), event), commands(changes, event));
@@ -307,12 +321,131 @@ test('a custom hooks path containing the flag text is quoted, and repeated insta
   fs.mkdirSync(f.dir);
   fs.writeFileSync(shared, '{"env":{"KEEP":"yes"}}', { mode: 0o640 });
   fs.symlinkSync(shared, f.target);
-  f.run('replies', '--dir', folder);
+  f.run('linear', '--dir', folder);
   f.run('amadan', '--dir', folder);
   assert.equal(fs.lstatSync(f.target).isSymbolicLink(), true);
   assert.equal(fs.statSync(f.target).mode & 0o777, 0o640);
   assert.equal(f.settings().env.KEEP, 'yes');
   assert.equal(commands(f.settings(), 'Stop').length, 1);
-  assert.match(commands(f.settings(), 'Stop')[0], / --only amadan,replies$/);
+  assert.match(commands(f.settings(), 'Stop')[0], / --only amadan,linear$/);
   assert.equal(f.fire('Stop')[0].status, 0);
+});
+
+test('each provider follows exactly its own thread services', () => {
+  const services = Object.values(replies).flat();
+  for (const name of Object.keys(sources)) {
+    const { follows } = hookFeatures(['--only', name]);
+    assert.deepEqual(services.filter(follows), replies[name] ?? [], name);
+  }
+  assert.deepEqual(services.filter(hookFeatures([]).follows), services);
+  assert.deepEqual(services.filter(hookFeatures(['--only', 'linear,microsoft']).follows), ['linear', ...replies.microsoft]);
+});
+
+function traceCredentials(f) {
+  const log = path.join(f.home, 'calls');
+  const script = '#!/bin/sh\necho "$0 $*" >> "$HOME/calls"\nexit 1\n';
+  for (const tool of ['security', 'glab', 'cloudflared', 'amadan']) {
+    fs.writeFileSync(path.join(f.home, tool), script, { mode: 0o755 });
+  }
+  f.env.PATH = f.home + path.delimiter + f.env.PATH;
+  return () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+}
+
+for (const codex of [false, true]) {
+  const tool = codex ? 'Codex' : 'Claude Code';
+  test(tool + ' filters new posts and external waits before consulting credentials', t => {
+    const f = fixture(t, codex);
+    const calls = traceCredentials(f);
+    f.run('google');
+    const wait = targets => ({ tool_name: 'mcp__wake__watch', tool_response: { wait_id: 'w9', targets } });
+    for (const input of [
+      comment,
+      { tool_name: 'Bash', tool_input: { command: 'amadan discuss reply org/app 4' }, tool_response: 'Replied to discussion 4.' },
+      wait(['linear:ENG-42']), wait(['gmail:t1', 'linear:ENG-42']), wait([]),
+    ]) {
+      const [result] = f.fire('PostToolUse', input, { WAKE_URL: 'https://wake.invalid' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, '');
+    }
+    const pending = path.join(f.env.REPLY_WAITER_STATE_DIR, 'codex-pending-test.json');
+    assert.equal(fs.existsSync(pending), false);
+    assert.deepEqual(calls(), []);
+    const [gmail] = f.fire('PostToolUse', { tool_name: 'mcp__gmail__send_email', tool_response: { threadId: 't1', id: 'i1' } });
+    if (codex) {
+      assert.equal(gmail.status, 0, gmail.stderr);
+      assert.deepEqual(JSON.parse(fs.readFileSync(pending)).map(thread => thread.service), ['gmail']);
+    } else {
+      assert.equal(gmail.status, 2, gmail.stderr);
+      assert.match(calls().join(' '), /reply-waiter-google/);
+      f.run('linear');
+      const [selected] = f.fire('PostToolUse', wait(['linear:ENG-42']), { WAKE_URL: 'https://wake.invalid' });
+      assert.equal(selected.status, 2, selected.stderr);
+      assert.match(calls().at(-1), /cloudflared/);
+    }
+  });
+
+  test(tool + ' looks up credentials only for selected saved waits, including the queue worker', t => {
+    const f = fixture(t, codex);
+    const calls = traceCredentials(f);
+    f.run('google,atlassian,microsoft');
+    const state = f.env.REPLY_WAITER_STATE_DIR;
+    fs.mkdirSync(state, { recursive: true });
+    const waits = Object.values(replies).flat().map(service => ({ service, threadId: service, postedAt: new Date().toISOString() }));
+    const pending = path.join(state, 'codex-pending-test.json');
+    if (codex) {
+      fs.writeFileSync(pending, JSON.stringify(waits));
+    } else {
+      for (const thread of waits) {
+        const watch = { id: thread.service, session: 'test', thread, giveUpAt: Date.now() + 60000 };
+        fs.writeFileSync(path.join(state, 'watch-' + watch.id + '.json'), JSON.stringify(watch));
+      }
+    }
+    const expected = ['atlassian', 'google', 'microsoft'].flatMap(name => replies[name].map(() => name));
+    const lookups = () => calls().map(call => /security find-generic-password -s reply-waiter-(\w+) -w$/.exec(call)?.[1] ?? call).sort();
+    const [result] = f.fire('Stop');
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(lookups(), expected);
+    if (codex) {
+      const file = path.join(f.dir, 'hooks', 'codex-reply-waiter.mjs');
+      execFileSync(process.execPath, [file, 'watch', 'test', '--only', 'google'], { env: f.env, timeout: 2500 });
+      assert.deepEqual(lookups(), [...expected, 'google', 'google', 'google'].sort());
+      assert.deepEqual(JSON.parse(fs.readFileSync(pending)), waits);
+    } else {
+      for (const thread of waits) assert.ok(fs.existsSync(path.join(state, 'watch-' + thread.service + '.json')));
+    }
+  });
+
+  test(tool + ' matches Discord, Microsoft and Drive comment tools with one shared hook', t => {
+    const f = fixture(t, codex);
+    f.run('discord');
+    f.run('google,microsoft');
+    const post = f.settings().hooks.PostToolUse;
+    assert.equal(post.length, 1);
+    for (const name of ['discord__send_message', 'teams__send', 'sharepoint__comment', 'outlook__send', 'drive__create_comment', 'sheets__add_comment']) {
+      assert.match('mcp__' + name, new RegExp(post[0].matcher));
+    }
+    assert.match(post[0].hooks[0].command, / --only discord,google,microsoft$/);
+  });
+}
+
+test('adding a Codex provider expands only the required tool matchers and preserves custom matchers', t => {
+  const f = fixture(t, true);
+  const full = install({ home: f.home, dir: path.join(f.dir, 'hooks'), codex: true, dryRun: true });
+  f.write(full.settings);
+  f.run('github,peers');
+  assert.deepEqual(f.settings(), JSON.parse(full.settings));
+  const preview = f.run('microsoft', '--dry-run');
+  f.run('microsoft');
+  const post = () => f.settings().hooks.PostToolUse[0];
+  assert.deepEqual(post(), JSON.parse(preview.slice(preview.indexOf('{'))).hooks.PostToolUse[0]);
+  assert.match('mcp__teams__send', new RegExp(post().matcher));
+  assert.doesNotMatch('mcp__discord__send_message', new RegExp(post().matcher));
+  f.run('discord');
+  assert.match('mcp__discord__send_message', new RegExp(post().matcher));
+  assert.match(f.run('discord,microsoft'), /No hook changes/);
+  const custom = f.settings();
+  custom.hooks.PostToolUse[0].matcher = 'exec_command';
+  f.write(JSON.stringify(custom));
+  f.run('google');
+  assert.deepEqual(f.settings(), custom);
 });

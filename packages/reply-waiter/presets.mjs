@@ -28,35 +28,42 @@ export const presets = {
   infra: { feedback: 'wake', attention: 'wake', review: 'wake', reply: 'wake', comment: 'batch', closed: 'off', green: 'wake', thread: 'batch', edited: 'batch', figma: 'off', meeting: 'off', deploy: 'wake', issue: 'wake', opened: 'wake', peer: 'wake' },
 };
 
-const watcherKinds = {
-  github: ['feedback', 'attention', 'review', 'closed', 'green', 'thread', 'edited'],
-  gitlab: ['feedback', 'attention', 'green', 'opened'],
-  slack: [],
-  amadan: ['feedback', 'attention', 'green', 'review', 'closed'],
-  granola: ['meeting'],
-  errors: ['issue'],
-  deploys: ['deploy'],
-  peers: ['peer'],
-  replies: ['reply', 'figma', 'comment', 'green', 'thread'],
+export const providers = {
+  github: { watcher: 'github', kinds: ['feedback', 'attention', 'review', 'closed', 'green', 'thread', 'edited'], wakes: 'Pull requests, checks and review threads' },
+  gitlab: { watcher: 'gitlab', services: ['gitlab'], kinds: ['feedback', 'attention', 'green', 'opened', 'thread'], wakes: 'Merge requests, issues, pipelines and thread replies' },
+  slack: { watcher: 'slack', services: ['slack'], wakes: 'Thread replies and owner requests' },
+  amadan: { watcher: 'amadan', services: ['amadan'], kinds: ['feedback', 'attention', 'green', 'review', 'closed'], wakes: 'Discussion replies, branches and assignments' },
+  linear: { services: ['linear'], wakes: 'Issue comment replies' },
+  notion: { services: ['notion'], wakes: 'Discussion replies' },
+  figma: { services: ['figma'], kinds: ['figma'], wakes: 'File comment replies' },
+  atlassian: { services: ['jira', 'confluence'], wakes: 'Jira and Confluence comment replies' },
+  discord: { codexMatcher: 'mcp__.*[Dd]iscord.*__.*', services: ['discord'], wakes: 'Message replies' },
+  google: { codexMatcher: 'mcp__.*([Dd]rive|[Dd]ocs?|[Ss]heets?|[Ss]lides|[Ww]orkspace).*__.*[Cc]omment.*', services: ['gmail', 'calendar', 'drive'], wakes: 'Gmail replies, Calendar responses and Docs, Sheets and Slides comments' },
+  microsoft: { codexMatcher: 'mcp__.*([Mm]icrosoft|[Mm]365|[Mm][Ss]-?365|[Oo]ffice|[Gg]raph|[Oo]utlook|[Tt]eams|[Ss]hare[Pp]oint).*__.*', services: ['teams', 'outlook', 'sharepoint'], wakes: 'Teams, Outlook and SharePoint replies' },
+  granola: { watcher: 'granola', kinds: ['meeting'], wakes: 'Meeting notes' },
+  sentry: { watcher: 'sentry', kinds: ['issue'], wakes: 'Sentry and GlitchTip issues' },
+  deploys: { watcher: 'deploy', kinds: ['deploy'], wakes: 'Deploy results' },
+  peers: { kinds: ['peer'], wakes: 'Messages from other local sessions' },
 };
 
 export const installGroups = {
-  replies: ['replies'],
-  peers: ['peers'],
+  replies: Object.keys(providers).filter(name => providers[name].services),
   reviews: ['github', 'gitlab'],
   requests: ['slack', 'amadan'],
-  ops: ['errors', 'deploys'],
+  ops: ['sentry', 'deploys'],
   meetings: ['granola'],
-  all: Object.keys(watcherKinds),
+  all: Object.keys(providers),
 };
 
 export function profileWatchers(name) {
   if (!Object.hasOwn(presets, name)) {
     throw new Error(`Invalid --profile "${name ?? ''}". Choose from ${Object.keys(presets).join(', ')}.`);
   }
-  return installGroups.all.filter(watcher =>
-    watcherKinds[watcher].some(kind => ['wake', 'batch'].includes(presets[name][kind])),
-  );
+  const enabled = kind => ['wake', 'batch'].includes(presets[name][kind]);
+  return installGroups.all.filter(provider => {
+    const { services, kinds = [] } = providers[provider];
+    return (services && enabled('reply')) || kinds.some(enabled);
+  });
 }
 
 const urgentKinds = new Set(['feedback', 'attention', 'reply', 'green', 'issue', 'peer']);

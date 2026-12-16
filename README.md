@@ -44,30 +44,49 @@ To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to
 
 ## Install selected features
 
-Use `--only` for a comma-separated mix of groups and watcher names, or `--profile` to start with a role. Combine them to add extra watchers. Preview the change with `--dry-run`, then repeat the command without it.
+Use `--only` for a comma-separated mix of groups and provider names, or `--profile` to start with a role. Combine them to add extra providers. Preview the change with `--dry-run`, then repeat the command without it.
 
 ```bash
 npx @dylans/reply-waiter@latest install --only reviews,peers,slack --dry-run
-npx @dylans/reply-waiter@latest install --codex --profile product --only requests --dry-run
+npx @dylans/reply-waiter@latest install --codex --profile product --only ops --dry-run
 ```
 
 <!-- install-options -->
-| Install option | Watchers |
+| Provider | What wakes a session | Claude Code | Codex |
+| --- | --- | --- | --- |
+| `github` | Pull requests, checks and review threads | Yes | Opt in |
+| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Replies, opt in for watcher |
+| `slack` | Thread replies and owner requests | Yes | Replies, opt in for watcher |
+| `amadan` | Discussion replies, branches and assignments | Yes | Replies, opt in for watcher |
+| `linear` | Issue comment replies | Yes | Yes |
+| `notion` | Discussion replies | Yes | Yes |
+| `figma` | File comment replies | Yes | Yes |
+| `atlassian` | Jira and Confluence comment replies | Yes | Yes |
+| `discord` | Message replies | Yes | Yes |
+| `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes |
+| `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes |
+| `granola` | Meeting notes | Yes | Opt in |
+| `sentry` | Sentry and GlitchTip issues | Yes | Opt in |
+| `deploys` | Deploy results | Yes | Opt in |
+| `peers` | Messages from other local sessions | Yes | Yes |
+
+| Install option | Providers |
 | --- | --- |
-| `--only replies` | `replies` |
-| `--only peers` | `peers` |
+| `--only replies` | `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft` |
 | `--only reviews` | `github`, `gitlab` |
 | `--only requests` | `slack`, `amadan` |
-| `--only ops` | `errors`, `deploys` |
+| `--only ops` | `sentry`, `deploys` |
 | `--only meetings` | `granola` |
-| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers`, `replies` |
-| `--profile engineer` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
-| `--profile product` | `github`, `amadan`, `granola`, `peers`, `replies` |
-| `--profile designer` | `github`, `gitlab`, `amadan`, `peers`, `replies` |
-| `--profile infra` | `github`, `gitlab`, `amadan`, `errors`, `deploys`, `peers`, `replies` |
+| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `sentry`, `deploys`, `peers` |
+| `--profile engineer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
+| `--profile product` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `peers` |
+| `--profile designer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `peers` |
+| `--profile infra` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
 <!-- /install-options -->
 
-`replies` includes Amadan discussions and Slack threads. `requests` covers Slack owner requests and Amadan branches and assignments. Each [role preset](packages/reply-waiter/README.md#role-presets) selects watchers with at least one event set to `wake` or `batch`. It saves the preset in the shared `profile.json` and keeps your overrides. Adding a watcher with `--only` leaves its delivery settings alone.
+Each provider includes all its sources. For example, `--only slack` follows Slack threads and enables owner requests in configured channels. Groups expand to whole providers, so `--only replies` also includes the GitLab, Slack and Amadan watchers. For a smaller install, name just the providers you use. The shared reply hook skips other services and their credential lookups, including for saved waits.
+
+Each [role preset](packages/reply-waiter/README.md#role-presets) selects providers with at least one event set to `wake` or `batch`. It saves the preset in the shared `profile.json` and keeps your overrides. All current profiles include replies. Use `--only` alone to limit replies to specific providers.
 
 The installer copies all files and merges the selected hooks into the tool's settings. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
 

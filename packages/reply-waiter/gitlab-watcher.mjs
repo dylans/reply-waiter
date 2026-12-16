@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
-import { rememberOwner, watcherOwner } from './watcher-ownership.mjs';
+import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
@@ -382,11 +382,6 @@ if (isMainModule(import.meta.url) && process.argv[2] === 'dry-run') {
     ...result.errors.map(error => `error ${error}`),
   ];
   process.stdout.write(`${lines.join('\n')}\n`);
-  process.exit(0);
-}
-
-if (isMainModule(import.meta.url) && process.argv[2] === 'post') {
-  rememberOwner(readHookInput(), 'claude', ['gitlab']);
   process.exit(0);
 }
 

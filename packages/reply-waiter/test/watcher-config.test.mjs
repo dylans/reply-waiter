@@ -48,6 +48,10 @@ test('check reports all stale files without changing them and generation restore
   assert.match(fs.readFileSync(readme, 'utf8'), /^Before\n[^]*\nAfter\n$/);
   for (const file of [readme, outer]) {
     const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /Provider .*What wakes a session .*Claude Code .*Codex/);
+    assert.match(text, /`google` .*Gmail.*Calendar.*Docs.*Sheets.*Slides/);
+    assert.match(text, /`sentry` .*GlitchTip/);
+    assert.match(text, /--only replies.*slack.*linear.*microsoft/);
     assert.match(text, /--only reviews.*github.*gitlab/);
     assert.match(text, /--profile product.*granola/);
     assert.doesNotMatch(text, /stale/);
