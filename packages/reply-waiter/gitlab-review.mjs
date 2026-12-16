@@ -38,7 +38,7 @@ export async function gitlabReview({ rules, project, request, direct, draft, get
     if (!matchesReview(when, facts) || (when.draft !== undefined && when.draft !== draft)) continue;
     const checkSize = when.minLines !== undefined || when.maxLines !== undefined;
     if (when.ci || when.paths || when.onlyPaths || checkSize) {
-      detail ??= await ref.request();
+      detail ??= await ref.request({ fresh: true });
       if (!detail?.sha || detail.sha !== request.sha) throw new Error('Merge request head changed');
       if (when.ci && when.ci !== pipelineState(detail)) continue;
       if (when.paths || when.onlyPaths || checkSize) {
@@ -57,7 +57,7 @@ export function mergeNeeds(get, url, sha) {
 }
 
 export async function requestNeeds(ref, sha) {
-  const detail = await ref.request();
+  const detail = await ref.request({ fresh: true });
   if (detail.sha !== sha || detail.draft || detail.state !== 'opened') return ['current open head'];
   const needs = [];
   if (detail.detailed_merge_status !== 'mergeable') needs.push('mergeable status');
