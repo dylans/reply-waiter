@@ -20,7 +20,7 @@ import { githubAdapter, login } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
-import { retryGuidance } from './review-cancellations.mjs';
+import { retryGuidance, watchJobs } from './review-cancellations.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 export { reviewTabNotifier };
@@ -77,6 +77,7 @@ export function makeGh(config, run = execFileSync) {
   }
   const api = apiPath =>
     parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
+  api.retryJob = apiPath => run('gh', ['api', '--method', 'POST', '--silent', apiPath], { env, stdio: 'ignore' });
   api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
   api.graphql = (query, variables) =>
     parsed(
@@ -342,7 +343,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
-    ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
+    ...(watchJobs(config) ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, waitingCI: {}, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.holdReviewRequests ? { reviewHolds: {} } : {}),
     ...(config.watchReady ? { readiness: { ...state.readiness } } : {}),
@@ -541,7 +542,7 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
     }
   }
   if (attention.length > 0) {
-    const cancelled = attention.some(entry => entry.reasons.some(reason => reason.startsWith('cancelled')));
+    const cancelled = attention.some(entry => entry.reasons.some(reason => /^(cancelled|requested rerun)/.test(reason)));
     lines.push(cancelled
       ? 'GitHub: pull requests needing attention' + (retryGuidance(retryCommands) || ':')
       : 'GitHub: your pull requests that need attention:');

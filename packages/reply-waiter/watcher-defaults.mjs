@@ -1,6 +1,11 @@
 export const githubDefaults = {
   "flagCancelledRuns": false,
   "retryCommands": "agent",
+  "autoRerun": {
+    "cancelledDuplicates": false,
+    "flakyJobs": [],
+    "maxPerHead": 1
+  },
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,
@@ -34,6 +39,11 @@ export const githubDefaults = {
 export const gitlabDefaults = {
   "flagCancelledRuns": false,
   "retryCommands": "agent",
+  "autoRerun": {
+    "cancelledDuplicates": false,
+    "flakyJobs": [],
+    "maxPerHead": 1
+  },
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,

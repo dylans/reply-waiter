@@ -73,14 +73,19 @@ export function gitlabRequest(get, url, capabilities = new Set(['approvalRules']
 
 const pipelinePending = item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status);
 
-async function cancellationJobs(host, source, sha) {
+async function cancellationJobs(host, source, { sha, iid, source_branch: branch }) {
   const pipelines = (await source.checks()).filter(item => item.sha === sha);
   const latest = Math.max(...pipelines.map(item => item.id));
   const jobs = [];
   for (const pipeline of pipelines) {
     if (pipeline.status === 'canceled' && pipeline.id < latest) continue;
     const rows = await host.jobs(pipeline.id);
-    jobs.push(...rows.map(job => ({ name: job.name, id: job.id, result: job.status })));
+    const current = pipeline.ref === `refs/merge-requests/${iid}/head` ||
+      (branch && !branch.startsWith('refs/') && pipeline.ref === branch);
+    for (const job of rows) {
+      const eligible = current && (!job.commit || job.commit.id === sha) && Number.isSafeInteger(job.id);
+      jobs.push({ name: job.name, id: job.id, result: job.status, current: eligible, jobId: eligible ? String(job.id) : undefined });
+    }
   }
   return { jobs, pending: pipelines.some(pipelinePending) };
 }
@@ -154,7 +159,18 @@ export function gitlabAdapter(read, project) {
         },
         holdEvidence: (isHuman, current) => sha && current.commentHead === sha ? blockingReviewer(source, me, current.comment, isHuman) : {},
         own: request.author?.username === me, reviewer,
-        cancellationJobs: () => cancellationJobs(this, source, sha),
+        cancellationJobs: () => cancellationJobs(this, source, request),
+        async reviewed() {
+          const note = mine.findLast(item => !item.system || /^approved this merge request/i.test(item.body));
+          return reviewer && note && versionAt(await source.versions(), note)?.head_commit_sha === sha;
+        },
+        retryJob: read.retryJob && (async (job, reserve) => {
+          const current = await source.request({ fresh: true });
+          if (current?.state !== 'opened' || current.draft || current.work_in_progress || current.sha !== sha ||
+              current.source_branch !== request.source_branch || !reserve()) return;
+          const retried = await read.retryJob(`${base}/jobs/${job.jobId}/retry`);
+          return `https://${projectKey(project)}/-/jobs/${retried?.id ?? job.id}`;
+        }),
         reviewing: reviewer && mine.some(note => !note.system),
         approvedSince: time => mine.some(note => note.system && Date.parse(note.created_at) >= time && /^approved this merge request/i.test(note.body)),
         reactions: source.reactions,

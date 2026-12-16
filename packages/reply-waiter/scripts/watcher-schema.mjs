@@ -17,7 +17,8 @@ export function defineSettings(entries) {
 
 const review = [
   ['flagCancelledRuns', both, 'boolean', false, 'Flag cancelled duplicates and show the retry command.'],
-  ['retryCommands', both, 'string', 'agent', 'Use `agent` to show the command without a restriction or `user` to reserve retries for you. Neither mode runs the command.'],
+  ['retryCommands', both, 'string', 'agent', 'Use `agent` to show the command without a restriction or `user` to reserve retries for you and disable automatic retries.'],
+  ['autoRerun', both, 'object', { cancelledDuplicates: false, flakyJobs: [], maxPerHead: 1 }, 'Opt in to retry cancelled duplicates or failed jobs matching a name pattern. The limit applies per job name and head commit.'],
   ['watchReviewCI', both, 'boolean', false, 'Notify once when pending checks finish on a change you review.'],
   ['holdReviewRequests', both, 'boolean', false, 'Hold reminders while another human reviewer requests changes.'],
   ['showCommitSubjects', both, 'boolean', false, 'Show commit subjects and file counts since your review.'],

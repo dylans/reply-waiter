@@ -1,6 +1,11 @@
 {
   "flagCancelledRuns": false,
   "retryCommands": "agent",
+  "autoRerun": {
+    "cancelledDuplicates": false,
+    "flakyJobs": [],
+    "maxPerHead": 1
+  },
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,

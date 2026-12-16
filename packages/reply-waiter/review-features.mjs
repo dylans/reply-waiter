@@ -23,6 +23,7 @@ export function reviewSettings(config, defaults) {
   const settings = {
     ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
     retryCommands: ['agent', 'user'].includes(config.retryCommands) ? config.retryCommands : defaults.retryCommands,
+    autoRerun: { ...structuredClone(defaults.autoRerun), ...config.autoRerun },
   };
   for (const { setting } of Object.values(shared)) settings[setting] = (config[setting] ?? defaults[setting]) === true;
   return settings;
@@ -34,6 +35,6 @@ export function reviewCandidate(author, me, draft, ignored) {
 
 export function reviewFeatures(host, settings, provider) {
   return Object.fromEntries(Object.entries(registry[provider] ?? shared)
-    .filter(([, feature]) => (!feature.setting || settings[feature.setting]) && feature.requires.every(key => host.capabilities.has(key)))
+    .filter(([, feature]) => (feature.enabled?.(settings) ?? (!feature.setting || settings[feature.setting])) && feature.requires.every(key => host.capabilities.has(key)))
     .map(([id, feature]) => [id, feature.poll]));
 }

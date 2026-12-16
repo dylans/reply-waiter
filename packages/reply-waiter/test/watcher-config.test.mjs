@@ -95,6 +95,17 @@ test('both watchers default retryCommands to agent and accept only agent or user
   }
 });
 
+test('automatic retries default to off and partial settings inherit the shared cap', t => {
+  const file = path.join(scratch(t), 'settings.json');
+  const settings = { repos: ['org/app'], projects: [{ project: 'org/app', folder: '~/app' }] };
+  for (const read of [github, gitlab]) {
+    fs.writeFileSync(file, JSON.stringify(settings));
+    assert.deepEqual(read(file).autoRerun, { cancelledDuplicates: false, flakyJobs: [], maxPerHead: 1 });
+    fs.writeFileSync(file, JSON.stringify({ ...settings, autoRerun: { flakyJobs: ['Unit *'] } }));
+    assert.deepEqual(read(file).autoRerun, { cancelledDuplicates: false, flakyJobs: ['Unit *'], maxPerHead: 1 });
+  }
+});
+
 test('shared review switches require an explicit true on both hosts and reviewer defaults are isolated', t => {
   const file = path.join(scratch(t), 'settings.json');
   const keys = ['watchReviewCI', 'flagCancelledRuns', 'holdReviewRequests', 'showCommitSubjects', 'watchReady'];
