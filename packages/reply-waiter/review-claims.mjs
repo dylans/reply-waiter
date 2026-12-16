@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { readJsonFile, writeJsonFile } from './wake-engine/index.mjs';
 import { execFileSync } from 'node:child_process';
 import { gitlabFetch } from './gitlab-fetch.mjs';
+import { githubDefaults } from './watcher-defaults.mjs';
 
-export const defaultClaimHours = 4;
+export const defaultClaimHours = githubDefaults.reviewClaimHours;
 
 const githubPull = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/;
 const gitlabRequest = /^(https?:\/\/[^\s/]+)\/(.+?)\/-\/merge_requests\/(\d+)/;

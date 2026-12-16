@@ -14,6 +14,7 @@
     "error-report.mjs",
     "codex-reply-waiter.mjs",
     "github-watcher.mjs",
+    "watcher-defaults.mjs",
     "merge-queue.mjs",
     "github-routing.mjs",
     "review-policy.mjs",

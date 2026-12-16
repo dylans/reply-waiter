@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { defineSettings } from '../scripts/watcher-schema.mjs';
+import { readConfig as github } from '../github-watcher.mjs';
+import { readConfig as gitlab } from '../gitlab-watcher.mjs';
+
+const root = path.resolve(import.meta.dirname, '..');
+function scratch(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watcher-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function generate(cwd, ...args) {
+  return spawnSync(process.execPath, ['scripts/watcher-config.mjs', ...args], { cwd, encoding: 'utf8' });
+}
+
+test('watcher defaults, examples and README match the schema', () => {
+  const result = generate(root, '--check');
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('check reports all stale files without changing them and generation restores parity', t => {
+  const dir = scratch(t);
+  fs.cpSync(path.join(root, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+  const readme = path.join(dir, 'README.md');
+  const stale = 'Before\n<!-- watcher-settings -->\nstale\n<!-- /watcher-settings -->\nAfter\n';
+  fs.writeFileSync(readme, stale);
+  const check = generate(dir, '--check');
+  assert.equal(check.status, 1);
+  for (const name of ['README.md', 'github.example.json', 'gitlab.example.json', 'watcher-defaults.mjs']) {
+    assert.ok(check.stderr.includes(name));
+  }
+  assert.equal(fs.readFileSync(readme, 'utf8'), stale);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'scripts']);
+  assert.equal(generate(dir).status, 0);
+  assert.match(fs.readFileSync(readme, 'utf8'), /^Before\n[^]*\nAfter\n$/);
+  assert.equal(generate(dir, '--check').status, 0);
+});
+
+test('schema rejects duplicate keys and overrides for unsupported hosts', () => {
+  const entry = ['sample', ['github'], 'number', 1, 'Sample'];
+  assert.throws(() => defineSettings([entry, entry]), /Duplicate setting/);
+  assert.throws(() => defineSettings([[...entry, { overrides: { gitlab: { default: 2 } } }]]), /Unsupported override/);
+});
+
+test('profile fallback preserves absent reviewer limits, explicit limits and strict switches', t => {
+  const file = path.join(scratch(t), 'github.json');
+  const profile = { repos: ['org/profile'] };
+  const first = github(file, profile);
+  assert.deepEqual(first.repos, profile.repos);
+  assert.equal(first.readyReviewerMax, undefined);
+  assert.equal(first.readyReviewerGraceSeconds, undefined);
+  assert.equal(first.reviewRules, undefined);
+  assert.equal(first.pollSeconds, 300);
+  assert.equal(first.reviewClaimHours, 4);
+  first.ignoreAuthors.push('sample');
+  first.folders.sample = 'org/example';
+  fs.writeFileSync(file, JSON.stringify({ repos: ['org/example'], readyReviewerMax: { blocking: 0 },
+    readyReviewerGraceSeconds: 0, watchReviewCI: 'true', watchReviewQueue: false, watchReady: true }));
+  const next = github(file, profile);
+  assert.deepEqual(next.repos, ['org/example']);
+  assert.deepEqual(next.ignoreAuthors, []);
+  assert.deepEqual(next.folders, {});
+  assert.deepEqual(next.readyReviewerMax, { blocking: 0 });
+  assert.equal(next.readyReviewerGraceSeconds, 0);
+  assert.equal(next.watchReviewCI, false);
+  assert.equal(next.watchReviewQueue, false);
+  assert.equal(next.watchReady, true);
+});
+
+test('GitLab applies its own interval, normalizes authors and defaults missing event kinds to enabled', t => {
+  const file = path.join(scratch(t), 'gitlab.json');
+  fs.writeFileSync(file, JSON.stringify({ projects: [{ project: 'org/app', folder: '~/app' }],
+    events: { opened: false }, ignoreAuthors: ['Example'], watchReady: 1 }));
+  const config = gitlab(file, '/home/example');
+  assert.equal(config.pollSeconds, 120);
+  assert.equal(config.watchReady, false);
+  assert.deepEqual(config.ignoreAuthors, ['example']);
+  assert.equal(config.projects[0].folder, '/home/example/app');
+  assert.deepEqual(config.events, { opened: false, ready: true, issue: true, comment: true, review: true, pipeline: true });
+});

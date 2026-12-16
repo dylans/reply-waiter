@@ -391,31 +391,51 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
-Set it up in `~/.config/reply-waiter/github.json` (see `github.example.json`):
+### GitHub and GitLab watcher settings
 
-| Field | What it does |
-|---|---|
-| `repos` | Repositories to watch, as `owner/name`. Without it the watcher does nothing. |
-| `ghUser` | Which `gh` account to use when you have several. |
-| `ignoreAuthors` | Pull request authors whose PRs you don't review. |
-| `ignoreCommenters` | Accounts whose comments on your PRs shouldn't wake you. |
-| `pollSeconds` | Seconds between checks (default 300). |
-| `firstRunLookbackHours` | On the very first check, how far back feedback and new or pushed pull requests still count (default 24). |
-| `remindMinutes` | How long before a teammate's pull request you still haven't reviewed is reported again (default 30). |
-| `remindWithinDays` | Reminders cover only pull requests updated within this many days (default 7). |
-| `reviewRules` | Ordered rules for teammate PRs. The first match wins. See [Choosing what to review](#choosing-what-to-review). |
-| `openReviewTabs` | Open the GitHub `/changes` page when someone requests your review directly (default `false`). |
-| `openReviewTabsQuietHours` | Use `{"start":"23:30","end":"05:45","timeZone":"America/Phoenix"}` to silence tabs from 23:30 up to 05:45. Omit `timeZone` for local time. Omit or set to `null` for no quiet hours. Equal endpoints or an invalid range suppress all tabs. |
-| `watchReviewThreads` | Report review threads resolved or unresolved, through one GraphQL call per pull request (default `false`). |
-| `scope` | Route your pull requests by branch and comments as well as by claim, and hold closures until the end of a turn (default `true`). |
-| `reviewClaimHours` | How long someone else's 👀 on a pull request holds back its review wake (default 4). |
-| `folders` | Folders that aren't a checkout but where you work on a repository, mapped to it, e.g. `{"/Users/me/work": "acme/app"}`. Without one, the watcher runs only when the session is inside a checkout of a watched repository. |
+Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/gitlab.json` for GitLab. The files `github.example.json` and `gitlab.example.json` include sample accounts and projects. Replace those with your own.
+
+<!-- watcher-settings -->
+| Setting | Type | Default | Hosts | Description |
+| --- | --- | --- | --- | --- |
+| `flagCancelledRuns` | boolean | false | GitHub, GitLab | Flag cancelled duplicates and show the manual retry command. |
+| `watchReviewCI` | boolean | false | GitHub, GitLab | Notify once when pending checks finish on a change you review. |
+| `holdReviewRequests` | boolean | false | GitHub, GitLab | Hold reminders while another human reviewer requests changes. |
+| `showCommitSubjects` | boolean | false | GitHub, GitLab | Show commit subjects and file counts since your review. |
+| `watchReady` | boolean | false | GitHub, GitLab | Notify when your change is ready to queue or merge. |
+| `readyReviewerMax` | object | Implicit zero blocking | GitHub | Explicit limits require the corresponding counts. Omit to allow a successful reviewer check without counts. |
+| `readyReviewerCheck` | string | null | GitHub | Check to use when no companion review links the summary. |
+| `readyReviewerGraceSeconds` | integer | 300 | GitHub | Seconds to allow for a delayed summary after the check finishes. |
+| `readyReviewer` | string | null | GitHub | Reviewer whose summary must pass for readiness. |
+| `ignoreReviewers` | array | [] | GitHub, GitLab | Reviewers whose change requests cannot hold reminders. |
+| `repos` | array | [] | GitHub | Watch owner/name repositories. An empty list falls back to your profile. |
+| `projects` | array | [] | GitLab | Each project needs a project path and a session folder. See [GitLab setup](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on). |
+| `projects[].host` | string | "gitlab.com" | GitLab | GitLab server for this project. |
+| `projects[].mineOnly` | boolean | false | GitLab | Limit updates to your own or assigned work and requests for your review. |
+| `ghUser` | string | null | GitHub | Select a gh account when you have several. |
+| `ignoreAuthors` | array | [] | GitHub, GitLab | Skip reviews of these authors. GitLab also skips their comments and issues. |
+| `ignoreCommenters` | array | [] | GitHub | Ignore these accounts’ comments on your pull requests. |
+| `reviewRules` | array | [] | GitHub, GitLab | Apply the first matching [review rule](#choosing-what-to-review). |
+| `openReviewTabs` | boolean | false | GitHub | Open the /changes page when someone requests your review directly. |
+| `openReviewTabsQuietHours` | object | null | GitHub | Use {"start":"23:30","end":"05:45","timeZone":"America/Phoenix"} to silence tabs overnight. Omit timeZone for local time. Equal endpoints or invalid ranges suppress all tabs. |
+| `events` | object | All enabled | GitLab | Set individual event kinds to false to silence them. |
+| `pollSeconds` | number | GitHub 300, GitLab 120 | GitHub, GitLab | Seconds between polls. |
+| `firstRunLookbackHours` | number | 24 | GitHub | Hours of feedback and pull request updates to include on the first poll. |
+| `remindMinutes` | number | 30 | GitHub | Minutes between reminders for an outstanding review. |
+| `remindWithinDays` | number | 7 | GitHub | Remind only for pull requests updated within this many days. |
+| `watchOwnPullRequests` | boolean | true | GitHub | Watch feedback on your pull requests. |
+| `watchReviewQueue` | boolean | true | GitHub | Watch teammate pull requests for review. |
+| `watchReviewThreads` | boolean | false | GitHub | Report thread resolution changes with a GraphQL call per pull request. |
+| `scope` | boolean | true | GitHub | Route by branch and comments as well as claim, and hold closures until the turn ends. |
+| `reviewClaimHours` | number | 4 | GitHub | Hours another reviewer’s 👀 reaction holds a review wake. |
+| `folders` | object | {} | GitHub | Map folders outside a checkout to repositories, e.g. {"/Users/me/work":"acme/app"}. |
+<!-- /watcher-settings -->
 
 The GitHub Stop hook in `settings.example.json` reads these options from `github.json`. Set `"openReviewTabs": true` to open your default browser once per PR and head commit across sessions sharing the same state directory. A new commit can open a new tab while you remain a requested reviewer. A team request alone does not qualify.
 
 Quiet hours discard the tab for that commit. Reminders cannot reopen it. The watcher skips CI and muted or batched reviews. If the PR is already claimed or handled, the watcher skips the tab for that commit, even after the claim expires. Opening a page never claims, comments on, approves or marks a PR reviewed. The watcher uses `open` on macOS, `xdg-open` on Linux and the Windows URL handler. If the browser command fails, the hook reports the error once through the configured error reporter and keeps the review link in the notification.
 
-Then copy `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/`, and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
+Then [install the Claude Code hooks](#install-for-claude-code) and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
 ### Choosing what to review
 
@@ -575,7 +595,7 @@ How it learns about changes, set by `source`:
 - `poll` (the default): reads each project's unresolved issues every `pollSeconds` seconds (120 by default).
 - `wake`: with `WAKE_URL` set, waits on a Wake server for the targets `sentry:<host>/<org>/<project>` and checks as soon as one fires, with a check at least every hour in case a webhook is missed. Wake has to turn GlitchTip or Sentry alert webhooks into those targets; without `WAKE_URL` or a Wake sign-in, it polls.
 
-Then copy `sentry-watcher.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
+Then copy `sentry-watcher.mjs`, `watcher-defaults.mjs`, `github-watcher.mjs`, `github-routing.mjs`, `review-policy.mjs`, `review-claims.mjs`, `reply-waiter.mjs`, `microsoft-graph.mjs`, `thread-routing.mjs`, `presets.mjs`, `error-report.mjs` and the `wake-engine` folder to `~/.claude/hooks/` (or run `npx @dylans/reply-waiter install`), and add its `Stop` entry from `settings.example.json`. Only the project issues endpoint is read; nothing is written to GlitchTip or Sentry.
 
 ## GitLab: merge requests, issues and pipelines in projects you work on
 
@@ -594,7 +614,7 @@ The first look only remembers what is already open, so an existing backlog never
 
 Which session: each project names a `folder`. The newest live session working in that folder or below it gets the update; with no such session it goes to the digest (`node ~/.claude/hooks/reply-waiter.mjs digest`). With a profile (see [Role presets](#role-presets)), the `opened` kind covers new and ready merge requests and new issues, `feedback` covers comments and reviews, and `attention` covers failed pipelines.
 
-Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defaults to `gitlab.com`. The token is `REPLY_WAITER_GITLAB_TOKEN` or `GITLAB_TOKEN`, else the Keychain item `reply-waiter-gitlab`, else the token `glab auth login` saved for that host. It needs `read_api`. Only merge requests, their notes and pipelines, and issues are read; nothing is written to GitLab.
+See the [watcher settings](#github-and-gitlab-watcher-settings). Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defaults to `gitlab.com`. The token is `REPLY_WAITER_GITLAB_TOKEN` or `GITLAB_TOKEN`, else the Keychain item `reply-waiter-gitlab`, else the token `glab auth login` saved for that host. It needs `read_api`. Only merge requests, their notes and pipelines, and issues are read; nothing is written to GitLab.
 
 To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
 
@@ -721,6 +741,8 @@ If you run a Wake server, which receives Linear, Notion and GitHub webhooks and 
 Releases are cut with changesets and published by CI; see [Releasing](https://github.com/dylans/reply-waiter#releasing) in the repository's README.
 
 ## Checking it
+
+Edit watcher settings in `scripts/watcher-schema.mjs`. From `packages/reply-waiter`, run `node scripts/watcher-config.mjs` to regenerate defaults, examples and the table. Use `--check` to detect drift without writing.
 
 - `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.

@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { cancellationNotices, recentRelease, finishedChecks, gitlabEyes } from './review-claims.mjs';
@@ -27,8 +28,7 @@ import {
   writeJsonFile,
 } from './wake-engine/index.mjs';
 
-export const eventKinds = ['opened', 'ready', 'issue', 'comment', 'review', 'pipeline'];
-const defaultPollSeconds = 120;
+export const eventKinds = Object.keys(defaults.events);
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
 const overlapMs = 2 * 60 * 1000;
 const keptNotes = 300;
@@ -44,35 +44,35 @@ const configPath = () =>
 
 const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
 
-const hostOf = value => String(value ?? 'gitlab.com').replace(/^https?:\/\//, '').replace(/\/+$/, '');
+const hostOf = value => String(value ?? gitlabProjectDefaults.host).replace(/^https?:\/\//, '').replace(/\/+$/, '');
 
 export function readConfig(file = configPath(), home = os.homedir()) {
   const config = readJsonFile(file, null);
-  const projects = (config?.projects ?? [])
+  const projects = (config?.projects ?? defaults.projects)
     .filter(project => project?.project && project?.folder)
     .map(project => ({
       host: hostOf(project.host),
       project: String(project.project),
       folder: path.resolve(expandHome(project.folder, home)),
       repo: null,
-      mineOnly: project.mineOnly === true,
+      mineOnly: (project.mineOnly ?? gitlabProjectDefaults.mineOnly) === true,
     }));
   if (projects.length === 0) {
     return null;
   }
-  const chosen = config.events ?? {};
+  const chosen = config.events ?? defaults.events;
   return {
-    watchReviewCI: config.watchReviewCI === true,
-    flagCancelledRuns: config.flagCancelledRuns === true,
-    ignoreReviewers: config.ignoreReviewers ?? [],
-    holdReviewRequests: config.holdReviewRequests === true,
-    showCommitSubjects: config.showCommitSubjects === true,
-    watchReady: config.watchReady === true,
+    watchReviewCI: (config.watchReviewCI ?? defaults.watchReviewCI) === true,
+    flagCancelledRuns: (config.flagCancelledRuns ?? defaults.flagCancelledRuns) === true,
+    ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
+    holdReviewRequests: (config.holdReviewRequests ?? defaults.holdReviewRequests) === true,
+    showCommitSubjects: (config.showCommitSubjects ?? defaults.showCommitSubjects) === true,
+    watchReady: (config.watchReady ?? defaults.watchReady) === true,
     projects,
     reviewRules: config.reviewRules,
-    ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
-    events: Object.fromEntries(eventKinds.map(kind => [kind, chosen[kind] !== false])),
-    pollSeconds: config.pollSeconds ?? defaultPollSeconds,
+    ignoreAuthors: (config.ignoreAuthors ?? defaults.ignoreAuthors).map(name => String(name).toLowerCase()),
+    events: Object.fromEntries(eventKinds.map(kind => [kind, (chosen[kind] ?? defaults.events[kind]) !== false])),
+    pollSeconds: config.pollSeconds ?? defaults.pollSeconds,
   };
 }
 

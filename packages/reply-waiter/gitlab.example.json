@@ -16,10 +16,10 @@
       "mineOnly": true
     }
   ],
-  "reviewRules": [],
   "ignoreAuthors": [
     "alerts-bot"
   ],
+  "reviewRules": [],
   "events": {
     "opened": true,
     "ready": true,
