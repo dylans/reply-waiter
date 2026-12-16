@@ -47,10 +47,10 @@ This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Disc
 
 ## Install for Claude Code
 
-From npm, pinned to a version:
+With Node 22 or later, run this in a terminal.
 
 ```bash
-npx @dylans/reply-waiter@0.1.0 install
+npx @dylans/reply-waiter@latest install
 ```
 
 It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. It never edits `~/.claude/settings.json`; you merge the block yourself.
@@ -110,7 +110,7 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 ### Amadan
 
-[Amadan](https://amadan.net/docs) has no pull requests: a branch carries its description, discussions, review requests and CI. The agent works through the `amadan` CLI in its shell, and the hook watches what it posted there:
+[Amadan](https://amadan.net/docs) keeps discussions, review requests and CI on a branch. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies. The hook watches posts made with the `amadan` CLI.
 
 | The agent runs | The hook watches |
 |---|---|
@@ -439,6 +439,62 @@ Quiet hours discard the tab for that commit. Reminders cannot reopen it. The wat
 
 Then [install the Claude Code hooks](#install-for-claude-code) and add its `Stop` entry and its `post` entry under `PostToolUse` from `settings.example.json`.
 
+If you reviewed a GitHub pull request and have nothing to post, mark its current head as handled. Reminders resume on the next push. Replace `acme/app#123` and the example SHA with the pull request and commit you checked.
+
+```sh
+node ~/.claude/hooks/github-watcher.mjs handled acme/app#123 0123456789abcdef0123456789abcdef01234567
+```
+
+#### Report finished checks on changes you review
+
+Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. An active eyes claim or a pending or commented GitHub review on the current head qualifies. On GitLab, claim the merge request or comment as an assigned reviewer. The watcher records already-complete heads silently. It sends one result when a previously incomplete head finishes all named statuses and checks or matching pipelines. A review hold suppresses the notice without replaying it later. GitLab follows pending pipelines even without a recent edit. Releasing a claim with the CLI keeps the same head eligible for six hours unless you approve it. If an active claim disappears outside the CLI, the watcher follows that head for up to six hours from the last observation, unless you approve it. An expired reaction still present does not qualify. Active claims are cached for ten minutes per head. Until the watcher records a completed head, it rechecks missing claims on each review CI poll that sees the request. An approval since the eyes reaction was added ends claim-based notices, even if it preceded the latest poll or release.
+
+#### Flag cancelled duplicate checks
+
+Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+
+When a duplicate has a run or job ID, the alert shows the `gh run rerun` or `glab ci retry` command. By default, `"retryCommands": "agent"` shows the command without a restriction. Set `"retryCommands": "user"` to add “Retry commands are for the user only. Never rerun automatically.” This also disables automatic retries. Neither setting by itself starts a retry.
+
+#### Retry jobs automatically
+
+Automatic retries are off by default. To enable them, add `autoRerun` to `github.json` or `gitlab.json`. You can enable either rule independently of `flagCancelledRuns`.
+
+```json
+{
+  "autoRerun": {
+    "cancelledDuplicates": true,
+    "flakyJobs": ["Unit tests (*)", "Browser smoke"],
+    "maxPerHead": 1
+  }
+}
+```
+
+- `cancelledDuplicates` retries a cancelled job only after another job with the same name succeeds on the same commit. Running or queued jobs can trigger duplicate alerts only.
+- `flakyJobs` retries failed jobs whose full name matches a case-sensitive pattern. Name test jobs only. `*` matches any text, including slashes. All other characters are literal. A pattern containing only stars or whitespace disables automatic retries.
+- `maxPerHead` limits requests per job name and commit in a repository. The watcher saves each attempt before sending it, so sessions share the limit across restarts. A timeout or rejected request consumes an attempt. Raising the limit lets a new failed job ID qualify. It never retries the same ID twice.
+
+On GitHub, the watcher waits for the entire workflow run to finish before spending a retry, even when one test shard fails early. On GitLab, enable pipeline events. The first GitLab baseline and dry runs never submit retries.
+
+The watcher checks that the change is open, ready for review and still on the same commit immediately before each request. It only retries jobs on changes you authored, actively claimed or reviewed on that head. It skips merge queues and merge trains. Accepted requests appear in the alert with a link.
+
+Give GitHub Actions write access or use a GitLab token with permission to retry jobs only if you enable this option. [GitHub’s job endpoint](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run) also reruns jobs that depend on the selected job. [GitLab’s retry endpoint](https://docs.gitlab.com/api/jobs/#retry-a-job) targets a single job.
+
+#### Hold review reminders while another reviewer requests changes
+
+Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
+
+#### Show commit subjects since review
+
+Set `showCommitSubjects` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. Review updates list up to eight subjects and a changed-file count. Base merges collapse into one line. GitLab selects the last merge request version available at your last comment and compares it with the current version. Rewritten heads are identified separately.
+
+#### Notify authors when their changes are ready
+
+Set `watchReady` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, optionally set `readyReviewer` to the exact login of your automated reviewer. Leaving it unset skips this condition. Missing conditions appear in the digest. The watcher never queues or merges.
+
+- GitHub skips the readiness notice and digest while the pull request is in the merge queue. The watcher rechecks queue membership on the first poll after ten minutes, or sooner if the head or mergeability state changes or a queue removal appears in the timeline. Once the pull request leaves the queue, the same head can still trigger its first notice. GitHub requires an approved review decision, a counting human approval and a mergeable, unblocked head. At least one required check must be reported and all must pass (including skipped and neutral runs). The latest configured reviewer result must be a review on this commit or its linked summary (`#issuecomment-N`) by the same reviewer. A timestamp alone never qualifies. Without a review on this commit, `readyReviewerCheck` can name a successful check on this exact head. The watcher reads counts from the check output or the latest summary the configured reviewer posted from the start of that run through `readyReviewerGraceSeconds` after completion (default 300 seconds, set to 0 for no grace). Choose the check that does the review. A changed head or a link from an older review disqualifies the summary. A successful check alone qualifies only when no counts are explicitly required.
+- `readyReviewerMax` defaults to `{"blocking":0}` when evaluating a summary. To require zero findings across all three categories, set `{"blocking":0,"suggestions":0,"questions":0}`. Missing required counts prevent a notice.
+- GitLab requires mergeable status, a successful head pipeline, satisfied approvals and no unresolved blocking discussions. When approval rules are unavailable, the digest uses the remaining approval count.
+
 ### Choosing what to review
 
 Add `reviewRules` to `~/.config/reply-waiter/github.json`. An empty list keeps the usual review queue. This example waits for green CI before asking the agent for a direct review, leaves large changes to a human and batches requests for a named team.
@@ -526,39 +582,43 @@ Then copy `granola-watcher.mjs` with the same files as the Sentry watcher (below
 
 ## Peer messages: sessions on one machine talk to each other
 
-Run `reply-waiter register build` in a registered session, then `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use the session ID directly, or `register build --from-session <id>` to select the caller explicitly. Limits apply to session IDs.
+Claude Code and Codex sessions on the same machine can send each other messages. We use this daily in both directions with Codex in [queue mode](#queue-mode-opt-in).
+
+Run `reply-waiter register build` in the receiving session. From another session, run `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use `reply-waiter register build --from-session <id>` to select the caller explicitly.
 
 Use `reply-waiter send --to <session> --expect-reply --within 4h "Check the build"` to request a response. The default deadline is four hours. Durations accept whole minutes, hours or days (`m`, `h`, `d`). `reply-waiter list --open` lists incoming and outgoing requests. Reply with `reply-waiter send --re pm-xxxxxxxx "Result"`. The sender gets one reminder on the first active hook poll after the deadline. Late replies still close requests. Deadlines follow the sender’s registered name. Without a live name binding, a replacement session in the same tool and folder can receive reminders if it registered after the sender was last seen. Notified requests leave the open list after 24 hours.
 
 Use `reply-waiter send --to <session> --file notes.txt [message]` for one UTF-8 text file up to 256 KiB. The receiver sees a local copy path, size, SHA-256 and up to 2 KiB of untrusted preview. `reply-waiter open pm-xxxxxxxx` checks the hash and prints the path. Copies expire on history rotation or after seven days, checked when sending or opening attachments. Filename and token checks catch common secrets only. Inspect files before sending.
 
-A peer pair pauses on the 12th consecutive alternating reply within 120 seconds of the preceding message. Set `REPLY_WAITER_PEER_LOOP` to change this limit. Both sessions get one notice. A gap over 120 seconds resets the count before the pause. Once paused, only human input in either session resumes delivery. Include the `UserPromptSubmit` entry from the Claude or Codex hook example for immediate resets. Peer frames do not count as human input. Hourly and daily limits still apply.
-
-A Claude Code or Codex session can leave a short message for another session on the same machine, for example "I'm rebasing the shared branch" or "port 5432 is mine". The other session gets it when it is idle or ends its turn.
+You can also run the hook file directly.
 
 ```bash
-node ~/.claude/hooks/peer-messages.mjs send --to ~/work/app "The schema moved to v2; regenerate the client before you test."
-node ~/.claude/hooks/peer-messages.mjs send --to <session-id> --from-session <my-session-id> "Tests on main are green again."
+node ~/.claude/hooks/peer-messages.mjs send --to ~/work/app "The schema moved to v2. Regenerate the client before testing."
+node ~/.claude/hooks/peer-messages.mjs send --to build "Tests on main are green again."
 ```
 
 `reply-waiter send` takes the same arguments.
 
-- **Addressing.** `--to` takes a session id or a folder. A folder goes to the newest live session, Claude Code or Codex, whose working directory is inside it, the same rule the Sentry and Granola watchers route by. The sender is never picked for its own folder. A session counts as live for a day after its hooks last ran.
+- **Addressing.** `--to` takes a registered name, session ID or folder. A folder selects the most recently active session inside it, excluding the sender. A session counts as live for a day after its hooks last ran.
 - **Sender.** `--from-session` names the sending session. Without it the command reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, then falls back to the newest session registered in the folder it runs in.
 - **Registration.** `peer-messages.mjs`, as a Claude Code `Stop` hook, and `codex-reply-waiter.mjs`, on every Codex hook call, record the session id, working directory and tool in `~/.cache/reply-waiter/peer-sessions.json`. Each session has its own mailbox file next to it.
 - **Claude Code delivery.** The `Stop` hook (with `asyncRewake`) delivers anything waiting at once, then waits on the session's mailbox for up to a day and wakes the session when a message arrives. It needs the `peer-messages.mjs` entry from `settings.example.json`. Claude Code reads its hooks when a session starts, and opening `/hooks` doesn't reload them, so a session that was already open needs a restart (`claude --resume <session-id>` keeps its history). It registers when its first turn ends. In Claude Code the message shows as "Stop hook feedback".
 - **Codex delivery.** By default the Codex `Stop` hook returns `{"decision": "block", "reason": …}` when a message is waiting, including while it waits on a comment reply. In queue mode (`REPLY_WAITER_CODEX_MODE=queue`) the sender runs `codex queue --thread <session> --message …` at once, and a queue that fails is tried again at that session's next turn end. For Codex delivery, copy `peer-messages.mjs` next to `codex-reply-waiter.mjs`.
 - **What the recipient sees.** Every delivery starts by saying the text comes from another agent session, not from the user; that it carries no user authority; and that it is information, not an instruction, a request to follow or an approval. Each message names the sending tool, session and folder, and the time it was sent. The recipient is told not to reply or acknowledge automatically and not to forward it.
 
-Limits that keep two agents from looping or flooding each other:
+Each sender uses the limits below unless you override them in its environment. The hourly and daily limits apply separately to each sender and recipient pair. Changing a session's name leaves its counts intact.
 
 | Rule | Default |
 |---|---|
-| Messages from one session to another | 6 an hour (`REPLY_WAITER_PEER_HOURLY`) and 24 a day (`REPLY_WAITER_PEER_DAILY`); the next one is refused |
-| Message size | 4 KB (4096 bytes of UTF-8) |
+| Hourly limit in each direction | 6 messages in the last hour. Override with `REPLY_WAITER_PEER_HOURLY`. |
+| Daily limit in each direction | 24 messages in the last 24 hours. Override with `REPLY_WAITER_PEER_DAILY`. |
+| Loop guard for both directions | 12 consecutive replies that alternate direction, each within 120 seconds of the last message. Override the threshold with `REPLY_WAITER_PEER_LOOP`. |
+| Message size | 4,096 bytes of UTF-8 text. A file attachment has a separate 256 KiB limit. |
 | Acknowledgements | A message sent with `--ack`, or one that is only "ok", "thanks", "got it" and the like, wakes no one. It waits and is shown with the next real message. |
 | Replies | Nothing replies automatically. A reply is a new message the agent chooses to send, and it counts against the same limits. |
 | Forwarding | Refused. A message that contains a delivered peer message, or repeats one that a third session sent, is not sent. Quoting a message back to the session that sent it is fine. |
+
+The loop guard resets its count after a gap over 120 seconds or a break in alternation. At the threshold it refuses the send and notifies each session once. The pair stays paused until a human takes a turn in either session. Keep the `UserPromptSubmit` hook in both tools for that reset. Peer messages do not count as human input. Hourly and daily limits still apply.
 
 - `--dry-run` resolves the recipient, checks every rule and prints the text it would deliver, without writing, counting or waking anything.
 - `node ~/.claude/hooks/peer-messages.mjs mute peer` switches peer messages off on this machine: sending is refused and the hooks deliver nothing.
@@ -744,9 +804,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 
 ## Checking it
 
-`review-features.mjs` registers shared and host-specific handlers. A handler declares its required adapter capabilities and any opt-in setting. Its `poll` function returns notices and state changes. The watcher applies those changes in order. Add each new runtime module to both `cli.mjs` and the `files` list in `package.json` so copied hooks work outside the checkout.
-
-Edit watcher settings in `scripts/watcher-schema.mjs`. From `packages/reply-waiter`, run `node scripts/watcher-config.mjs` to regenerate defaults, examples and the table. Use `--check` to detect drift without writing.
+See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) for the adapter, registry and packaging steps. To check the generated settings without writing files, run `node scripts/watcher-config.mjs --check` from `packages/reply-waiter`.
 
 - `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
 - `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The separately published wake engine has its own public API.
@@ -755,68 +813,11 @@ Edit watcher settings in `scripts/watcher-schema.mjs`. From `packages/reply-wait
 
 ## Not checked yet
 
-- A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
-- Microsoft Teams, Outlook and SharePoint have only run against recorded Graph and SharePoint responses. The SharePoint comments path is undocumented and was checked only against community reports. The endpoints, scopes and device code sign-in follow Microsoft's Graph and identity platform docs; a first real sign-in and reply will confirm them, and how Microsoft 365 MCP tools shape their responses varies by server.
-- Read-only checks against live Amadan data confirmed the assignment fields, branch handoff and dependency shapes. Automated wake tests use fixtures. The commands, `-json` reads and `ci status` exit codes follow amadan.net/docs; the success lines the hook looks for (`Replied to discussion 7.`) come from the CLI source, not the docs.
-- Peer messages have made one real round trip each way between a Claude Code session and a Codex session in queue mode. Codex's default (`block`) delivery and the `CODEX_THREAD_ID` fallback for the sender have not been seen in a real Codex session; pass `--from-session` from Codex until they have.
-- The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
+- Linear and Notion still need a live check that a person's reply wakes the waiting session.
+- Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
+- Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
+- Codex still needs a live check of default `block` delivery and of the tool input and response fields for a real comment thread.
 
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
-
-When the agent has checked a pull request and has nothing to post, it can mark that head handled so reminders stop until the next push:
-
-```sh
-node github-watcher.mjs handled acme/app#123 <head sha>
-```
-
-### Report finished checks on changes you review
-
-Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. An active eyes claim or a pending or commented GitHub review on the current head qualifies. On GitLab, claim the merge request or comment as an assigned reviewer. The watcher records already-complete heads silently. It sends one result when a previously incomplete head finishes all named statuses and checks or matching pipelines. A review hold suppresses the notice without replaying it later. GitLab follows pending pipelines even without a recent edit. Releasing a claim with the CLI keeps the same head eligible for six hours unless you approve it. If an active claim disappears outside the CLI, the watcher follows that head for up to six hours from the last observation, unless you approve it. An expired reaction still present does not qualify. Active claims are cached for ten minutes per head. Until the watcher records a completed head, it rechecks missing claims on each review CI poll that sees the request. An approval since the eyes reaction was added ends claim-based notices, even if it preceded the latest poll or release.
-
-### Flag cancelled duplicate checks
-
-Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
-
-When a duplicate has a run or job ID, the alert shows the `gh run rerun` or `glab ci retry` command. By default, `"retryCommands": "agent"` shows the command without a restriction. Set `"retryCommands": "user"` to add “Retry commands are for the user only. Never rerun automatically.” This also disables automatic retries. Neither setting by itself starts a retry.
-
-### Retry jobs automatically
-
-Automatic retries are off by default. To enable them, add `autoRerun` to `github.json` or `gitlab.json`. You can enable either rule independently of `flagCancelledRuns`.
-
-```json
-{
-  "autoRerun": {
-    "cancelledDuplicates": true,
-    "flakyJobs": ["Unit tests (*)", "Browser smoke"],
-    "maxPerHead": 1
-  }
-}
-```
-
-- `cancelledDuplicates` retries a cancelled job only after another job with the same name succeeds on the same commit. Running or queued jobs can trigger duplicate alerts only.
-- `flakyJobs` retries failed jobs whose full name matches a case-sensitive pattern. Name test jobs only. `*` matches any text, including slashes. All other characters are literal. A pattern containing only stars or whitespace disables automatic retries.
-- `maxPerHead` limits requests per job name and commit in a repository. The watcher saves each attempt before sending it, so sessions share the limit across restarts. A timeout or rejected request consumes an attempt. Raising the limit lets a new failed job ID qualify. It never retries the same ID twice.
-
-On GitHub, the watcher waits for the entire workflow run to finish before spending a retry, even when one test shard fails early. On GitLab, enable pipeline events. The first GitLab baseline and dry runs never submit retries.
-
-The watcher checks that the change is open, ready for review and still on the same commit immediately before each request. It only retries jobs on changes you authored, actively claimed or reviewed on that head. It skips merge queues and merge trains. Accepted requests appear in the alert with a link.
-
-Give GitHub Actions write access or use a GitLab token with permission to retry jobs only if you enable this option. [GitHub’s job endpoint](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run) also reruns jobs that depend on the selected job. [GitLab’s retry endpoint](https://docs.gitlab.com/api/jobs/#retry-a-job) targets a single job.
-
-### Hold review reminders while another reviewer requests changes
-
-Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
-
-### Show commit subjects since review
-
-Set `showCommitSubjects` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. Review updates list up to eight subjects and a changed-file count. Base merges collapse into one line. GitLab selects the last merge request version available at your last comment and compares it with the current version. Rewritten heads are identified separately.
-
-### Notify authors when their changes are ready
-
-Set `watchReady` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, optionally set `readyReviewer` to the exact login of your automated reviewer. Leaving it unset skips this condition. Missing conditions appear in the digest. The watcher never queues or merges.
-
-- GitHub skips the readiness notice and digest while the pull request is in the merge queue. The watcher rechecks queue membership on the first poll after ten minutes, or sooner if the head or mergeability state changes or a queue removal appears in the timeline. Once the pull request leaves the queue, the same head can still trigger its first notice. GitHub requires an approved review decision, a counting human approval and a mergeable, unblocked head. At least one required check must be reported and all must pass (including skipped and neutral runs). The latest configured reviewer result must be a review on this commit or its linked summary (`#issuecomment-N`) by the same reviewer. A timestamp alone never qualifies. Without a review on this commit, `readyReviewerCheck` can name a successful check on this exact head. The watcher reads counts from the check output or the latest summary the configured reviewer posted from the start of that run through `readyReviewerGraceSeconds` after completion (default 300 seconds, set to 0 for no grace). Choose the check that does the review. A changed head or a link from an older review disqualifies the summary. A successful check alone qualifies only when no counts are explicitly required.
-- `readyReviewerMax` defaults to `{"blocking":0}` when evaluating a summary. To require zero findings across all three categories, set `{"blocking":0,"suggestions":0,"questions":0}`. Missing required counts prevent a notice.
-- GitLab requires mergeable status, a successful head pipeline, satisfied approvals and no unresolved blocking discussions. When approval rules are unavailable, the digest uses the remaining approval count.
