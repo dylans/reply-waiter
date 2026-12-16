@@ -537,3 +537,22 @@ test('prompt hook excludes peer frames and resets the default guard after twelve
   await prompt('Continue');
   exchange(12);
 });
+
+test('either participant can resume a paused pair without resetting other pairs', () => {
+  const store = fixture({ a: { tool: 'codex' }, b: { tool: 'claude' }, c: { tool: 'codex' } });
+  const exchange = (fromSession, to, dryRun = false) => send(peerStore(store.dir), {
+    fromSession, to, dryRun, body: 'progress', env: { REPLY_WAITER_PEER_LOOP: '2' },
+  });
+  for (const peer of ['a', 'c']) {
+    exchange(peer, 'b');
+    exchange('b', peer);
+    assert.throws(() => exchange(peer, 'b', true), /paused/);
+    assert.equal(store.inbox(peer).length, 1);
+    assert.throws(() => exchange(peer, 'b'), /paused/);
+  }
+  store.humanTurn('a');
+  exchange('b', 'a');
+  assert.throws(() => exchange('b', 'c'), /paused/);
+  store.humanTurn('b');
+  exchange('b', 'c');
+});
