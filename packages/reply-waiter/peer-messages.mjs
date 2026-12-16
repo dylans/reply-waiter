@@ -62,7 +62,38 @@ const locked = (target, change) => {
 
 const pairKey = (from, to) => `${from}>${to}`;
 
+function senderFor(item, sessions, now) {
+  if (item.name) {
+    const holder = Object.keys(sessions).find(id => sessions[id].name === item.name && isLive(sessions, id, now));
+    if (holder) return holder;
+  }
+  const original = sessions[item.sender];
+  const cutoff = Date.parse(original?.seenAt ?? 0);
+  const matching = Object.entries(sessions).filter(([id, entry]) =>
+    id !== item.recipient.session && (!original || Date.parse(entry.registeredAt ?? entry.seenAt) > cutoff) &&
+    entry.cwd === item.cwd && entry.tool === item.tool && isLive(sessions, id, now));
+  return matching.sort((a,b) => Date.parse(b[1].seenAt) - Date.parse(a[1].seenAt))[0]?.[0] ?? item.sender;
+}
+
 export function peerStore(dir = peerStateDir()) {
+  const repliesFile = path.join(dir, 'peer-replies.json');
+  const pending = () => readJsonFile(repliesFile, {});
+  const overdue = (session, now) => {
+    if (!fs.existsSync(repliesFile)) return;
+    locked(repliesFile, () => {
+      const items = pending();
+      const sessions = readJsonFile(registryFile, {});
+      let changed = false;
+      for (const [id, item] of Object.entries(items)) {
+        if (item.notified || Date.parse(now) < Date.parse(item.deadline) || senderFor(item, sessions, now) !== session) continue;
+        add(session, { id: `pm-${randomBytes(4).toString('hex')}`, from: { session: 'reply-waiter', tool: 'reply-waiter', folder: 'local' }, sentAt: now, ack: false,
+          body: `no reply to ${id} (${item.preview}) from ${item.recipient.name ?? item.recipient.session} after ${item.within}` });
+        item.notified = now;
+        changed = true;
+      }
+      if (changed) writeJsonFile(repliesFile, items);
+    });
+  };
   const registryFile = path.join(dir, 'peer-sessions.json');
   const sentFile = path.join(dir, 'peer-sent.json');
   const inboxFile = session => path.join(dir, `peer-inbox-${safeName(session)}.json`);
@@ -74,11 +105,31 @@ export function peerStore(dir = peerStateDir()) {
       receivedFile(session),
       [...received(session), ...messages.map(({ id, from, body }) => ({ id, from: from.session, body }))].slice(-keptReceived),
     );
+  const add = (session, message) => locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), message]));
   return {
     dir,
+    pending,
+    awaiting: (session, now = new Date().toISOString()) => {
+      const sessions = readJsonFile(registryFile, {});
+      return Object.values(pending()).some(item => !item.notified && senderFor(item, sessions, now) === session);
+    },
+    sendTracked: (session, message, recipient) => locked(repliesFile, () => {
+      const items = pending();
+      if (message.re) delete items[message.re];
+      if (message.deadline) items[message.id] = {
+        sender: message.from.session, name: readJsonFile(registryFile, {})[message.from.session]?.name,
+        tool: message.from.tool, cwd: message.from.folder, recipient, deadline: message.deadline, within: message.within, preview: message.body.slice(0, 80),
+      };
+      add(session, message);
+      writeJsonFile(repliesFile, items);
+    }),
     sessions: () => readJsonFile(registryFile, {}),
     register: (session, fields) =>
-      locked(registryFile, () => writeJsonFile(registryFile, touchSession(readJsonFile(registryFile, {}), session, fields))),
+      locked(registryFile, () => {
+        const sessions = readJsonFile(registryFile, {});
+        const registeredAt = sessions[session]?.registeredAt ?? sessions[session]?.seenAt ?? fields.at;
+        writeJsonFile(registryFile, touchSession(sessions, session, { ...fields, registeredAt }));
+      }),
     bind: (name, session, now) => locked(registryFile, () => {
       const sessions = readJsonFile(registryFile, {});
       const current = sessions[session];
@@ -98,9 +149,10 @@ export function peerStore(dir = peerStateDir()) {
     }),
     inbox,
     received,
-    add: (session, message) => locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), message])),
-    takeReady: session =>
-      locked(inboxFile(session), () => {
+    add,
+    takeReady: (session, now = new Date().toISOString()) => {
+      overdue(session, now);
+      return locked(inboxFile(session), () => {
         const waiting = inbox(session);
         if (!waiting.some(message => !message.ack)) {
           return [];
@@ -108,7 +160,8 @@ export function peerStore(dir = peerStateDir()) {
         fs.rmSync(inboxFile(session), { force: true });
         remember(session, waiting);
         return waiting;
-      }),
+      });
+    },
     restore: (session, messages) =>
       locked(inboxFile(session), () => {
         const ids = new Set(messages.map(message => message.id));
@@ -161,12 +214,13 @@ const deliveredFrame = /\[(?:peer message|acknowledgement) pm-[0-9a-f]+\]|Messag
 
 export const muteHintFor = tool => `Not wanted? Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs mute peer.`;
 
-const describe = message =>
-  `[${message.ack ? 'acknowledgement' : 'peer message'} ${message.id}] from ${message.from.tool} session ${message.from.session} in ${message.from.folder}, sent ${message.sentAt}\n${message.body}`;
+const describe = (message, tool) =>
+  `[${message.ack ? 'acknowledgement' : 'peer message'} ${message.id}] from ${message.from.tool} session ${message.from.session} in ${message.from.folder}, sent ${message.sentAt}${message.re ? ' in reply to ' + message.re : ''}\n${message.body}` +
+  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs send --re ${message.id} "<reply>"` : '');
 
 export function frameMessages(messages, tool) {
   const ordered = [...messages].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt));
-  return [peerPreamble, ...ordered.map(describe), muteHintFor(tool)].join('\n\n');
+  return [peerPreamble, ...ordered.map(message => describe(message, tool)), muteHintFor(tool)].join('\n\n');
 }
 
 const expandHome = (folder, home = os.homedir()) => (folder === '~' ? home : folder.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
@@ -269,6 +323,9 @@ export function sendPeer({
   to,
   body,
   fromSession,
+  re,
+  expectReply = false,
+  within,
   ack = false,
   dryRun = false,
   store = peerStore(),
@@ -296,20 +353,33 @@ export function sendPeer({
   }
   const sessions = store.sessions();
   const from = resolveSender({ fromSession, sessions, env, cwd, now });
+  if (re) {
+    if (to) throw new Error('Use --re without --to. Nothing was sent.');
+    const item = store.pending()[re];
+    to = item?.recipient?.session === from.session ? senderFor(item, sessions, now) : store.received(from.session).find(entry => entry.id === re)?.from;
+    if (!to) throw new Error(`Unknown message ${re}. Nothing was sent.`);
+  }
+  const duration = /^([1-9]\d*)(m|h|d)$/.exec(within ?? '4h');
+  const due = Date.parse(now) + Number(duration?.[1]) * ({ m: 60000, h: hourMs, d: dayMs }[duration?.[2]]);
+  if ((within !== undefined && !expectReply) || (expectReply && (ack || !Number.isFinite(new Date(due).getTime())))) {
+    throw new Error('Use --expect-reply with a positive duration such as --within 4h and without --ack. Nothing was sent.');
+  }
   const target = resolveRecipient({ to, sessions, now, cwd, sender: from.session });
   if (forwardsReceived(text, store.received(from.session), target)) {
     throw new Error('This repeats a peer message another session sent you. Peer messages are never forwarded to a third session. Nothing was sent.');
   }
   store.spend({ from: from.session, to: target, now, limits, record: !dryRun });
   const recipient = sessions[target];
-  const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: ack || isAck(text), sentAt: now };
+  const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: !expectReply && (ack || isAck(text)), sentAt: now,
+    ...(re && { re }), ...(expectReply && { deadline: new Date(due).toISOString(), within: within ?? '4h' }) };
   const delivery = { session: target, tool: recipient.tool ?? 'unknown', folder: recipient.cwd ?? null, mode: recipient.mode ?? null };
   const pushNow = !message.ack && delivery.tool === 'codex' && delivery.mode === 'queue' && mode === 'wake';
   if (dryRun) {
     const framed = message.ack ? null : frameMessages([...store.inbox(target), message], delivery.tool);
     return { message, delivery, dryRun: true, text: framed, queue: pushNow ? queueArgs(target, framed, env) : null };
   }
-  store.add(target, message);
+  if (expectReply || re) store.sendTracked(target, message, { session: target, tool: delivery.tool, folder: delivery.folder, name: recipient.name });
+  else store.add(target, message);
   return { message, delivery, queued: pushNow ? deliverCodexQueue({ session: target, store, runQueue, env }) : null };
 }
 
@@ -321,6 +391,10 @@ export function parseSendArgs(args) {
     if (arg === '--') {
       words.push(...args.slice(index + 1));
       break;
+    } else if (arg === '--expect-reply') {
+      options.expectReply = true;
+    } else if (['--within', '--re'].includes(arg) && args[index + 1]) {
+      options[arg.slice(2)] = args[++index];
     } else if (arg === '--ack') {
       options.ack = true;
     } else if (arg === '--dry-run') {
@@ -334,7 +408,7 @@ export function parseSendArgs(args) {
       words.push(arg);
     }
   }
-  if (!options.to || words.length === 0) {
+  if ((!options.to && !options.re) || words.length === 0) {
     throw new Error(sendUsage);
   }
   return { ...options, body: words.join(' ') };
@@ -361,6 +435,7 @@ export const runSend = (args, options = {}) => sendReport(sendPeer({ ...parseSen
 
 export function peerAddress(command, args, { store = peerStore(), env = process.env, now = new Date().toISOString() } = {}) {
   const sessions = store.sessions();
+  if (command === 'list' && args[0] === '--open') return openReplies(args, { store, env, now });
   if (command === 'list' && !args.length) {
     return Object.entries(sessions).map(([id, entry]) =>
       [entry.name ?? '-', entry.tool, id, entry.cwd, entry.seenAt].join('\t')).join('\n');
@@ -371,6 +446,16 @@ export function peerAddress(command, args, { store = peerStore(), env = process.
   }
   const { session } = resolveSender({ fromSession, sessions, env, now });
   return store.bind(name, session, now);
+}
+
+export function openReplies(args, { store = peerStore(), env = process.env, now = new Date().toISOString(), fromSession } = {}) {
+  if (args.length !== 1 || args[0] !== '--open') throw new Error('usage: reply-waiter list --open');
+  const sessions = store.sessions();
+  const { session } = resolveSender({ fromSession, sessions, now, env });
+  return Object.entries(store.pending()).filter(([, item]) =>
+    (!item.notified || Date.parse(now) - Date.parse(item.notified) < dayMs) &&
+    [senderFor(item, sessions, now), item.recipient.session].includes(session))
+    .map(([id, item]) => `${id} ${item.sender} -> ${item.recipient.session} by ${item.deadline} ${item.preview}`).join('\n');
 }
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));

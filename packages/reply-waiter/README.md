@@ -492,6 +492,8 @@ Then copy `granola-watcher.mjs` with the same files as the Sentry watcher (below
 
 Run `reply-waiter register build` in a registered session, then `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use the session ID directly, or `register build --from-session <id>` to select the caller explicitly. Limits apply to session IDs.
 
+Use `reply-waiter send --to <session> --expect-reply --within 4h "Check the build"` to request a response. The default deadline is four hours. Durations accept whole minutes, hours or days (`m`, `h`, `d`). `reply-waiter list --open` lists incoming and outgoing requests. Reply with `reply-waiter send --re pm-xxxxxxxx "Result"`. The sender gets one reminder on the first active hook poll after the deadline. Late replies still close requests. Deadlines follow the sender’s registered name. Without a live name binding, a replacement session in the same tool and folder can receive reminders if it registered after the sender was last seen. Notified requests leave the open list after 24 hours.
+
 A Claude Code or Codex session can leave a short message for another session on the same machine, for example "I'm rebasing the shared branch" or "port 5432 is mine". The other session gets it when it is idle or ends its turn.
 
 ```bash

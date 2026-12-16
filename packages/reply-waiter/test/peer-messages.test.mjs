@@ -350,3 +350,72 @@ test('peer names move across tools and resolve before spending', async () => {
   assert.equal(ask('build').delivery.session, 'other');
   assert.match(store.inbox('fresh').at(-1).body, /lost the peer name build/);
 });
+
+test('reply requests survive restarts, remind once, and close on a linked reply', async () => {
+  const { openReplies } = await import('../peer-messages.mjs');
+  const store = fixture({ one: { tool: 'codex' }, two: { tool: 'claude' } });
+  const list = fromSession => openReplies(['--open'], { fromSession, store: peerStore(store.dir) });
+  const ask = () => send(store, { ...parseSendArgs(['--to', 'two', '--expect-reply', 'check']), fromSession: 'one' }).message;
+  const reply = id => send(peerStore(store.dir), { ...parseSendArgs(['--re', id, 'result']), fromSession: 'two' });
+  const first = ask();
+  const frame = frameMessages(store.takeReady('two', t0), 'claude');
+  assert.match(frame, /Reply expected by 2026-12-14T14:00/);
+  assert.ok(frame.includes('send --re ' + first.id));
+  for (const id of ['one', 'two']) assert.ok(list(id).includes(first.id));
+  assert.throws(() => reply('pm-unknown'), /Unknown message/);
+  assert.equal(reply(first.id).delivery.session, 'one');
+  assert.equal(list('two'), '');
+  assert.equal(store.takeReady('one', minutes(t0, 241)).length, 1);
+  const late = ask();
+  assert.equal(store.takeReady('one', minutes(t0, 239)).length, 0);
+  assert.match(peerStore(store.dir).takeReady('one', minutes(t0, 240))[0].body, /no reply .*after 4h/);
+  assert.deepEqual(store.takeReady('one', minutes(t0, 245)), []);
+  assert.equal(reply(late.id).message.re, late.id);
+  assert.equal(list('one'), '');
+});
+
+test('overdue notices follow a name or a replacement in the same folder and tool', () => {
+  for (const named of [true,false]) {
+    const store = fixture({one:{tool:'codex',cwd:'/work'}, two:{tool:'claude'}, stranger:{tool:'claude'}});
+    if(named) store.bind('build','one',t0);
+    const {message} = send(store,{fromSession:'one',to:'two',body:'build',expectReply:true});
+    assert.throws(()=>send(store,{fromSession:'stranger',re:message.id,body:'stop'}),/Unknown message/);
+    assert.throws(()=>send(store,{fromSession:'two',to:'one',re:message.id,body:'done'}),/without --to/);
+    const later=minutes(t0,1500);
+    registerPeerSession({session:'new',tool:'codex',cwd:named?'/else':'/work',store,at:later});
+    if(named) store.bind('build','new',later);
+    assert.equal(store.awaiting('new',later),true);
+    const [notice]=peerStore(store.dir).takeReady('new',later);
+    assert.equal(notice.from.tool,'reply-waiter');
+    assert.equal(store.takeReady('one',later).some(item => item.body.startsWith('no reply')), false);
+  }
+});
+
+test('an unnamed restart inherits pending replies before and after the deadline', () => {
+  for (const delay of [60, 300]) {
+    const store = fixture({ one: { tool: 'codex', cwd: '/work' }, two: { tool: 'claude' }, sibling: { tool: 'codex', cwd: '/work' } });
+    send(store, { fromSession: 'one', to: 'two', body: 'build', expectReply: true });
+    const at = minutes(t0, delay);
+    registerPeerSession({ session: 'new', cwd: '/work', tool: 'codex', at, store });
+    registerPeerSession({ session: 'sibling', cwd: '/work', tool: 'codex', at: minutes(at, 1), store });
+    assert.equal(store.awaiting('new', at), true);
+    const later = minutes(t0, 301);
+    assert.deepEqual(store.takeReady('one', later), []);
+    assert.match(store.takeReady('new', later)[0].body, /no reply/);
+  }
+});
+
+test('the Codex watch worker queues an overdue notice with no pending threads', async () => {
+  const at = new Date(Date.now() - 120000).toISOString();
+  const store = fixture({ q: { tool: 'codex', mode: 'queue', at }, reviewer: { tool: 'claude', at } });
+  send(store, { fromSession: 'q', to: 'reviewer', now: at, body: 'check build', expectReply: true, within: '1m' });
+  const bin = path.join(store.dir, 'fake-codex');
+  const record = path.join(store.dir, 'args.json');
+  fs.writeFileSync(bin, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)));\n`, { mode: 0o755 });
+  const env = { ...hookEnv(store), REPLY_WAITER_CODEX_MODE: 'queue', REPLY_WAITER_CODEX_BIN: bin };
+  const result = await runNode(codexHook, ['watch', 'q'], { env });
+  assert.equal(result.code, 0, result.stderr);
+  const args = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'q', '--message']);
+  assert.match(args[4], /no reply to pm-.*check build/);
+});
