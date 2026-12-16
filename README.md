@@ -1,6 +1,23 @@
 # reply-waiter
 
-Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams or Outlook, a Google Docs, Sheets, Slides or SharePoint comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
+Hooks that wake Claude Code or Codex when someone replies or another session sends a message. Claude Code can also watch GitHub and GitLab reviews, Amadan branches and assignments, Slack requests, Granola meeting notes, GlitchTip and Sentry issues, and deploys.
+
+The [thread waiter](packages/reply-waiter/README.md#tokens) follows conversations in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams and Outlook. It also follows comments in Google Docs, Sheets, Slides and SharePoint.
+
+## Claude Code quick start
+
+With Node 22 or later, run this in a terminal.
+
+```bash
+npx @dylans/reply-waiter@latest install
+```
+
+The installer copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
+
+1. If the settings file is missing, save the entire printed JSON block there. If the file exists, add the printed `hooks` key alongside your other settings. If you already have a `hooks` key, add missing events and append only missing entries to each existing event array.
+2. Restart Claude Code and run `/hooks`. Check for `reply-waiter.mjs` under `PostToolUse` and `Stop`, and `peer-messages.mjs` under `UserPromptSubmit`. Press Enter on an entry to see its full command.
+
+See [Claude Code install options](packages/reply-waiter/README.md#install-for-claude-code).
 
 ## Codex quick start
 
@@ -12,7 +29,7 @@ npx @dylans/reply-waiter@latest install --codex
 
 Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
-See [Codex delivery modes](packages/reply-waiter/README.md#codex) or [Claude Code setup](packages/reply-waiter/README.md#install-for-claude-code).
+See [Codex delivery modes](packages/reply-waiter/README.md#codex).
 
 ## Gemini CLI quick start
 
@@ -67,46 +84,66 @@ Gemini CLI uses the same session registry and locks. Its `AfterTool` hook record
 
 ```mermaid
 flowchart TD
-    C["Claude Code"] -->|PostToolUse| P["Follow a thread or record a PR or deploy"]
-    C -->|Stop| W["GitHub · GitLab · Granola<br/>Sentry · Deploy"]
-    P -->|PR or deploy| W
-    P -->|Comment| T["Thread waiter"]
-    W --> L["Wake engine: process locks"]
-    T --> L
-    L --> R["Route by owner, claim, or<br/>live session in a folder or repo"]
-    R --> M["Session mailbox"]
-    M --> A["Claude Code: asyncRewake"]
-    X["Codex"] -->|PostToolUse| F["Save thread for this session"]
-    F -->|Default| B["Stop polls for a reply"]
-    F -->|Queue mode| Q["Worker polls under a session lock"]
-    B --> D["Continue the turn with the reply"]
-    Q --> E["codex queue targets the thread"]
+    C["Claude Code"] -->|PostToolUse| T["Threads, Amadan branches<br/>PR and deploy ownership"]
+    C -->|Stop| W["GitHub, GitLab, Slack<br/>GlitchTip or Sentry<br/>Granola and deploys<br/>Optional Amadan inbox"]
+    T --> L["Wake engine locks and claims"]
+    W --> L
+    L --> R["Route to a session"]
+    R -->|Now| A["Claude Code asyncRewake"]
+    R -->|Pending or batched| M["Session mailbox"]
+    M --> A
+    X["Codex"] -->|PostToolUse| F["Save the thread for this session"]
+    F -->|Default| B["Stop polls for a reply<br/>and continues the turn"]
+    F -->|Queue mode| Q["A worker polls and runs<br/>codex queue for this session"]
 ```
 
-Claude Code watchers use locks to avoid duplicate polling. Each watcher keeps its own routing state. For example, a deploy belongs to the session that started it. Granola can look up the most recently active session under a configured folder. A hook can deliver a result immediately or leave it in the target session’s mailbox.
+Claude Code starts watchers at `Stop`. Slack can watch for requests from a configured owner. The [Amadan inbox](packages/reply-waiter/README.md#amadan) runs inside the thread waiter. A deploy belongs to the session that started it, while Granola looks up a live session in a configured folder.
 
-Codex uses the same wake engine for state files and worker locks. It follows supported comment threads. Its default Stop hook returns a block decision with the reply. In queue mode, a worker can deliver the reply after the turn ends. The five standing watchers above run in Claude Code.
+Codex shares the wake engine's state files and worker locks. Its default `Stop` hook waits for a thread reply and returns a block decision to continue the turn. In [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in), the turn can end while the worker waits.
+
+### How a review poll works
+
+Each host adapter declares the capabilities it can provide. The [feature registry](packages/reply-waiter/review-features.mjs) selects handlers whose requirements the adapter meets and whose settings allow them to run.
+
+```mermaid
+flowchart TD
+    G["GitHub and GitLab adapters<br/>API capabilities"] --> C["Per-poll read cache by URL"]
+    G -->|Fresh head read| B["Bypass the cached result"]
+    A["Amadan adapter<br/>CLI and Git capabilities"] --> R["Feature registry"]
+    C --> R
+    B --> R
+    R --> S["GitHub and GitLab<br/>Review CI and holds<br/>Cancellations<br/>Optional auto-rerun<br/>Commit summaries<br/>Readiness notices"]
+    R --> H["Host-only features<br/>GitHub review tabs, threads<br/>and merge queue timeline<br/>GitLab issues<br/>Amadan assignments, handoffs,<br/>landings and dependencies"]
+    S --> W["Update watcher state<br/>and route notices"]
+    H --> W
+    W -->|Current session| D["Wake now"]
+    W -->|Pending or batched| M["Session mailbox"]
+```
+
+Two features can share one GitHub or GitLab read in a poll. For example, review CI and cancellation alerts can use the same check runs. Before retrying a job, the watcher requests the current head with `{ fresh: true }`. That read replaces the cached result. [Automatic retries](packages/reply-waiter/README.md#retry-jobs-automatically) are off by default.
 
 ### Peer messages on one machine
 
 ```mermaid
 flowchart TD
-    C["Claude Code · Stop"] --> R["Peer session registry"]
-    X["Codex · PostToolUse or Stop"] --> R
-    S["reply-waiter send"] --> T{"Address"}
-    R -.-> T
-    T -->|Session ID| I["Exact live session"]
-    T -->|Folder| F["Newest live session inside folder<br/>excluding the sender"]
-    I --> M["Locked inbox for that session"]
-    F --> M
-    M -->|Message ready| D{"Recipient"}
-    D -->|Claude Code| A["Stop hook wakes Claude Code"]
-    D -->|Codex default| B["Stop continues the turn"]
-    D -->|Codex queue mode| Q["Sender runs codex queue"]
-    Q -->|Failure| U["Restore batch for next Stop"]
+    R["Peer registry<br/>register and list"] --> S["send --to<br/>Name, session ID or folder"]
+    S --> G{"Loop guard"}
+    G -->|Paused| P["Needs a human turn"]
+    G -->|Allowed| M["Recipient mailbox"]
+    M --> D["Claude Code or Codex Stop<br/>or immediate codex queue"]
+    M -->|--file| F["Local copy and SHA-256<br/>open verifies the hash"]
+    M -->|--expect-reply| E["Track the deadline"]
+    E -->|send --re| C["Close the request"]
+    E -->|Overdue| N["Remind the sender once"]
 ```
 
-The peer registry records the session ID, folder, tool, delivery mode and last activity. A session stays eligible for 24 hours. Acknowledgements wait for the next message. In batch mode, delivery waits for Stop. Muting peers stops sends and delivery.
+Claude Code registers at `Stop`. Codex registers at `PostToolUse` and `Stop`. Run `reply-waiter register build` to name a session and `reply-waiter list` to see the bindings. A name follows the latest registration. A folder selects the most recently active session inside it, excluding the sender. Sessions stay eligible for 24 hours after their last hook call.
+
+The sender can attach a file and request a reply in the same message. The recipient gets a preview and can run `reply-waiter open` with the message ID to check the copy. If the deadline passes, the sender's next poll delivers one reminder. A late reply still closes the request.
+
+The loop guard refuses new sends between two sessions that keep replying rapidly. Only a human turn in either session lifts the pause.
+
+Acknowledgements wait for the next message. In batch mode, delivery waits for `Stop`. If `codex queue` fails, the message returns to the mailbox for the next turn end. Muting peers stops sends and delivery.
 
 See [peer messages](packages/reply-waiter/README.md#peer-messages-sessions-on-one-machine-talk-to-each-other) for addressing and limits, and [Codex setup](packages/reply-waiter/README.md#codex) for the two delivery modes.
 
@@ -118,6 +155,16 @@ npm test
 ```
 
 `npm test` runs every test in both packages. They use fake APIs and no network.
+
+### Adding a feature
+
+Work in `packages/reply-waiter`. [Review CI](packages/reply-waiter/review-ci.mjs) is an example of a feature shared by GitHub and GitLab.
+
+1. Expose the required reads in each supported host adapter and declare them in `capabilities`. A missing capability skips the feature. An empty result means the read succeeded.
+2. Put `poll(ctx)` in a feature module. Declare `requires` and any `setting` or `enabled` condition. Register it in `review-features.mjs` and have the watcher call it and apply its result.
+3. Include the module in `cli.mjs` and the `files` list in `package.json` so the installer copies it from the published package.
+4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and README table. Amadan uses environment variables.
+5. Add a fixture in `test/poll-parity.test.mjs` for each affected host. Check the notices, saved state and API calls across polls and a restart. Run `npm test` from the repository root. It also checks generated settings and unused exports.
 
 ## Releasing
 
