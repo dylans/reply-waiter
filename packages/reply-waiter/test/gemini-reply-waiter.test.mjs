@@ -23,7 +23,7 @@ function fixture(t, { holdResponse = false } = {}) {
   const state = path.join(home, 'state');
   const profile = path.join(home, 'profile.json');
   const env = {
-    PATH: path.dirname(process.execPath), HOME: home, REPLY_WAITER_STATE_DIR: state, REPLY_WAITER_PROFILE: profile,
+    PATH: [home, path.dirname(process.execPath)].join(path.delimiter), HOME: home, REPLY_WAITER_STATE_DIR: state, REPLY_WAITER_PROFILE: profile,
     LINEAR_API_KEY: 'test-only', GITLAB_TOKEN: 'test-only',
   };
   const fakeApi = path.join(home, 'api.mjs');
@@ -251,6 +251,50 @@ test('shell notes only follow the configured GitLab host and the original discus
   assert.deepEqual(await hook(after, [{ notes: [reply] }]), {});
   assert.match((await hook(after, [{ notes: [{ id: 42 }, reply] }])).reason, /Answer\./);
   assert.equal(calls().length, 2);
+});
+
+test('Gemini cancels Amadan sign-in and discussion reads at the turn deadline and retries the wait once', async t => {
+  const { home, hook, calls } = fixture(t);
+  fs.appendFileSync(path.join(home, 'api.mjs'), `
+    AbortSignal.timeout = ms => {
+      const deadline = new AbortController();
+      if (ms <= 10000) setInterval(() => {
+        if (fs.existsSync('slow')) deadline.abort();
+      }, 10).unref();
+      return deadline.signal;
+    };
+  `);
+  fs.writeFileSync(path.join(home, 'amadan'), `#!${process.execPath}
+    const fs = require('node:fs');
+    const command = process.argv.slice(2).join(' ');
+    fs.appendFileSync('calls', command + '\\n');
+    if (command === 'hub') console.log('https://example.test');
+    if (command === 'auth whoami') console.log('reader');
+    if (command === 'discuss show example/app 7 -json') {
+      const post = { id: 2, created: Math.floor(Date.now() / 1000), author: 'Reader', body: 'Reply received.' };
+      console.log(JSON.stringify({ discussion: {}, posts: [post] }));
+    }
+    if (process.env.RESPONSE && command === JSON.parse(process.env.RESPONSE)) {
+      fs.writeFileSync('slow', '');
+      setTimeout(() => fs.appendFileSync('calls', 'finished late\\n'), 1500);
+    }
+  `, { mode: 0o755 });
+  await hook({
+    hook_event_name: 'AfterTool', tool_name: 'run_shell_command',
+    tool_input: { command: 'amadan branch review-request example/app topic' },
+    tool_response: { returnDisplay: 'Review 7 requested on topic — unassigned, any writer can claim it.' },
+  });
+  const auth = 'auth whoami';
+  const show = 'discuss show example/app 7 -json';
+  assert.deepEqual(await hook(after, auth), {});
+  assert.deepEqual(calls(), ['hub', auth]);
+  fs.unlinkSync(path.join(home, 'slow'));
+  assert.deepEqual(await hook(after, show), {});
+  assert.deepEqual(calls(), ['hub', auth, auth, show]);
+  fs.unlinkSync(path.join(home, 'slow'));
+  assert.match((await hook(after)).reason, /Reply received/);
+  assert.deepEqual(await hook(after), {});
+  assert.deepEqual(calls(), ['hub', auth, auth, show, auth, show]);
 });
 
 test('a thread API read in flight cannot consume a follow-up registration', async t => {
