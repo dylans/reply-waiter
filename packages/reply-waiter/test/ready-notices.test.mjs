@@ -369,3 +369,177 @@ test('GitHub rechecks a queued pull if the list and detail heads disagree', asyn
     assert.equal(moved.readinessDigest[0].summary, 'needs: current open head');
   }
 });
+
+test('GitHub retries unavailable readiness data and preserves the announcement across restarts', async () => {
+  const { pull, calls, lookup } = fixture();
+  Object.assign(pull, { user: { login: me }, mergeable: true });
+  const errors = [];
+  const reporter = { reportOnce: (key, error, options) => errors.push([key, error.message, options]) };
+  const poll = (state, enabled = true) => check({
+    config: { repos: [repo], watchOwnPullRequests: true, watchReady: enabled, ignoreCommenters: [] },
+    state: JSON.parse(JSON.stringify(state)), me, gh: lookup, now: () => now, reporter,
+  });
+  const reads = ['pulls', 'pulls/1/reviews', 'issues/1/comments', 'pulls/1/comments', 'issues/1/timeline',
+    'pulls/1', 'commits/' + sha + '/check-runs'];
+  let denied = true;
+  lookup.graphql = () => {
+    calls.push('approvals');
+    if (denied) throw new Error('denied');
+    const contexts = { nodes: [{ isRequired: true, state: 'SUCCESS' }], pageInfo: { hasNextPage: false } };
+    const pullRequest = {
+      state: 'OPEN', headRefOid: sha, reviewDecision: 'APPROVED',
+      latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author: { __typename: 'User', login: 'other' } }] },
+      commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts } } }] },
+    };
+    return { data: { repository: { pullRequest } } };
+  };
+  const off = await poll({}, false);
+  assert.equal(off.state.readiness, undefined);
+  assert.deepEqual(calls.splice(0), reads);
+  const failure = await poll(off.state);
+  const key = repo + '#1';
+  assert.deepEqual(errors, [['ready:' + key + '@' + sha, 'denied', { service: 'github' }]]);
+  assert.deepEqual(failure.readinessDigest, [{ kind: 'readiness', key, summary: 'needs: readiness data' }]);
+  assert.deepEqual(failure.updates, []);
+  assert.deepEqual(calls.splice(0), [...reads, 'approvals']);
+  denied = false;
+  const retry = await poll(failure.state);
+  assert.deepEqual(calls.splice(0), [...reads, 'approvals']);
+  assert.equal(retry.updates[0].text, 'ready to queue: #1 Change. Notification only. Do not queue or merge.');
+  const repeated = await poll(retry.state);
+  assert.deepEqual(repeated.updates, []);
+  assert.deepEqual(repeated.state.readiness[key], { sha, summary: null, announced: [sha] });
+  assert.deepEqual(calls, reads);
+});
+
+test('GitLab retries failed readiness reads on tracked requests, then stops after delivery', async () => {
+  const { mr, routes, lookup, calls, gitlab } = fixture();
+  Object.assign(mr, {
+    author: { username: me }, state: 'opened', head_pipeline: { sha, status: 'success' },
+    detailed_merge_status: 'mergeable', blocking_discussions_resolved: true,
+  });
+  const errors = [];
+  const poll = (state, tracked = false) => gitlab(structuredClone(state), {
+    get(url) {
+      const response = lookup(url);
+      if (tracked && url.includes('/merge_requests?')) return [];
+      if (url.endsWith('/approvals') && !routes['merge_requests/1/approvals']) throw new Error('denied');
+      return response;
+    },
+    onError: (error, project, key) => errors.push([key, error.message]),
+  });
+  const list = ['merge_requests', 'issues'];
+  const item = 'merge_requests/1';
+  const baseline = [item + '/notes', item + '/pipelines'];
+  const readiness = [...baseline, item, item + '/approvals'];
+  const failed = await poll();
+  assert.deepEqual(calls.splice(0), [...list, ...readiness]);
+  assert.deepEqual(errors, [['ready:1@' + sha, 'denied']]);
+  assert.deepEqual(failed.readinessDigest, [{ kind: 'readiness', key: 'gitlab.com/example/app!1', summary: 'needs: readiness data' }]);
+  assert.deepEqual(failed.events, []);
+  const repeat = await poll(failed.state, true);
+  assert.deepEqual(repeat.readinessDigest, []);
+  assert.deepEqual(calls.splice(0), [...list, item, ...readiness]);
+  routes[item + '/approvals'] = { approved: true };
+  const ready = await poll(repeat.state, true);
+  assert.deepEqual(calls.splice(0), [...list, item, ...readiness]);
+  assert.equal(ready.events[0].detail, 'ready to merge: !1 Change. Notification only. Do not merge.');
+  const announced = await poll(ready.state);
+  assert.deepEqual(announced.state.requests[1].readiness, { sha, summary: null, announced: [sha] });
+  assert.deepEqual(calls.splice(0), [...list, ...baseline]);
+  const quiet = await poll(announced.state, true);
+  assert.deepEqual(quiet.events, []);
+  assert.deepEqual(calls, list);
+});
+
+test('GitHub distinguishes a human approval from the latest automated review', async () => {
+  const { lookup, github, pull, routes } = fixture();
+  Object.assign(pull, { user: { login: me }, mergeable: true });
+  const reviewer = 'review-bot';
+  const author = { __typename: 'User', login: reviewer };
+  const contexts = { nodes: [{ isRequired: true, state: 'SUCCESS' }], pageInfo: { hasNextPage: false } };
+  const pullRequest = {
+    state: 'OPEN', headRefOid: sha, reviewDecision: 'APPROVED', reviewRequests: { nodes: [] },
+    latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author }] },
+    commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts } } }] },
+  };
+  lookup.graphql = () => ({ data: { repository: { pullRequest } } });
+  const review = { state: 'COMMENTED', user: { login: reviewer }, commit_id: sha };
+  routes['pulls/1/reviews'] = [
+    { ...review, body: '1 blocking', submitted_at: '2026-12-14T11:59:00Z' },
+    { ...review, body: '0 blocking', submitted_at: now },
+  ];
+  const needsHuman = await github({}, { readyReviewer: reviewer });
+  assert.equal(needsHuman.readinessDigest[0].summary, 'needs: human approval');
+  author.login = 'teammate';
+  const ready = await github(needsHuman.state, { readyReviewer: reviewer });
+  assert.equal(ready.updates.length, 1);
+  const closed = await check({
+    config: { repos: [repo], watchOwnPullRequests: true, watchReady: true },
+    state: ready.state, me, now: () => now,
+    gh: url => url.endsWith('/pulls/1') ? [{ state: 'closed' }] : [],
+  });
+  assert.deepEqual(closed.state.readiness, {});
+});
+
+test('GitLab tracks readiness only for the author and deduplicates across returning heads', async () => {
+  const { mr, gitlab, routes, calls } = fixture();
+  const requests = await gitlab();
+  assert.equal(requests.state.requests[1].readiness, undefined);
+  assert.ok(!calls.includes('merge_requests/1/approvals'));
+  Object.assign(mr, {
+    author: { username: me }, state: 'opened', detailed_merge_status: 'mergeable',
+    head_pipeline: { sha: 'previous', status: 'success' }, blocking_discussions_resolved: false,
+  });
+  routes['merge_requests/1/approvals'] = { approved: true };
+  const first = await gitlab();
+  assert.equal(first.readinessDigest[0].summary, 'needs: green checks, resolved discussions');
+  mr.sha = 'next';
+  const second = await gitlab(first.state);
+  assert.deepEqual(second.readinessDigest, first.readinessDigest);
+  assert.ok(!calls.includes('merge_requests/1/discussions'));
+  mr.blocking_discussions_resolved = true;
+  mr.head_pipeline.sha = mr.sha;
+  const next = await gitlab(second.state);
+  mr.head_pipeline.sha = mr.sha = sha;
+  const original = await gitlab(next.state);
+  assert.equal(next.events[0].kind, 'mergeReady');
+  assert.equal(original.events[0].kind, 'mergeReady');
+  mr.head_pipeline.sha = mr.sha = 'next';
+  assert.deepEqual((await gitlab(original.state)).events, []);
+});
+
+test('GitLab stops at the first blocking discussion even when it appears on page two', async () => {
+  const { mr, routes, lookup, gitlab } = fixture();
+  Object.assign(mr, {
+    author: { username: me }, state: 'opened', head_pipeline: { sha, status: 'success' }, detailed_merge_status: 'mergeable',
+  });
+  routes['merge_requests/1/approvals'] = { approved: true };
+  const pages = [];
+  const result = await gitlab(undefined, {
+    get(url) {
+      if (!url.includes('/discussions?')) return lookup(url);
+      const page = new URL(url).searchParams.get('page');
+      pages.push(page);
+      if (page === '1') return Array.from({ length: 100 }, () => ({ notes: [{ resolvable: true, resolved: true }] }));
+      return [{ notes: [{ resolvable: true, resolved: false }] }];
+    },
+  });
+  assert.deepEqual(pages, ['1', '2']);
+  assert.equal(result.readinessDigest[0].summary, 'needs: resolved discussions');
+  assert.deepEqual(result.events, []);
+});
+
+test('GitHub reports missing approval access without announcing an empty check list as ready', async () => {
+  const { pull, lookup } = fixture();
+  pull.user.login = me;
+  const errors = [];
+  const result = await check({
+    config: { repos: [repo], watchOwnPullRequests: true, watchReady: true, ignoreCommenters: [] },
+    state: {}, me, gh: lookup, now: () => now,
+    reporter: { reportOnce: key => errors.push(key) },
+  });
+  assert.deepEqual(errors, ['ready:' + repo + '#1@' + sha]);
+  assert.equal(result.readinessDigest[0].summary, 'needs: readiness data');
+  assert.deepEqual(result.updates, []);
+});

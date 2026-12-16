@@ -45,6 +45,15 @@ export function gitlabRequest(get, url, capabilities = new Set(['approvalRules']
         return undefined;
       }
     },
+    async blockedByDiscussion(detail) {
+      const resolved = detail.blocking_discussions_resolved;
+      if (typeof resolved === 'boolean') return !resolved;
+      for (let page = 1; ; page++) {
+        const threads = await this.threads(page);
+        if (threads.some(thread => thread.notes.some(note => note.resolvable && !note.resolved && note.blocking !== false))) return true;
+        if (threads.length < 100) return false;
+      }
+    },
     threads: page => get(`${url}/discussions?per_page=100` + (page ? '&page=' + page : '')),
     files: page => get(`${url}/diffs?per_page=100&page=${page}`),
     comments: (sort, page) => get(`${url}/notes?sort=${sort}&order_by=created_at&per_page=100` + (page ? '&page=' + page : '')),
