@@ -18,6 +18,7 @@
     "github-routing.mjs",
     "review-policy.mjs",
     "review-claims.mjs",
+    "review-poll.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
     "slack-watcher.mjs",

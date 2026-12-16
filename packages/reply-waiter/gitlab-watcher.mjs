@@ -7,6 +7,7 @@ import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
+import { trackedRequests, cachedClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -152,15 +153,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   }
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
-  const known = state?.requests ?? {};
-  if (watchReviewCI) {
-    const listed = new Set(requests.map(request => String(request.iid)));
-    for (const [id, saved] of Object.entries(known)) {
-      if (!saved.waitingCI || listed.has(id)) continue;
-      const request = await get(`${base}/merge_requests/${id}`);
-      if (request.state === 'opened') requests.push(request);
-    }
-  }
+  const known = { ...state?.requests };
+  if (watchReviewCI) await trackedRequests(requests, known, saved => saved.waitingCI, get, base, onError, project);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -195,8 +189,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
           const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
           const released = at && !notes.some(note => note.author?.username === me && note.system && note.created_at >= at && /^approved this merge request/i.test(note.body));
           record.ciClaim = before?.ciClaim;
-          if (!commented && !released && (record.ciClaim?.sha !== request.sha || Date.parse(now) - record.ciClaim.checked >= 600000)) {
-            record.ciClaim = {sha:request.sha,checked:Date.parse(now),active:activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)),me,now)};
+          if (!commented && !released) {
+            record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
+              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now));
           }
           if (commented || released || record.ciClaim?.active) {
             record.waitingCI = true;

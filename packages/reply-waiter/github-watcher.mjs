@@ -28,6 +28,7 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
+import { reviewCandidate, cachedClaim } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
@@ -487,7 +488,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         continue;
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
-      const checkCI = config.watchReviewCI && login(pull) !== me && !pull.draft && !config.ignoreAuthors.includes(login(pull)) && !nextState.reviewCI[key]?.includes(pull.head.sha);
+      const checkCI = config.watchReviewCI && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull))) && !nextState.reviewCI[key]?.includes(pull.head.sha);
       if (!checkCI && skipQueue) continue;
       const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
       const lastReviewed = lastReview(gh, repo, pull, me, reviews);
@@ -498,9 +499,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
           const at = releasedAt({service:'github',repo,number:pull.number},me,pull.head.sha,now());
           const released = at && !reviews.some(review => login(review) === me && review.state === 'APPROVED' && review.submitted_at >= at);
-          const cached = nextState.ciClaims[key];
-          if (!reviewing && !released && (cached?.sha !== pull.head.sha || Date.parse(now()) - cached.checked >= 600000)) {
-            nextState.ciClaims[key] = {sha:pull.head.sha,checked:Date.parse(now()),active:activeClaim(reactions(), me, now(), config.reviewClaimHours)};
+          if (!reviewing && !released) {
+            nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
+              activeClaim(reactions(), me, now(), config.reviewClaimHours));
           }
           if (reviewing || released || nextState.ciClaims[key]?.active) {
             const text = reviewedChecks(gh, repo, pull);
