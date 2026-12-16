@@ -2,6 +2,21 @@
 
 Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams or Outlook, a Google Docs, Sheets, Slides or SharePoint comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
 
+## Claude Code quick start
+
+With Node 22 or later, run this in a terminal.
+
+```bash
+npx @dylans/reply-waiter@latest install
+```
+
+The installer copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
+
+1. If the settings file is missing, save the entire printed JSON block there. If the file exists, add the printed `hooks` key alongside your other settings. If you already have a `hooks` key, add missing events and append only missing entries to each existing event array.
+2. Restart Claude Code and run `/hooks`. Check for `reply-waiter.mjs` under `PostToolUse` and `Stop`, and `peer-messages.mjs` under `UserPromptSubmit`. Press Enter on an entry to see its full command.
+
+See [Claude Code install options](packages/reply-waiter/README.md#install-for-claude-code).
+
 ## Codex quick start
 
 With Node 22 or later, run this in a terminal.
@@ -12,7 +27,7 @@ npx @dylans/reply-waiter@latest install --codex
 
 Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
-See [Codex delivery modes](packages/reply-waiter/README.md#codex) or [Claude Code setup](packages/reply-waiter/README.md#install-for-claude-code).
+See [Codex delivery modes](packages/reply-waiter/README.md#codex).
 
 ## In action
 
