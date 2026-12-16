@@ -331,3 +331,21 @@ test('batched peer messages wait for the next Codex Stop instead of interrupting
   assert.equal(codexPeerStop({ ...options, polling: true }), null);
   assert.match(codexPeerStop(options), /Build finished/);
 });
+
+test('peer names move within a tool and resolve before spending', async () => {
+  const { peerAddress } = await import('../peer-messages.mjs');
+  const store = fixture({ old: { tool: 'codex' }, fresh: { tool: 'codex' }, other: { tool: 'claude' } });
+  const register = (id, name) => peerAddress('register', [name], { store, env: { CODEX_THREAD_ID: id }, now: t0 });
+  for (const bad of ['A', 'a/b', '', 'x'.repeat(33)]) assert.throws(() => register('old', bad), /Invalid/);
+  const ask = to => send(peerStore(store.dir), { to, fromSession: 'sender', body: 'check', limits: { hourly: 1, daily: 2 } });
+  assert.throws(() => ask('build'), /Nothing was sent/);
+  register('old', 'build');
+  assert.equal(ask('build').delivery.session, 'old');
+  register('fresh', 'build');
+  assert.match(store.inbox('old').at(-1).body, /lost the peer name build/);
+  assert.equal(ask('build').delivery.session, 'fresh');
+  assert.throws(() => ask('fresh'), /Limit reached/);
+  assert.match(peerAddress('list', [], { store }), /build\tcodex\tfresh\t.*2026/);
+  register('other', 'build');
+  assert.throws(() => ask('build'), /Multiple tools/);
+});

@@ -28,7 +28,7 @@ const dayMs = 24 * hourMs;
 const keptReceived = 50;
 const lockWaitMs = 5000;
 
-export const sendUsage = 'usage: reply-waiter send --to <folder|session-id> [--from-session <id>] [--ack] [--dry-run] "<message>"';
+export const sendUsage = 'usage: reply-waiter send --to <folder|session-id|name> [--from-session <id>] [--ack] [--dry-run] "<message>"';
 
 export const peerStateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
 
@@ -79,6 +79,23 @@ export function peerStore(dir = peerStateDir()) {
     sessions: () => readJsonFile(registryFile, {}),
     register: (session, fields) =>
       locked(registryFile, () => writeJsonFile(registryFile, touchSession(readJsonFile(registryFile, {}), session, fields))),
+    bind: (name, session, now) => locked(registryFile, () => {
+      const sessions = readJsonFile(registryFile, {});
+      const current = sessions[session];
+      if (!current?.tool || !isLive(sessions, session, now)) throw new Error('Register from a live peer session.');
+      if (!/^[a-z0-9-]{1,32}$/.test(name) || Object.hasOwn(sessions, name)) throw new Error('Invalid or conflicting peer name.');
+      for (const [id, entry] of Object.entries(sessions)) {
+        if (id === session || entry.name !== name || entry.tool !== current.tool) continue;
+        delete entry.name;
+        locked(inboxFile(id), () => writeJsonFile(inboxFile(id), [...inbox(id), {
+          id: `pm-${randomBytes(4).toString('hex')}`, from: { session, tool: current.tool, folder: current.cwd },
+          sentAt: now, ack: false, body: `You lost the peer name ${name}. It moved to session ${session}.`,
+        }]));
+      }
+      current.name = name;
+      writeJsonFile(registryFile, sessions);
+      return `Registered ${name} for ${current.tool} session ${session}.`;
+    }),
     inbox,
     received,
     add: (session, message) => locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), message])),
@@ -157,13 +174,16 @@ const expandHome = (folder, home = os.homedir()) => (folder === '~' ? home : fol
 const looksLikeFolder = to => to.includes('/') || to.startsWith('~') || to.startsWith('.');
 
 export function resolveRecipient({ to, sessions, now, cwd = process.cwd(), sender }) {
-  if (sessions[to]) {
+  if (Object.hasOwn(sessions, to)) {
     if (!isLive(sessions, to, now)) {
       throw new Error(`Session ${to} hasn't been seen for a day. Nothing was sent.`);
     }
     return to;
   }
   if (!looksLikeFolder(to)) {
+    const matches = Object.keys(sessions).filter(id => sessions[id].name === to && isLive(sessions, id, now));
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) throw new Error(`Multiple tools use ${to}. Pass a session id. Nothing was sent.`);
     throw new Error(`No Claude Code or Codex session ${to} has registered on this machine. Nothing was sent.`);
   }
   const folder = path.resolve(cwd, expandHome(to));
@@ -339,12 +359,26 @@ export function sendReport({ message, delivery, dryRun, text, queue, queued }) {
 
 export const runSend = (args, options = {}) => sendReport(sendPeer({ ...parseSendArgs(args), ...options }));
 
+export function peerAddress(command, args, { store = peerStore(), env = process.env, now = new Date().toISOString() } = {}) {
+  const sessions = store.sessions();
+  if (command === 'list' && !args.length) {
+    return Object.entries(sessions).map(([id, entry]) =>
+      [entry.name ?? '-', entry.tool, id, entry.cwd, entry.seenAt].join('\t')).join('\n');
+  }
+  const [name, flag, fromSession] = args;
+  if (command !== 'register' || !(args.length === 1 || (args.length === 3 && flag === '--from-session'))) {
+    throw new Error('usage: reply-waiter register <name> [--from-session <id>] | list');
+  }
+  const { session } = resolveSender({ fromSession, sessions, env, now });
+  return store.bind(name, session, now);
+}
+
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-if (isMainModule(import.meta.url) && ['send', 'mute'].includes(process.argv[2])) {
+if (isMainModule(import.meta.url) && ['send', 'mute', 'register', 'list'].includes(process.argv[2])) {
   try {
     const [command, ...args] = process.argv.slice(2);
-    process.stdout.write(`${command === 'mute' ? muteKind(args[0] ?? '') : runSend(args)}\n`);
+    process.stdout.write(`${command === 'mute' ? muteKind(args[0] ?? '') : command === 'send' ? runSend(args) : peerAddress(command, args)}\n`);
     process.exit(0);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
