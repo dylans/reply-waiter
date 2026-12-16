@@ -8,7 +8,7 @@ export const reviewThreadsQuery =
 export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
   repository(owner:$owner,name:$name) {
     pullRequest(number:$number) {
-      state isDraft headRefOid reviewDecision
+      state isDraft headRefOid reviewDecision isInMergeQueue
       latestOpinionatedReviews(first:100,writersOnly:true) { nodes { state author { __typename login } } }
       reviewRequests(first:100) { nodes { requestedReviewer { ... on Team { slug } } } }
       commits(last:1) { nodes { commit {
@@ -42,6 +42,7 @@ function approvals(gh, owner, name, pull, detail) {
     if (response?.errors?.length || !pr) throw new Error('Readiness unavailable');
     head = pr.commits.nodes[0]?.commit;
     if (pr.isDraft || pr.state !== 'OPEN' || pr.headRefOid !== sha || head?.oid !== sha || detail?.head?.sha !== sha) return null;
+    if (pr.isInMergeQueue) break;
     const contexts = head.statusCheckRollup?.contexts;
     if (!contexts) break;
     required.push(...contexts.nodes.filter(check => check.isRequired));
@@ -92,6 +93,15 @@ export function githubAdapter(client, repo) {
       const mine = reviews.filter(review => review.user?.login === me);
       return {
         sha, ref: `#${number}`, target: { service: 'github', repo, number },
+        holdEvidence(isHuman) {
+          const latest = new Map();
+          for (const review of reviews) {
+            if (review.commit_id === sha && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.user?.login, review);
+          }
+          if (latest.has(me) && latest.get(me).state !== 'DISMISSED') return { decided: true };
+          const blocker = [...latest.values()].find(item => item.state === 'CHANGES_REQUESTED' && isHuman(item.user));
+          return { reviewer: blocker?.user.login };
+        },
         own: pull.user?.login === me,
         reviewer: mine.some(review => review.commit_id === sha),
         cancellationJobs: () => cancellationJobs(this.checks(sha), sha),

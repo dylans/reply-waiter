@@ -433,6 +433,11 @@ test('GitHub forgets pending heads on closure or lost eligibility but keeps them
   const poll = gh => check({ config: { repos: [repo], ignoreAuthors: [], watchReviewCI: true }, me, state: pendingPull, gh, now: () => now });
   assert.deepEqual((await poll(() => [])).state.waitingCI, {});
   assert.deepEqual((await github(pendingPull)).state.waitingCI, {});
+  const denied = await poll(url => {
+    if (url.includes('/reactions?')) throw new Error('unavailable');
+    return lookup(url);
+  });
+  assert.equal(denied.state.waitingCI[key], sha);
   routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
   const failed = await poll(url => {
     if (url.includes('/check-runs?')) throw new Error('unavailable');
@@ -449,4 +454,14 @@ test('GitLab skips jobs and the final read if the initial detail has already mov
   routes['merge_requests/1'] = { sha: 'new' };
   assert.deepEqual((await gitlab(pendingMerge)).events, []);
   assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/pipelines', 'merge_requests/1']);
+});
+
+test('a cached claim with a different release marker is rechecked before CI delivery', async () => {
+  const { github, calls, routes } = fixture();
+  const key = repo + '#1';
+  const claim = { sha, active: true, releasedAt: '2026-12-13T23:00:00Z', checked: Date.parse(now) - 60000 };
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'build', status: 'completed', conclusion: 'success' }];
+  const result = await github({ ...pendingPull, ciClaims: { [key]: claim } }, { watchReviewQueue: false });
+  assert.equal(calls.includes('issues/1/reactions'), true);
+  assert.equal(result.state.ciClaims[key].active, false);
 });

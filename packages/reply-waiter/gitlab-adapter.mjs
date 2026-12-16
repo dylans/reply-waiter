@@ -1,6 +1,23 @@
 import { gitlabEyes } from './review-claims.mjs';
 import { allPages, pollReader, trackedRequests } from './review-poll.mjs';
 
+export const versionAt = (versions, comment) => versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
+  .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+
+async function blockingReviewer(source, me, comment, isHuman) {
+  const reviewers = await source.reviews();
+  if (reviewers.some(item => item.user.username === me && item.state === 'approved')) return { decided: true };
+  const others = reviewers.filter(item => isHuman(item.user));
+  const request = others.find(item => item.state === 'requested_changes');
+  if (request || !others.length) return { reviewer: request?.user.username };
+  for (const thread of await source.threads()) {
+    const first = thread.notes?.[0];
+    if (first?.resolvable && !first.resolved && Date.parse(first.created_at ?? 0) > Date.parse(comment.created_at) &&
+        isHuman(first.author) && others.some(item => item.user.username === first.author.username)) return { reviewer: first.author.username };
+  }
+  return {};
+}
+
 export function gitlabRequest(get, url, capabilities = new Set(['approvalRules'])) {
   return {
     request: options => get(url, options),
@@ -85,6 +102,13 @@ export function gitlabAdapter(read, project) {
       const mine = notes.filter(note => note.author?.username === me);
       return {
         sha, ref: `!${iid}`, target: { service: 'gitlab', host: 'https://' + project.host, project: project.project, iid },
+        async commentVersion(previous) {
+          const note = mine.findLast(item => !item.system);
+          if (!note || note.id === previous?.id || (previous && !(Date.parse(note.created_at ?? 0) > Date.parse(previous.created_at)))) return;
+          const version = versionAt(await source.versions(), note);
+          if (version) return { comment: { id: note.id, created_at: note.created_at }, commentHead: version.head_commit_sha };
+        },
+        holdEvidence: (isHuman, current) => sha && current.commentHead === sha ? blockingReviewer(source, me, current.comment, isHuman) : {},
         own: request.author?.username === me, reviewer,
         cancellationJobs: () => cancellationJobs(this, source, sha),
         reviewing: reviewer && mine.some(note => !note.system),

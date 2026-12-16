@@ -16,11 +16,6 @@ export function pollReader(read) {
   };
 }
 
-export function activeClaim(eyes, me, now, hours = defaultClaimHours) {
-  const active = othersClaims(eyes, { now, hours }).find(claim => claim.login === me);
-  return { active: Boolean(active), started: active && Date.parse(active.at), present: eyes.some(eye => eye.login === me) };
-}
-
 export async function allPages(get, url) {
   const items = [];
   for (let page = 1; ; page++) {
@@ -36,13 +31,15 @@ export function followingClaim(claim, sha, now, approvedSince) {
   return Boolean(claim.inferred && Date.parse(now) - claim.inferred < 21600000 && !approvedSince(claim.started ?? claim.inferred));
 }
 
-export async function cachedClaim(previous, sha, now, read, releasedAt, { cacheMiss = true } = {}) {
+export async function claimGate({ sha, reactions }, previous, { me, now, claimHours = defaultClaimHours, releasedAt, cacheMiss = true }) {
   if (previous?.sha === sha && (previous.active || cacheMiss) && previous.releasedAt === releasedAt && Date.parse(now) - previous.checked < 600000) return previous;
-  const { active, present, started } = await read();
+  const eyes = await reactions();
+  const claim = othersClaims(eyes, { now, hours: claimHours }).find(item => item.login === me);
+  const present = eyes.some(eye => eye.login === me);
   const prior = previous?.sha === sha ? previous : null;
   const checked = Date.parse(now);
   const inferred = present || releasedAt ? undefined : prior?.active ? prior.checked : prior?.inferred;
-  return { sha, releasedAt, checked, active, inferred, started: inferred ? prior.started : started };
+  return { sha, releasedAt, checked, active: Boolean(claim), inferred, started: inferred ? prior.started : claim && Date.parse(claim.at) };
 }
 
 export async function trackedRequests(requests, known, tracked, get, base, onError, project) {

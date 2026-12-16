@@ -164,13 +164,6 @@ export function reviewFor({ config, gh, repo, host = githubAdapter(gh, repo), pu
   }
 }
 
-export function humanReviewer(user, me, ignored = []) {
-  const name = user?.login ?? user?.username;
-  return name && name !== me && !user.bot && !user.app_id && !['Bot', 'App'].includes(user.type) && !ignored.includes(name) && !/(?:\[bot\]$|^(?:project|group)_\d+_bot)/i.test(name);
-}
-
-export const heldReview = (key, reviewer) => ({ kind: 'review', key, summary: `held: waiting on ${reviewer} change request` });
-
 export const headline = (body, limit = 120) => {
   const plain = String(body ?? '')
     .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -266,8 +259,8 @@ function githubSummary(host, previous, head, base) {
 
 export function readiness(previous, sha, needs, key) {
   const announced = previous?.announced ?? [];
-  const summary = needs.length ? `needs: ${needs.join(', ')}` : null;
-  const ready = !summary && !announced.includes(sha);
+  const summary = needs?.length ? `needs: ${needs.join(', ')}` : null;
+  const ready = needs?.length === 0 && !announced.includes(sha);
   const digest = summary && (previous?.sha !== sha || previous?.summary !== summary) ? {kind:'readiness', key, summary} : null;
   return { ready, digest, state:{sha, summary, announced:ready ? [...announced,sha] : announced} };
 }
