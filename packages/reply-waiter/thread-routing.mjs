@@ -31,9 +31,9 @@ const isoAt = ms => new Date(ms).toISOString();
 
 export const waitId = (session, thread) => `${safeName(session)}-${thread.service}-${safeName(thread.threadId)}`;
 
-export function markSeen(store, session, now) {
+export function markSeen(store, session, now, accepts = () => true) {
   store.json.writeSince(session, now, 'seen');
-  store.box.takeWhere('thread-pending', session, (_, entry) => ageOf(entry.queuedAt, now) < 0);
+  store.box.takeWhere('thread-pending', session, (_, entry) => !accepts(entry) || ageOf(entry.queuedAt, now) < 0);
 }
 
 export function startWatch(store, { session, thread, now, pid = process.pid, lifetimeMs = claimIdleMs }) {
@@ -100,11 +100,12 @@ const snippet = text => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
-export function takeOverdue(store, { session, now, waitMs = unreadAfterMs, limitMs = claimIdleMs }) {
+export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfterMs, limitMs = claimIdleMs }) {
   const seenBy = target => ({ [target]: { seenAt: store.json.readSince(target, 0, 'seen') } });
   const taken = store.box.takeUnread({
     kinds: ['thread-pending', 'thread-batch'],
     except: session,
+    accepts,
     now,
     waitMs,
     isLive: target => isLive(seenBy(target), target, now),

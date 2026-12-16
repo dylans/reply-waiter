@@ -23,7 +23,7 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install
 ```
 
-The installer copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
+The default install copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
 
 1. If the settings file is missing, save the entire printed JSON block there. If the file exists, add the printed `hooks` key alongside your other settings. If you already have a `hooks` key, add missing events and append only missing entries to each existing event array.
 2. Restart Claude Code and run `/hooks`. Check for `reply-waiter.mjs` under `PostToolUse` and `Stop`, and `peer-messages.mjs` under `UserPromptSubmit`. Press Enter on an entry to see its full command.
@@ -38,9 +38,59 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install --codex
 ```
 
-Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
+Then run `/hooks` in Codex to review and trust the hooks. By default, a fresh install creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
 To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to each [watcher configuration](packages/reply-waiter/README.md#codex-watchers) you want. Run the installer with `--codex --dry-run` to see the selected watchers and [choose a delivery mode](packages/reply-waiter/README.md#codex).
+
+## Install selected features
+
+Use `--only` for a comma-separated mix of groups and provider names, or `--profile` to start with a role. Combine them to add extra providers. Preview the change with `--dry-run`, then repeat the command without it.
+
+```bash
+npx @dylans/reply-waiter@latest install --only reviews,peers,slack --dry-run
+npx @dylans/reply-waiter@latest install --codex --profile product --only ops --dry-run
+```
+
+<!-- install-options -->
+| Provider | What wakes a session | Claude Code | Codex |
+| --- | --- | --- | --- |
+| `github` | Pull requests, checks and review threads | Yes | Opt in |
+| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Replies, opt in for watcher |
+| `slack` | Thread replies and owner requests | Yes | Replies, opt in for watcher |
+| `amadan` | Discussion replies, branches and assignments | Yes | Replies, opt in for watcher |
+| `linear` | Issue comment replies | Yes | Yes |
+| `notion` | Discussion replies | Yes | Yes |
+| `figma` | File comment replies | Yes | Yes |
+| `atlassian` | Jira and Confluence comment replies | Yes | Yes |
+| `discord` | Message replies | Yes | Yes |
+| `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes |
+| `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes |
+| `granola` | Meeting notes | Yes | Opt in |
+| `sentry` | Sentry and GlitchTip issues | Yes | Opt in |
+| `deploys` | Deploy results | Yes | Opt in |
+| `peers` | Messages from other local sessions | Yes | Yes |
+
+| Install option | Providers |
+| --- | --- |
+| `--only replies` | `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft` |
+| `--only reviews` | `github`, `gitlab` |
+| `--only requests` | `slack`, `amadan` |
+| `--only ops` | `sentry`, `deploys` |
+| `--only meetings` | `granola` |
+| `--only all` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `sentry`, `deploys`, `peers` |
+| `--profile engineer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
+| `--profile product` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `peers` |
+| `--profile designer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `peers` |
+| `--profile infra` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
+<!-- /install-options -->
+
+Each provider includes all its sources. For example, `--only slack` follows Slack threads and enables owner requests in configured channels. Groups expand to whole providers, so `--only replies` also includes the GitLab, Slack and Amadan watchers. For a smaller install, name just the providers you use. The shared reply hook skips other services and their credential lookups, including for saved waits.
+
+Each [role preset](packages/reply-waiter/README.md#role-presets) selects providers with at least one event set to `wake` or `batch`. It saves the preset in the shared `profile.json` and keeps your overrides. All current profiles include replies. Use `--only` alone to limit replies to specific providers.
+
+The installer copies all files and merges the selected hooks into the tool's settings. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
+
+Restart Claude Code or review and trust the Codex commands in `/hooks`. See [feature names and removal](packages/reply-waiter/README.md#install-selected-features) to turn a feature off.
 
 ## In action
 
@@ -163,7 +213,7 @@ Work in `packages/reply-waiter`. [Review CI](packages/reply-waiter/review-ci.mjs
 1. Expose the required reads in each supported host adapter and declare them in `capabilities`. A missing capability skips the feature. An empty result means the read succeeded.
 2. Put `poll(ctx)` in a feature module. Declare `requires` and any `setting` or `enabled` condition. Register it in `review-features.mjs` and have the watcher call it and apply its result.
 3. Include the module in `cli.mjs` and the `files` list in `package.json` so the installer copies it from the published package.
-4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and README table. Amadan selects agents in `amadan.json` and uses environment variables for its other options.
+4. For GitHub and GitLab settings, edit `scripts/watcher-schema.mjs`. For install groups and role presets, edit `presets.mjs`. Run `node scripts/watcher-config.mjs` to regenerate the defaults, examples and tables in both READMEs. Amadan selects agents in `amadan.json` and uses environment variables for its other options.
 5. Add a fixture in `test/poll-parity.test.mjs` for each affected host. Check the notices, saved state and API calls across polls and a restart. Run `npm test` from the repository root. It also checks generated settings and unused exports.
 
 ## Releasing

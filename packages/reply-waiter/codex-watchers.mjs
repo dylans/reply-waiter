@@ -27,7 +27,7 @@ function runHook(name, input, args, timeout) {
 }
 
 export async function postWatchers(input, names) {
-  rememberOwner(input, 'codex');
+  rememberOwner(input, 'codex', names?.length ? names : undefined);
   const posts = enabled(names).filter(name => ['github', 'deploy'].includes(name));
   const output = await Promise.all(posts.map(name => runHook(name, input, ['post', 'codex'], pollBudget)));
   for (const text of output) if (text) process.stdout.write(text);

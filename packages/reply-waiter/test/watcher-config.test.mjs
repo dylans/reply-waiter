@@ -25,20 +25,37 @@ test('watcher defaults, examples and README match the schema', () => {
 });
 
 test('check reports all stale files without changing them and generation restores parity', t => {
-  const dir = scratch(t);
-  fs.cpSync(path.join(root, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+  const workspace = scratch(t);
+  const dir = path.join(workspace, 'packages', 'reply-waiter');
+  for (const name of ['scripts', 'presets.mjs', 'wake-engine']) {
+    fs.cpSync(path.join(root, name), path.join(dir, name), { recursive: true });
+  }
   const readme = path.join(dir, 'README.md');
-  const stale = 'Before\n<!-- watcher-settings -->\nstale\n<!-- /watcher-settings -->\nAfter\n';
+  const outer = path.join(workspace, 'README.md');
+  const section = key => '<!-- ' + key + ' -->\nstale\n<!-- /' + key + ' -->';
+  const stale = ['Before', ...['watcher-settings', 'install-options', 'role-presets'].map(section), 'After', ''].join('\n');
   fs.writeFileSync(readme, stale);
+  fs.writeFileSync(outer, section('install-options'));
   const check = generate(dir, '--check');
   assert.equal(check.status, 1);
-  for (const name of ['README.md', 'github.example.json', 'gitlab.example.json', 'watcher-defaults.mjs']) {
+  for (const name of ['README.md', '../../README.md', 'github.example.json', 'gitlab.example.json', 'watcher-defaults.mjs']) {
     assert.ok(check.stderr.includes(name));
   }
   assert.equal(fs.readFileSync(readme, 'utf8'), stale);
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'scripts']);
+  assert.equal(fs.readFileSync(outer, 'utf8'), section('install-options'));
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['README.md', 'presets.mjs', 'scripts', 'wake-engine']);
   assert.equal(generate(dir).status, 0);
   assert.match(fs.readFileSync(readme, 'utf8'), /^Before\n[^]*\nAfter\n$/);
+  for (const file of [readme, outer]) {
+    const text = fs.readFileSync(file, 'utf8');
+    assert.match(text, /Provider .*What wakes a session .*Claude Code .*Codex/);
+    assert.match(text, /`google` .*Gmail.*Calendar.*Docs.*Sheets.*Slides/);
+    assert.match(text, /`sentry` .*GlitchTip/);
+    assert.match(text, /--only replies.*slack.*linear.*microsoft/);
+    assert.match(text, /--only reviews.*github.*gitlab/);
+    assert.match(text, /--profile product.*granola/);
+    assert.doesNotMatch(text, /stale/);
+  }
   assert.equal(generate(dir, '--check').status, 0);
 });
 

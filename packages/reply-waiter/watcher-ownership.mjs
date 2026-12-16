@@ -8,11 +8,11 @@ const records = dir => stateFiles({ dir, pattern: 'watcher-owner-{kind}-{id}.jso
 const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 const branchKey = (project, branch) => key(project.toLowerCase(), branch);
 
-export function rememberOwner(input, agent) {
+export function rememberOwner(input, agent, names) {
   const session = input.session_id;
   if (!session || !shellTools.test(input.tool_name ?? '')) return;
   const command = commandOf(input);
-  const enabled = name => watches(name, 'codex') && watches(name, agent);
+  const enabled = name => (!names || names.includes(name)) && watches(name, 'codex') && watches(name, agent);
   const store = records(stateDir());
   const owner = { session, at: new Date().toISOString() };
   if (/\bglab\s+mr\s+create\b/.test(command) && enabled('gitlab')) {

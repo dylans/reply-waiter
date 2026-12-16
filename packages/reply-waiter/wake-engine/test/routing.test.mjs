@@ -139,3 +139,11 @@ test('concurrent additions and competing mailbox readers deliver each item once'
   assert.equal(ids.length, 60);
   assert.equal(new Set(ids).size, 60);
 });
+
+test('a session leaves unread entries outside its selection for the next eligible session', () => {
+  const box = freshBox();
+  box.add('pending', 'gone', { items: [{ id: 'branch' }, { id: 'reply' }] }, at(0));
+  const taken = box.takeUnread({ except: 'a', now: at(40), accepts: item => item.id === 'branch' });
+  assert.deepEqual(taken.items.map(item => item.id), ['branch']);
+  assert.deepEqual(box.takeUnread({ except: 'b', now: at(41) }).items.map(item => item.id), ['reply']);
+});

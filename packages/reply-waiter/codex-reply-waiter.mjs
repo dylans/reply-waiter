@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
 import { shellTools, argsOf } from './hook-input.mjs';
 import { threadStore, startWatch, letGo } from './thread-routing.mjs';
-import { stateDir, watches } from './watcher-runtime.mjs';
+import { hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -145,20 +145,23 @@ export const claimWorker = (sessionId, pid = process.pid) => workerFiles().claim
 
 const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', sessionId);
 
-const startWorker = sessionId => {
-  spawn(process.execPath, [scriptPath, 'watch', sessionId], { detached: true, stdio: 'ignore' }).unref();
+const startWorker = (sessionId, args) => {
+  spawn(process.execPath, [scriptPath, 'watch', sessionId, ...args], { detached: true, stdio: 'ignore' }).unref();
 };
 
-async function watch(sessionId) {
+const pendingThreads = (sessionId, follows) =>
+  liveThreads(readPending(sessionId)).filter(thread => follows(thread.service));
+
+async function watch(sessionId, { peers, follows }) {
   if (!claimWorker(sessionId)) {
     return;
   }
   try {
     for (;;) {
-      codexPeerStop({ session: sessionId, queue: true, polling: true });
-      const threads = liveThreads(readPending(sessionId)).filter(thread => serviceCredential(thread.service));
+      if (peers) codexPeerStop({ session: sessionId, queue: true, polling: true });
+      const threads = pendingThreads(sessionId, follows).filter(thread => serviceCredential(thread.service));
       if (threads.length === 0) {
-        if (peerStore().awaiting(sessionId)) {
+        if (peers && peerStore().awaiting(sessionId)) {
           await pauseFor(pollMs);
           continue;
         }
@@ -169,7 +172,7 @@ async function watch(sessionId) {
         credentialFor: serviceCredential,
         agentCommentIds: () => readAgentComments(sessionId),
         deadline: Date.now() + workerPassMs,
-        interrupt: () => codexPeerStop({ session: sessionId, queue: true, polling: true }),
+        interrupt: () => peers && codexPeerStop({ session: sessionId, queue: true, polling: true }),
         onFetchError: reportFetchError,
       });
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
@@ -181,17 +184,17 @@ async function watch(sessionId) {
   }
 }
 
-async function onPostToolUse(input, sessionId, names) {
+async function onPostToolUse(input, sessionId, args) {
+  const { follows, names } = hookFeatures(args);
   if (input.session_id && shellTools.test(input.tool_name ?? '')) {
     input = { ...input, cwd: argsOf(input).workdir ?? input.cwd };
     await postWatchers(input, names);
   }
-  const thread = postedComment(input);
-  if (!thread) {
-    return;
-  }
+  const thread = postedComment(input, follows);
+  if (!thread) return;
+  const branch = thread.service === 'amadan' && thread.branch && watches('amadan', 'codex');
   rememberAgentComment(sessionId, thread.commentId);
-  if (thread.service === 'amadan' && thread.branch && watches('amadan', 'codex')) {
+  if (branch) {
     const store = threadStore(stateDir());
     const watch = startWatch(store, { session: sessionId, thread, now: Date.now() });
     if (watch) letGo(store, watch);
@@ -199,19 +202,20 @@ async function onPostToolUse(input, sessionId, names) {
   }
   addPending(sessionId, thread);
   if (queueMode()) {
-    startWorker(sessionId);
+    startWorker(sessionId, args);
   }
 }
 
-async function onStop(sessionId, input, names) {
+async function onStop(sessionId, input, args) {
+  const { names, peers, follows } = hookFeatures(args);
   if (queueMode()) startQueue(input, names);
-  if (queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId);
-  const peer = codexPeerStop({ session: sessionId, queue: queueMode() });
+  if (peers && queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId, args);
+  const peer = peers && codexPeerStop({ session: sessionId, queue: queueMode() });
   if (peer) {
     process.stdout.write(continueWith(peer));
     return;
   }
-  const threads = liveThreads(readPending(sessionId));
+  const threads = pendingThreads(sessionId, follows);
   const watchers = queueMode() ? null : watcherPolls(input, names);
   if (!threads.length && !watchers) return;
   const missing = [...new Set(threads.map(thread => thread.service))].filter(
@@ -237,7 +241,7 @@ async function onStop(sessionId, input, names) {
       agentCommentIds: () => readAgentComments(sessionId),
       deadline: Date.now() + waitSeconds * 1000,
       onFetchError: reportFetchError,
-      interrupt: () => codexPeerStop({ session: sessionId, queue: false, polling: true }),
+      interrupt: () => peers && codexPeerStop({ session: sessionId, queue: false, polling: true }),
     });
   } finally {
     watchers?.release();
@@ -254,7 +258,7 @@ if (isMainModule(import.meta.url)) {
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   if (process.argv[2] === 'watch') {
-    await watch(process.argv[3]);
+    await watch(process.argv[3], hookFeatures(process.argv.slice(4)));
     process.exit(0);
   }
   const input = readHookInput();
@@ -263,15 +267,18 @@ if (isMainModule(import.meta.url)) {
   }
   const sessionId = input.session_id ?? 'session';
   const event = process.argv[2] ?? input.hook_event_name;
-  try {
-    registerPeerSession({ session: input.session_id, cwd: input.cwd, tool: 'codex', mode: queueMode() ? 'queue' : 'block' });
-  } catch (error) {
-    reporter.reportOnce(`peer-register:${error.message}`, error, { service: 'peer' });
+  const args = process.argv.slice(3);
+  if (hookFeatures(args).peers) {
+    try {
+      registerPeerSession({ session: input.session_id, cwd: input.cwd, tool: 'codex', mode: queueMode() ? 'queue' : 'block' });
+    } catch (error) {
+      reporter.reportOnce(`peer-register:${error.message}`, error, { service: 'peer' });
+    }
   }
   if (event === 'stop' || event === 'Stop') {
-    await onStop(sessionId, input, process.argv.slice(3));
+    await onStop(sessionId, input, args);
   } else {
-    await onPostToolUse(input, sessionId, process.argv.slice(3));
+    await onPostToolUse(input, sessionId, args);
   }
   process.exit(0);
 }

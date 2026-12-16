@@ -5,12 +5,25 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import {
   claimLock, mailbox, readJsonFile, releaseLock, safeName, sessionFor, stateFiles, wakeSession, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
+import { providers } from './presets.mjs';
 
 export const giveUpAfterMs = 24 * 60 * 60 * 1000;
 export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
 export const configPath = (name, home = os.homedir()) =>
   process.env[`REPLY_WAITER_${name.toUpperCase()}_CONFIG`] ?? path.join(home, '.config', 'reply-waiter', `${name}.json`);
 export const watcherNames = ['github', 'gitlab', 'slack', 'amadan', 'sentry', 'deploy', 'granola'];
+export const sourceName = name => providers[name]?.watcher ?? name;
+
+export function hookFeatures(args) {
+  const restricted = args[0] === '--only';
+  const selected = restricted ? (args[1] ?? '').split(',') : [];
+  const names = restricted ? selected.map(sourceName) : args;
+  const services = new Set(selected.flatMap(name => providers[name]?.services ?? []));
+  const follows = service => !restricted || services.has(service);
+  const has = name => !restricted || names.includes(name);
+  return { names, follows, peers: has('peers'), amadan: has('amadan'), restricted };
+}
+
 export const recordsToolUse = name => ['github', 'gitlab', 'amadan', 'deploy'].includes(name);
 export const codexPoll = process.argv[2] === 'codex-poll';
 const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? 'codex' : 'claude';
