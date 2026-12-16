@@ -20,6 +20,7 @@ import {
   linearReplies,
   notionReplies,
   postedComment,
+  repliesFor,
   readAgentComments,
   rememberAgentComment,
   waitForReply,
@@ -191,6 +192,18 @@ test('pages through Notion comments and keeps the one discussion', async () => {
     replies.map(({ id, body }) => ({ id, body })),
     [{ id: 'n1', body: 'The barn' }],
   );
+});
+
+test('only a Notion thread sends credentials to Notion', async () => {
+  const urls = [];
+  const fetch = async url => {
+    urls.push(String(url));
+    return jsonResponse({ results: [] });
+  };
+  await assert.rejects(repliesFor({ service: 'unknown' }, 'other', fetch), /Unsupported/);
+  assert.deepEqual(urls, []);
+  await repliesFor({ service: 'notion', blockId: 'block' }, 'notion', fetch);
+  assert.equal(new URL(urls[0]).host, 'api.notion.com');
 });
 
 test('keeps polling through errors and stops on a lost token', async () => {

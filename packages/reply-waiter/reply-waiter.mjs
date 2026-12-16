@@ -627,7 +627,14 @@ export function firstReply(replies, thread, agentCommentIds) {
   );
 }
 
-export function repliesFor(thread, credential, fetchImpl = fetch) {
+export async function repliesFor(thread, credential, fetchImpl = fetch) {
+  if (thread.service === 'amadan') {
+    const { replies } = await amadanActivity({ ...thread, branch: null });
+    return replies;
+  }
+  if (thread.service === 'notion') {
+    return notionReplies(thread, credential, fetchImpl);
+  }
   if (thread.service === 'linear') {
     return linearReplies(thread, credential, fetchImpl);
   }
@@ -658,10 +665,10 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'drive') {
     return driveReplies(thread, credential, fetchImpl);
   }
-  if (thread.service in microsoftServices.replies) {
+  if (Object.hasOwn(microsoftServices.replies, thread.service)) {
     return microsoftServices.replies[thread.service](thread, credential, fetchImpl);
   }
-  return notionReplies(thread, credential, fetchImpl);
+  throw new Error(`Unsupported reply service: ${thread.service}`);
 }
 
 const lostAccess = error => / 40[134]$/.test(error.message);

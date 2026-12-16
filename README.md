@@ -2,7 +2,9 @@
 
 Hooks that wake Claude Code or Codex when someone replies or another session sends a message. Claude Code can also watch GitHub and GitLab reviews, Amadan branches and assignments, Slack requests, Granola meeting notes, GlitchTip and Sentry issues, and deploys.
 
-The [thread waiter](packages/reply-waiter/README.md#tokens) follows conversations in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams and Outlook. It also follows comments in Google Docs, Sheets, Slides and SharePoint.
+The [thread waiter](packages/reply-waiter/README.md#tokens) follows [Amadan discussions](packages/reply-waiter/README.md#amadan) and conversations in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams and Outlook. It also follows comments in Google Docs, Sheets, Slides and SharePoint.
+
+For [Living Spec](packages/reply-waiter/README.md#living-spec-waiters), the separate write-back kit follows answers to agent questions in Claude Code and Codex. Ordinary page and task comments are outside its coverage.
 
 ## Claude Code quick start
 
@@ -83,7 +85,9 @@ flowchart TD
     F -->|Queue mode| Q["A worker polls and runs<br/>codex queue for this session"]
 ```
 
-Claude Code starts watchers at `Stop`. Slack can watch for requests from a configured owner. The [Amadan inbox](packages/reply-waiter/README.md#amadan) runs inside the thread waiter. A deploy belongs to the session that started it, while Granola looks up a live session in a configured folder.
+Claude Code and Codex follow replies when an agent posts with the Amadan CLI. For a branch review request, Codex follows the review discussion. Claude Code also watches the branch and can check the [Amadan inbox](packages/reply-waiter/README.md#amadan).
+
+Claude Code starts watchers at `Stop`. Slack can watch for requests from a configured owner. A deploy belongs to the session that started it, while Granola looks up a live session in a configured folder.
 
 Codex shares the wake engine's state files and worker locks. Its default `Stop` hook waits for a thread reply and returns a block decision to continue the turn. In [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in), the turn can end while the worker waits.
 
