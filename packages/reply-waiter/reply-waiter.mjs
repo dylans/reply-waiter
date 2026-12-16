@@ -1234,7 +1234,7 @@ if (isMainModule(import.meta.url)) {
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
   const { restricted, amadan, replies, names } = hookFeatures(process.argv.slice(2));
-  const accepts = ({ thread }) => !restricted || (standingAmadan(thread) ? amadan : replies);
+  const accepts = ({ thread }) => standingAmadan(thread) ? amadan : replies && !codexPoll;
   if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude', restricted ? names : undefined);
   const branches = amadan && watches('amadan');
   const inbox = input.hook_event_name === 'Stop' && branches && process.env.REPLY_WAITER_AMADAN_INBOX;
@@ -1324,7 +1324,7 @@ if (isMainModule(import.meta.url)) {
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {
-    if (codexPoll) markSeen(store, sessionId, Date.now());
+    if (codexPoll) markSeen(store, sessionId, Date.now(), accepts);
     wakeWatcher(outcome.message);
   }
 }

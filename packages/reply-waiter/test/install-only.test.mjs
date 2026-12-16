@@ -125,6 +125,11 @@ for (const codex of [false, true]) {
   test(tool + ' scopes shared hooks to the chosen features and keeps unrelated waits intact', t => {
     const f = fixture(t, codex);
     f.run('amadan');
+    if (codex) {
+      const config = path.join(f.home, '.config/reply-waiter');
+      fs.mkdirSync(config, { recursive: true });
+      fs.writeFileSync(path.join(config, 'amadan.json'), '{"agents":["codex"]}');
+    }
     const state = f.env.REPLY_WAITER_STATE_DIR;
     fs.mkdirSync(state, { recursive: true });
     const pending = path.join(state, 'codex-pending-test.json');
