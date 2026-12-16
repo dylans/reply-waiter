@@ -11,7 +11,7 @@ const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'peer-messages.mjs'];
 
-export const usage = 'usage: reply-waiter install [--dir <path>] [--dry-run]';
+export const usage = 'usage: reply-waiter install [--codex] [--dir <path>] [--dry-run]';
 
 export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
 
@@ -23,47 +23,72 @@ export const engineFiles = (from = packageDir) =>
     .map(name => path.join('wake-engine', name));
 
 export function parseInstallArgs(args, home = os.homedir()) {
-  let dir = defaultHooksDir(home);
+  let dir;
+  let codex = false;
   let dryRun = false;
   for (let index = 0; index < args.length; index += 1) {
-    if (args[index] === '--dry-run') {
+    if (args[index] === '--codex') {
+      codex = true;
+    } else if (args[index] === '--dry-run') {
       dryRun = true;
-    } else if (args[index] === '--dir' && args[index + 1]) {
+    } else if (args[index] === '--dir' && args[index + 1] && !args[index + 1].startsWith('--')) {
       dir = path.resolve(args[index + 1]);
       index += 1;
     } else {
       throw new Error(usage);
     }
   }
-  return { dir, dryRun };
+  if (!codex) return { dir: dir ?? defaultHooksDir(home), dryRun };
+  const root = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'));
+  return { dir: dir ?? path.join(root, 'hooks'), dryRun, codex: true, configFile: path.join(root, 'hooks.json') };
 }
 
-export function settingsSnippet(dir, { home = os.homedir(), from = packageDir } = {}) {
-  const example = fs.readFileSync(path.join(from, 'settings.example.json'), 'utf8');
+export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, codex = false } = {}) {
+  const example = fs.readFileSync(path.join(from, codex ? 'codex-hooks.example.json' : 'settings.example.json'), 'utf8');
   const quotedForShell = dir.replace(/[\\"$`]/g, character => `\\${character}`);
-  const where = dir === defaultHooksDir(home) ? '$HOME/.claude/hooks' : JSON.stringify(quotedForShell).slice(1, -1);
-  return example.replaceAll('$HOME/.claude/hooks', where).trim();
+  const placeholder = codex ? '$HOME/.codex/hooks' : '$HOME/.claude/hooks';
+  const standard = codex ? path.join(home, '.codex', 'hooks') : defaultHooksDir(home);
+  const where = dir === standard ? placeholder : JSON.stringify(quotedForShell).slice(1, -1);
+  return example.replaceAll(placeholder, () => where).trim();
 }
 
-export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir }) {
+export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, configFile }) {
   const files = [...hookFiles, ...engineFiles(from)];
+  if (codex) files.push('codex-reply-waiter.mjs');
+  const settings = settingsSnippet(dir, { home, from, codex });
   if (!dryRun) {
     fs.mkdirSync(path.join(dir, 'wake-engine'), { recursive: true });
     for (const file of files) {
       fs.copyFileSync(path.join(from, file), path.join(dir, file));
     }
   }
-  return { dir, files, copied: !dryRun, settings: settingsSnippet(dir, { home, from }) };
+  const result = { dir, files, copied: !dryRun, settings };
+  if (!codex) return result;
+  const target = configFile ?? path.join(home, '.codex', 'hooks.json');
+  if (!dryRun) {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    try {
+      fs.writeFileSync(target, settings + '\n', { flag: 'wx', mode: 0o600 });
+      return { ...result, target, created: true };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+  }
+  return { ...result, target, created: false };
 }
 
-export const installReport = ({ dir, files, copied, settings }) =>
-  [
-    `${copied ? 'Copied' : 'Would copy'} to ${dir}:`,
-    ...files.map(file => `  ${file}`),
-    '',
-    'Merge the hooks below into ~/.claude/settings.json yourself, then restart Claude Code. This installer never edits your settings.',
-    settings,
-  ].join('\n');
+export function installReport({ dir, files, copied, settings, target, created }) {
+  const lines = [`${copied ? 'Copied' : 'Would copy'} to ${dir}:`, ...files.map(file => `  ${file}`), ''];
+  if (!target) {
+    lines.push('Merge the hooks below into ~/.claude/settings.json yourself, then restart Claude Code. This installer never edits your settings.', settings);
+  } else {
+    if (created) lines.push(`Created ${target}.`);
+    else if (!copied && !fs.existsSync(target)) lines.push(`Would create ${target}.`, settings);
+    else lines.push(`Kept ${target} unchanged. Merge any missing entries into its hooks object.`, settings);
+    lines.push('In Codex, run /hooks to review and trust the hooks.');
+  }
+  return lines.join('\n');
+}
 
 export const githubUser = (file = process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json')) => {
   try {

@@ -15,11 +15,13 @@ test('the packed CLI and documented manual installs run outside the workspace', 
   execFileSync('tar', ['-xf', archive.filename], { cwd: home });
   const source = path.join(home, 'package');
   const readme = fs.readFileSync(path.join(source, 'README.md'), 'utf8');
-  const run = (script, args = [], input = {}) => execFileSync(process.execPath, [script, ...args], {
-    cwd: home, env, input: JSON.stringify(input), encoding: 'utf8', timeout: 10000, stdio: 'pipe',
+  const run = (script, args = [], input = {}, extraEnv = {}) => execFileSync(process.execPath, [script, ...args], {
+    cwd: home, env: { ...env, ...extraEnv }, input: JSON.stringify(input), encoding: 'utf8', timeout: 10000, stdio: 'pipe',
   });
   const installed = path.join(home, 'installed hooks');
   run(path.join(source, 'cli.mjs'), ['install', '--dir', installed]);
+  const profile = path.join(home, 'codex profile');
+  run(path.join(source, 'cli.mjs'), ['install', '--codex'], {}, { CODEX_HOME: profile });
   const manual = tool => {
     const dir = path.join(home, '.' + tool, 'hooks');
     fs.mkdirSync(dir, { recursive: true });
@@ -37,6 +39,16 @@ test('the packed CLI and documented manual installs run outside the workspace', 
     assert.match(run(path.join(installed, 'github-watcher.mjs'), ['digest']), /Nothing was switched off/);
     assert.equal(run(path.join(installed, 'gitlab-watcher.mjs')), '');
     assert.equal(run(path.join(installed, 'reply-waiter.mjs'), [], { hook_event_name: 'PostToolUse', session_id: 'installed' }), '');
+  });
+  await t.test('installed Codex hook commands work with a custom profile', () => {
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(profile, 'hooks.json'), 'utf8'));
+    for (const event of ['PostToolUse', 'Stop', 'UserPromptSubmit']) {
+      const { command } = hooks[event][0].hooks[0];
+      assert.equal(execFileSync('/bin/sh', ['-c', command], {
+        cwd: home, env: { ...env, CODEX_HOME: profile }, timeout: 10000, encoding: 'utf8',
+        input: JSON.stringify({ hook_event_name: event, session_id: 'packed', prompt: 'test' }),
+      }), '');
+    }
   });
   await t.test('manual Claude hook', () => {
     assert.equal(run(path.join(claude, 'reply-waiter.mjs'), [], { hook_event_name: 'PostToolUse', session_id: 'claude' }), '');
