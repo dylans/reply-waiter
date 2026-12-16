@@ -5,8 +5,8 @@ import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { cancellationNotices, releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
-import { gitlabReview } from './gitlab-review.mjs';
-import { humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
+import { gitlabReview, mergeNeeds } from './gitlab-review.mjs';
+import { readiness, humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
 import { trackedRequests, cachedClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
@@ -67,6 +67,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
     ignoreReviewers: config.ignoreReviewers ?? [],
     holdReviewRequests: config.holdReviewRequests === true,
     showCommitSubjects: config.showCommitSubjects === true,
+    watchReady: config.watchReady === true,
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
@@ -85,7 +86,7 @@ const apiBase = project => `https://${project.host}/api/v4/projects/${encodeURIC
 export const gitlabReader = (token, fetchImpl = fetch) => async url => {
   const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
-    throw new Error(`GitLab answered ${response.status}`);
+    throw Object.assign(new Error(`GitLab answered ${response.status}`), { status: response.status });
   }
   return response.json();
 };
@@ -194,7 +195,7 @@ async function blockingReviewer(get, url, me, comment, ignored) {
   return null;
 }
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReady = false, watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
@@ -211,11 +212,12 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
   const known = { ...state?.requests };
-  if (watchReviewCI || flagCancelledRuns || holdReviewRequests) await trackedRequests(requests, known, saved => (holdReviewRequests && saved.reviewHold) || (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
+  if (watchReady || watchReviewCI || flagCancelledRuns || holdReviewRequests) await trackedRequests(requests, known, saved => (watchReady && saved.readiness?.summary) || (holdReviewRequests && saved.reviewHold) || (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
   const holds = [];
+  const readinessDigest = [];
   const raise = (kind, ref, detail) => {
     if (events[kind]) {
       found.push({ kind, ...ref, detail });
@@ -315,6 +317,22 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       } catch (error) {
         record.head = before?.head;
         await onError(error, project, `review-comment:${id}`);
+      }
+    }
+    if (watchReady && authoredByMe && !isDraft(request) && request.sha) {
+      record.readiness = before?.readiness;
+      if (!record.readiness?.announced.includes(request.sha)) {
+        let needs;
+        try {
+          needs = await mergeNeeds(get, `${base}/merge_requests/${id}`, request.sha);
+        } catch (error) {
+          await onError(error, project, `ready:${id}@${request.sha}`);
+          needs = ['readiness data'];
+        }
+        const result = readiness(record.readiness, request.sha, needs, ref.project + ref.ref);
+        record.readiness = result.state;
+        if (result.digest) readinessDigest.push(result.digest);
+        if (result.ready) found.push({kind:'mergeReady', ...ref, detail:`ready to merge: !${id} ${request.title}. Notification only. Do not merge.`});
       }
     }
     if (state) {
@@ -422,7 +440,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   }
 
   return {
-    events: found, holds,
+    events: found, holds, readinessDigest,
     state: { since: now, requests: nextRequests, issues: [...seenIssues].slice(-keptIssues) },
   };
 }
@@ -439,6 +457,7 @@ async function configuredRules(config, onError) {
 export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, rules }) {
   const all = [];
   const holds = [];
+  const readinessDigest = [];
   const nextState = { ...state };
   const logins = new Map();
   rules ??= await configuredRules(config, onError);
@@ -453,18 +472,20 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, holdReviewRequests: config.holdReviewRequests, ignoreReviewers: config.ignoreReviewers, showCommitSubjects: config.showCommitSubjects, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReady: config.watchReady, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, holdReviewRequests: config.holdReviewRequests, ignoreReviewers: config.ignoreReviewers, showCommitSubjects: config.showCommitSubjects, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       holds.push(...result.holds);
+      readinessDigest.push(...result.readinessDigest);
       nextState[key] = result.state;
     } catch (error) {
       onError(error, project);
     }
   }
-  return { events: all, state: nextState, holds };
+  return { events: all, state: nextState, holds, readinessDigest };
 }
 
 const kindFor = event => {
+  if (event.kind === 'mergeReady') return 'green';
   if (event.kind === 'pipeline') {
     return 'attention';
   }
@@ -490,7 +511,7 @@ export function routeEvents({ events, projects, sessions, now }) {
   return { routed, unrouted };
 }
 
-const label = { opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
+const label = { mergeReady: 'merge readiness', opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
 
 const describe = event => {
   const title = event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
@@ -667,6 +688,7 @@ if (isMainModule(import.meta.url)) {
       }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
       if (result) {
         recordOff(store.dir, result.holds, now);
+        recordOff(store.dir, result.readinessDigest, now);
         store.saveState(result.state);
         const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
         if (message) {

@@ -3,6 +3,7 @@
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,
+  "watchReady": false,
   "projects": [
     {
       "project": "acme/web",

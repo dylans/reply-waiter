@@ -50,3 +50,34 @@ export async function gitlabReview({ rules, project, request, direct, draft, get
     return { action, rule: name, sha: request.sha };
   }
 }
+
+export async function mergeNeeds(get, url, sha) {
+  const detail = await get(url);
+  if (detail.sha !== sha || detail.draft || detail.state !== 'opened') return ['current open head'];
+  const needs = [];
+  if (detail.detailed_merge_status !== 'mergeable') needs.push('mergeable status');
+  if (detail.head_pipeline?.status !== 'success' || detail.head_pipeline.sha !== sha) needs.push('green checks');
+  const approvals = await get(`${url}/approvals`);
+  if (approvals.approved !== true) {
+    let rules = [];
+    try {
+      rules = (await get(`${url}/approval_state`)).rules ?? [];
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    const missing = rules.filter((rule) => !rule.approved && rule.approvals_required > 0).map((rule) => rule.name + ' approval');
+    const left = approvals.approvals_left;
+    needs.push(...(missing.length ? missing : [left ? `${left} approval${left === 1 ? '' : 's'}` : 'approval']));
+  }
+  if (detail.blocking_discussions_resolved === true) return needs;
+  if (detail.blocking_discussions_resolved === false) return [...needs, 'resolved discussions'];
+  for (let page = 1; ; page++) {
+    const threads = await get(`${url}/discussions?per_page=100&page=${page}`);
+    if (threads.some((thread) => thread.notes.some((note) => note.resolvable && !note.resolved && note.blocking !== false))) {
+      needs.push('resolved discussions');
+      break;
+    }
+    if (threads.length < 100) break;
+  }
+  return needs;
+}
