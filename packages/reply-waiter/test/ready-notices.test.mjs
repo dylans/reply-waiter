@@ -303,3 +303,69 @@ test('GitHub suppresses readiness while queued and announces the unqueued head a
   assert.deepEqual((await poll(ready.state)).updates, []);
   assert.equal(queries.length, 3);
 });
+
+function queuedPull() {
+  const { lookup, pull, routes } = fixture();
+  Object.assign(pull, { user: { login: me }, mergeable: true, mergeable_state: 'clean' });
+  const queries = [];
+  const poll = (state, seconds, queued = true) => {
+    lookup.graphql = query => {
+      if (!query.includes('isInMergeQueue')) return {};
+      const oid = pull.head.sha;
+      queries.push(oid);
+      const contexts = { nodes: [{ isRequired: true, state: 'SUCCESS' }], pageInfo: { hasNextPage: false } };
+      const pullRequest = {
+        state: 'OPEN', isInMergeQueue: queued, headRefOid: oid, reviewDecision: 'APPROVED',
+        latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author: { __typename: 'User', login: 'other' } }] },
+        commits: { nodes: [{ commit: { oid, statusCheckRollup: { contexts } } }] },
+      };
+      return { data: { repository: { pullRequest } } };
+    };
+    return check({
+      config: { repos: [repo], watchOwnPullRequests: true, watchReady: true, ignoreCommenters: [] },
+      state, me, gh: lookup, now: () => new Date(Date.parse(now) + seconds * 1000).toISOString(),
+    });
+  };
+  return { poll, queries, pull, routes };
+}
+
+test('GitHub remembers a queued head across restarts for ten minutes without extending the window', async () => {
+  const { poll, queries } = queuedPull();
+  const first = await poll({}, 0);
+  const restart = await poll(JSON.parse(JSON.stringify(first.state)), 300);
+  const waiting = await poll(restart.state, 599);
+  assert.deepEqual(queries, [sha]);
+  assert.deepEqual(waiting.updates, []);
+  assert.equal(waiting.readinessDigest, undefined);
+  const ready = await poll(waiting.state, 600, false);
+  assert.match(ready.updates[0].text, /ready to queue: #1 Change/);
+  assert.deepEqual((await poll(ready.state, 1200, false)).updates, []);
+  assert.deepEqual(queries, [sha, sha]);
+});
+
+test('GitHub rechecks a queued pull immediately on a new head or a queue removal', async () => {
+  const { pull, poll, routes, queries } = queuedPull();
+  const first = await poll({}, 0);
+  pull.head.sha = 'new-head';
+  const moved = await poll(first.state, 15);
+  assert.deepEqual(queries, [sha, 'new-head']);
+  routes['issues/1/timeline'] = [{ event: 'removed_from_merge_queue', created_at: '2026-12-14T12:00:20Z' }];
+  const removed = await poll(moved.state, 30, false);
+  assert.deepEqual(queries, [sha, 'new-head', 'new-head']);
+  assert.match(removed.updates[0].text, /ready to queue: #1 Change/);
+});
+
+test('GitHub rechecks a queued pull if the list and detail heads disagree', async () => {
+  for (const changed of ['list', 'detail']) {
+    const { pull, poll, queries, routes } = queuedPull();
+    const first = await poll({}, 0);
+    const detail = { ...pull, head: { ...pull.head } };
+    routes['pulls/1'] = [detail];
+    const updated = changed === 'list' ? pull : detail;
+    updated.head.sha = 'changed';
+    const moved = await poll(first.state, 5, false);
+    assert.deepEqual(queries, [sha, pull.head.sha]);
+    assert.deepEqual(moved.updates, []);
+    assert.equal(moved.readinessDigest[0].summary, 'needs: current open head');
+  }
+});

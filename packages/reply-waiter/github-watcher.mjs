@@ -551,7 +551,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);
-          if (config.watchReady && !state.readiness?.[key]?.announced.includes(pull.head.sha)) {
+          const previous = nextState.readiness?.[key];
+          const queued = previous?.queuedUntil && Date.parse(now()) < previous.queuedUntil &&
+            previous.sha === pull.head.sha && previous.sha === detail?.head?.sha &&
+            previous.mergeableState === detail.mergeable_state && !events.some(entry => entry.removal);
+          if (config.watchReady && !queued && !previous?.announced.includes(pull.head.sha)) {
             let needs;
             try {
               needs = queueNeeds(host, pull, detail, reviews, config, comments, runs);
@@ -559,7 +563,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
               await reporter?.reportOnce(`ready:${key}@${pull.head.sha}`, error, { service: 'github' });
               needs = ['readiness data'];
             }
-            const result = readiness(state.readiness?.[key], pull.head.sha, needs, key);
+            const result = readiness(previous, pull.head.sha, needs, key);
+            if (needs === null) Object.assign(result.state, { queuedUntil: Date.parse(now()) + 600_000, mergeableState: detail.mergeable_state });
             nextState.readiness[key] = result.state;
             if (result.digest) readinessDigest.push(result.digest);
             if (result.ready) updates.push({repo,pull,kind:'green',text:`ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.`});
