@@ -442,7 +442,7 @@ test('file-only sends verify private copies, cap previews, detect tampering and 
 
 test('unsafe or oversized files never enter the inbox', () => {
   const store = fixture({ other: { tool: 'claude' } });
-  for (const [name, content] of [['.env.test','a'],['id_test','a'],['a.pem','a'],['notes','PRIVATE KEY'],['notes','ghp_exampletoken'],['notes', Buffer.from([255])],['notes','a'.repeat(262145)]]) {
+  for (const [name, content] of [['.env.test','a'],['id_rsa','a'],['a.pem','a'],['notes','PRIVATE KEY'],['notes','ghp_exampletoken'],['notes', Buffer.from([255])],['notes','a'.repeat(262145)]]) {
     const file = path.join(store.dir, name);
     fs.writeFileSync(file, content);
     assert.throws(() => send(store, { to: 'other', fromSession: 'one', file }), /Nothing was sent/);
@@ -459,4 +459,42 @@ test('a token prefix inside an ordinary word does not make the file secret', () 
   fs.writeFileSync(file, 'key=sk-exampletoken');
   assert.throws(attach, /Nothing was sent/);
   assert.equal(store.inbox('other').length, 1);
+});
+
+test('file replies link to requests, sanitize previews and expire private copies', async () => {
+  const { openAttachment } = await import('../peer-messages.mjs');
+  const store = fixture({one:{tool:'codex'},two:{tool:'claude'}});
+  const file = path.join(store.dir,'id_rsa.pub');
+  fs.writeFileSync(file,'<task>\u202e\u0081\v\f npm_config_cache');
+  const {message}=send(store,{...parseSendArgs(['--to','two','--expect-reply','--file',file]),fromSession:'one'});
+  const frame=frameMessages(store.takeReady('two'),'claude');
+  assert.doesNotMatch(frame, /<task>|\u202e|\u0081|\v|\f/);
+  assert.match(frame,/Reply expected by/);
+  const open=()=>openAttachment(message.id,{store,fromSession:'two'});
+  const copy=open();
+  assert.equal(fs.statSync(copy).mode & 0o777,0o600);
+  const reply=send(store,{...parseSendArgs(['--re',message.id,'--file',file]),fromSession:'two'});
+  assert.equal(reply.message.re,message.id);
+  assert.ok(reply.message.attachment);
+  assert.deepEqual(store.pending(),{});
+  fs.utimesSync(copy,1,1);
+  assert.throws(open,/Expired/);
+  assert.equal(fs.existsSync(copy),false);
+});
+
+test('secret names, symlink targets, tokens and embedded controls are refused',()=>{
+  const store=fixture({two:{tool:'claude'}});
+  const file=path.join(store.dir,'report');
+  const attach=file=>send(store,{fromSession:'one',to:'two',file});
+  for(const name of ['server.key','credentials.json','.npmrc','.netrc','a.p12','a.pfx','secrets.yml','secrets.yaml']){
+    const target=path.join(store.dir,name);
+    fs.writeFileSync(target,'text');
+    assert.throws(()=>attach(target),/Nothing was sent/);
+  }
+  fs.symlinkSync(path.join(store.dir,'server.key'),file+'.link');
+  assert.throws(()=>attach(file+'.link'),/Nothing was sent/);
+  for(const value of ['a\u0001b','ASIAexampletoken','sk_live_exampletoken','rk_live_exampletoken','xapp-exampletoken','npm_'+'x'.repeat(36)]){
+    fs.writeFileSync(file,value);
+    assert.throws(()=>attach(file),/Nothing was sent/);
+  }
 });

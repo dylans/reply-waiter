@@ -219,8 +219,18 @@ export const muteHintFor = tool => `Not wanted? Run node ~/.${tool === 'codex' ?
 const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 256 * 1024;
-const sensitiveName = /^(?:\.env.*|id_.*|.*\.pem)$/i;
-const sensitiveText = /PRIVATE KEY|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|\bsk-|AKIA|AIza|npm_|eyJ[\w-]+\.)[\w-]{6,}/i;
+const sensitiveName = /^(?:\.env.*|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|p12|pfx)|credentials\.json|\.npmrc|\.netrc|secrets\.ya?ml)$/i;
+const sensitiveText = /PRIVATE KEY|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xapp-|\bsk-|[sr]k_live_|AKIA|ASIA|AIza|eyJ[\w-]+\.)[\w-]{6,}|\bnpm_[A-Za-z0-9]{36}\b/;
+
+function expireCopies(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    if (!/^peer-file-pm-[a-f0-9]{8}\.txt$/.test(name)) continue;
+    const file = path.join(dir, name);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (stat && Date.now() - stat.mtimeMs >= 7 * dayMs) fs.rmSync(file, { force: true });
+  }
+}
 
 function readAttachment(file) {
   if ([file, fs.realpathSync(file)].some(name => sensitiveName.test(path.basename(name)))) {
@@ -241,7 +251,9 @@ export function openAttachment(id, { store = peerStore(), env = process.env, fro
   const { session } = resolveSender({ fromSession, sessions: store.sessions(), env, now });
   const entry = store.received(session).find(item => item.id === id);
   if (!entry?.attachment || !/^pm-[a-f0-9]{8}$/.test(id)) throw new Error('Unknown or expired attachment.');
+  expireCopies(store.dir);
   const file = copyPath(store.dir, id);
+  if (!fs.existsSync(file)) throw new Error('Expired attachment.');
   if (hash(fs.readFileSync(file)) !== entry.attachment.sha256) throw new Error('Attachment hash mismatch.');
   return file;
 }
@@ -408,7 +420,8 @@ export function sendPeer({
   const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: !expectReply && (ack || (!attachment && isAck(text))), sentAt: now,
     ...(re && { re }), ...(expectReply && { deadline: new Date(due).toISOString(), within: within ?? '4h' }) };
   if (attachment) {
-    const preview = new TextDecoder().decode(attachment.subarray(0, 2048), { stream: true });
+    const preview = new TextDecoder().decode(attachment.subarray(0, 2048), { stream: true })
+      .replace(/[\p{Cf}\x7f-\x9f\v\f]/gu, '').replace(/[<>]/g, ' ');
     message.attachment = { path: copyPath(store.dir, message.id), size: attachment.length, sha256: hash(attachment), preview };
   }
   const delivery = { session: target, tool: recipient.tool ?? 'unknown', folder: recipient.cwd ?? null, mode: recipient.mode ?? null };
@@ -417,6 +430,7 @@ export function sendPeer({
     const framed = message.ack ? null : frameMessages([...store.inbox(target), message], delivery.tool);
     return { message, delivery, dryRun: true, text: framed, queue: pushNow ? queueArgs(target, framed, env) : null };
   }
+  if (attachment) expireCopies(store.dir);
   if (attachment) fs.writeFileSync(message.attachment.path, attachment, { flag: 'wx', mode: 0o600 });
   try {
     if (expectReply || re) store.sendTracked(target, message, { session: target, tool: delivery.tool, folder: delivery.folder, name: recipient.name });
