@@ -27,8 +27,21 @@ export function gitlabRequest(get, url, capabilities = new Set(['approvalRules']
   };
 }
 
-async function reviewPipelines(host, source, request) {
-  const { sha } = request;
+const pipelinePending = item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status);
+
+async function cancellationJobs(host, source, sha) {
+  const pipelines = (await source.checks()).filter(item => item.sha === sha);
+  const latest = Math.max(...pipelines.map(item => item.id));
+  const jobs = [];
+  for (const pipeline of pipelines) {
+    if (pipeline.status === 'canceled' && pipeline.id < latest) continue;
+    const rows = await host.jobs(pipeline.id);
+    jobs.push(...rows.map(job => ({ name: job.name, id: job.id, result: job.status })));
+  }
+  return { jobs, pending: pipelines.some(pipelinePending) };
+}
+
+async function reviewPipelines(host, source, sha) {
   const recent = new Map();
   for (const item of await source.checks()) {
     const key = JSON.stringify([item.ref, item.source]);
@@ -38,19 +51,19 @@ async function reviewPipelines(host, source, request) {
   const detail = await source.request();
   if (detail.sha !== sha) return { moved: true };
   if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
-  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return { pending: true };
+  if (!pipelines.length || pipelines.some(pipelinePending)) return { pending: true };
   const failures = [];
   for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
     const jobs = await host.jobs(pipeline.id);
     const failed = jobs.filter(job => ['failed', 'canceled'].includes(job.status)).map(job => job.name);
     failures.push(...(failed.length ? failed : [`pipeline ${pipeline.id}`]));
   }
-  return (await host.request(request.iid, { fresh: true })).sha === sha ? { failures } : { moved: true };
+  return { failures };
 }
 
 export function gitlabAdapter(read, project) {
   const get = pollReader(read);
-  const capabilities = new Set(['openRequests', 'request', 'reviewEvidence', 'reviews', 'approvals', 'approvalRules', 'comments', 'reactions', 'checks', 'threads', 'files', 'compare', 'versions', 'issues', 'jobs']);
+  const capabilities = new Set(['openRequests', 'request', 'reviewEvidence', 'cancellationJobs', 'reviews', 'approvals', 'approvalRules', 'comments', 'reactions', 'checks', 'threads', 'files', 'compare', 'versions', 'issues', 'jobs']);
   const base = `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
   const ref = id => gitlabRequest(get, `${base}/merge_requests/${id}`, capabilities);
   const opened = async (kind, field, since) => {
@@ -68,13 +81,17 @@ export function gitlabAdapter(read, project) {
     reviewEvidence(request, notes, me) {
       const { iid, sha } = request;
       const source = ref(iid);
+      const reviewer = me && request.reviewers?.some(person => person?.username === me);
       const mine = notes.filter(note => note.author?.username === me);
       return {
         sha, ref: `!${iid}`, target: { service: 'gitlab', host: 'https://' + project.host, project: project.project, iid },
-        reviewing: me && request.reviewers?.some(person => person?.username === me) && mine.some(note => !note.system),
+        own: request.author?.username === me, reviewer,
+        cancellationJobs: () => cancellationJobs(this, source, sha),
+        reviewing: reviewer && mine.some(note => !note.system),
         approvedSince: time => mine.some(note => note.system && Date.parse(note.created_at) >= time && /^approved this merge request/i.test(note.body)),
         reactions: source.reactions,
-        checks: () => reviewPipelines(this, source, request),
+        checks: () => reviewPipelines(this, source, sha),
+        currentHead: async () => (await source.request({ fresh: true })).sha,
       };
     },
     jobs: id => allPages(get, `${base}/pipelines/${id}/jobs`),

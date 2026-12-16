@@ -5,12 +5,10 @@ import path from 'node:path';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { reviewFeatures } from './review-features.mjs';
-import { cancellationNotices } from './review-claims.mjs';
+import { reviewCandidate, reviewFeatures } from './review-features.mjs';
 import { gitlabReview, requestNeeds } from './gitlab-review.mjs';
 import { readiness, humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
 import { gitlabAdapter } from './gitlab-adapter.mjs';
-import { cachedClaim, activeClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -143,19 +141,6 @@ async function gitlabSummary(host, source, request, comment) {
   }).reason;
 }
 
-async function cancelledJobs(host, source, request, project) {
-  const pipelines = (await source.checks()).filter(item => item.sha === request.sha);
-  const latest = Math.max(...pipelines.map(item => item.id));
-  const jobs = [];
-  for (const pipeline of pipelines) {
-    if (pipeline.status === 'canceled' && pipeline.id < latest) continue;
-    const rows = await host.jobs(pipeline.id);
-    jobs.push(...rows.map(job => ({ name: job.name, id: job.id, result: job.status })));
-  }
-  return { notices: cancellationNotices(jobs, 'gitlab', project.project),
-    pending: pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status)) };
-}
-
 async function blockingReviewer(source, me, comment, ignored) {
   const reviewers = await source.reviews();
   if (reviewers.some(item => item.user.username === me && item.state === 'approved')) return false;
@@ -175,14 +160,14 @@ async function blockingReviewer(source, me, comment, ignored) {
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReady = false, watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
-  const features = reviewFeatures(host, { watchReviewCI });
+  const features = reviewFeatures(host, { watchReviewCI, flagCancelledRuns });
   const since = state?.since ?? null;
   const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
   const requests = [...await host.openRequests(updatedAfter)];
   const issues = await host.issues(updatedAfter);
 
   const known = { ...state?.requests };
-  if (watchReady || features.reviewCI || flagCancelledRuns || holdReviewRequests) await host.tracked(requests, known, saved => (watchReady && saved.readiness?.summary) || (holdReviewRequests && saved.reviewHold) || (features.reviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), onError);
+  if (watchReady || features.reviewCI || features.cancellations || holdReviewRequests) await host.tracked(requests, known, saved => (watchReady && saved.readiness?.summary) || (holdReviewRequests && saved.reviewHold) || (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -203,7 +188,10 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     }
     const ref = requestRef(project, request);
     const authoredByMe = request.author?.username === me;
-    const candidate = request.sha && !authoredByMe && !isDraft(request) && !ignored(request.author);
+    const draft = isDraft(request);
+    const ignoredAuthor = ignored(request.author);
+    const reviewable = reviewCandidate(request.author?.username, me, draft, ignoredAuthor);
+    const candidate = request.sha && reviewable;
     const trackComment = showCommitSubjects && events.review && candidate;
     const source = host.ref(id);
     const page = (await source.comments(holdReviewRequests || trackComment ? 'desc' : 'asc')) ?? [];
@@ -216,30 +204,25 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       failedPipeline: before?.failedPipeline ?? null,
     };
     let finishedReview;
-    if (features.reviewCI && events.review && candidate) {
-      const result = await features.reviewCI({ host, request, entries: notes, me, now, previous: before });
+    const checkCI = features.reviewCI && events.review && candidate;
+    const checkRuns = features.cancellations && events.pipeline && request.sha && !draft && !ignoredAuthor;
+    const evidence = (checkCI || checkRuns) && host.reviewEvidence(request, notes, me);
+    if (checkCI) {
+      const result = await features.reviewCI({ evidence, me, now, previous: before });
       Object.assign(record, result.state);
       if (result.error) await onError(result.error, project, `review-ci:${id}@${request.sha}`);
       finishedReview = result.notice;
     }
-    if (flagCancelledRuns && request.sha && events.pipeline && !isDraft(request) && !ignored(request.author)) {
+    if (checkRuns) {
       record.cancellations = before?.cancellations;
-      try {
-        const reviewer = usernamesOf(request.reviewers).includes(me);
-        if (!authoredByMe && !reviewer && !record.ciClaim) {
-          record.ciClaim = await cachedClaim(before?.ciClaim, request.sha, now, async () =>
-            activeClaim(await source.reactions(), me, now));
-        }
-        if (authoredByMe || reviewer || record.ciClaim?.active) {
-          const {notices,pending} = await cancelledJobs(host, source, request, project);
-          record.trackRuns = pending;
-          record.cancellations = JSON.stringify([request.sha, ...notices]);
-          if (state && notices.length && record.cancellations !== before?.cancellations) {
-            raise('pipeline', ref, notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
-          }
-        }
-      } catch (error) {
-        await onError(error, project, `cancelled:${id}@${request.sha}`);
+      const result = await features.cancellations({
+        evidence, me, now, claimChecked: Boolean(record.ciClaim),
+        previous: { cancellations: before?.cancellations, ciClaim: record.ciClaim ?? before?.ciClaim },
+      }).catch(error => ({ error }));
+      Object.assign(record, result.state);
+      if (result.error) await onError(result.error, project, `cancelled:${id}@${request.sha}`);
+      if (state && result.notices) {
+        raise('pipeline', ref, result.notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
       }
     }
     if (holdReviewRequests && candidate) {
@@ -271,7 +254,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         await onError(error, project, `review-comment:${id}`);
       }
     }
-    if (watchReady && authoredByMe && !isDraft(request) && request.sha) {
+    if (watchReady && authoredByMe && !draft && request.sha) {
       record.readiness = before?.readiness;
       if (!record.readiness?.announced.includes(request.sha)) {
         let needs;
@@ -314,12 +297,12 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       const incoming = (kind, detail) => {
         if ((held && kind !== 'review') || !events[kind]) return;
         if (!rules.length || authoredByMe) raise(kind, ref, detail);
-        else if (!ignored(request.author)) candidates.push({ kind, ...ref, detail });
+        else if (!ignoredAuthor) candidates.push({ kind, ...ref, detail });
       };
-      if (previous && holdReviewRequests && !held && !approved && !ignored(request.author) && !isDraft(request) && !authoredByMe) {
+      if (previous && holdReviewRequests && !held && !approved && reviewable) {
         incoming('review', before.commentHead === request.sha ? 'change request cleared' : 'new head since your review');
       }
-      if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request) && !ignored(request.author)) {
+      if (!before && after(request.created_at, since) && reviewable) {
         incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
       for (const note of notes) {
@@ -352,7 +335,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         let decision;
         try {
           decision = await gitlabReview({
-            rules, project: project.project, request, ref: source, draft: isDraft(request),
+            rules, project: project.project, request, ref: source, draft,
             direct: Boolean(asked) || usernamesOf(request.reviewers).includes(me),
           });
         } catch (error) {

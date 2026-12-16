@@ -23,6 +23,7 @@
     "review-poll.mjs",
     "review-features.mjs",
     "review-ci.mjs",
+    "review-cancellations.mjs",
     "presets.mjs",
     "granola-watcher.mjs",
     "slack-watcher.mjs",

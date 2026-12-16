@@ -173,9 +173,12 @@ test('released claim follows only that head until approval or expiry', async (t)
   await runReview(['release', url], { tokenOf: () => 'example', fetchImpl, now: () => now });
   assert.equal(releasedAt(parseTarget(url), me, sha, '2026-12-14T18:00:00Z'), undefined);
   assert.equal(releasedAt(parseTarget(url), me, 'moved', now), undefined);
-  const { github, routes } = fixture();
+  const { github, routes, calls } = fixture();
   routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
   assert.match((await github(pendingPull)).updates[0].text, /green/);
+  calls.length = 0;
+  await github(pendingPull, { watchReviewQueue: false, flagCancelledRuns: true });
+  assert.equal(calls.includes('issues/1/reactions'), false);
   routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
   assert.deepEqual((await github(pendingPull)).updates, []);
   const cached = { ...pendingPull, ciClaims: { 'example/app#1': { sha, checked: Date.parse(now) - 1000, active: true } } };
@@ -437,4 +440,13 @@ test('GitHub forgets pending heads on closure or lost eligibility but keeps them
   });
   assert.equal(failed.state.waitingCI[key], sha);
   assert.deepEqual((await github(pendingPull, { ignoreAuthors: ['author'] })).state.waitingCI, {});
+});
+
+test('GitLab skips jobs and the final read if the initial detail has already moved', async () => {
+  const { gitlab, routes, calls } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me } }];
+  routes['merge_requests/1/pipelines'] = [{ id: 2, sha, status: 'failed' }];
+  routes['merge_requests/1'] = { sha: 'new' };
+  assert.deepEqual((await gitlab(pendingMerge)).events, []);
+  assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/pipelines', 'merge_requests/1']);
 });

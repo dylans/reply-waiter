@@ -2,18 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { githubAdapter, readinessQuery } from '../github-adapter.mjs';
 
-test('check runs are lazy and shared, but a final request sees the moved head', () => {
+test('check runs are shared, but a final request sees the moved head', () => {
   const calls = [];
   const host = githubAdapter(url => {
     calls.push(url);
     if (url.endsWith('/pulls/3')) return [{ head: { sha: calls.length === 1 ? 'old' : 'new' } }];
     return [{ check_runs: [{ name: 'build' }] }, { check_runs: [{ name: 'test' }] }];
   }, 'sample/app');
-  const checks = host.checks('old');
   assert.deepEqual(calls, []);
   assert.equal(host.request(3).head.sha, 'old');
-  assert.deepEqual(checks(), [{ name: 'build' }, { name: 'test' }]);
-  assert.equal(checks().length, 2);
+  assert.deepEqual(host.checks('old'), [{ name: 'build' }, { name: 'test' }]);
+  assert.equal(host.checks('old').length, 2);
   assert.equal(host.request(3, { fresh: true }).head.sha, 'new');
   assert.deepEqual(calls, [
     'repos/sample/app/pulls/3',

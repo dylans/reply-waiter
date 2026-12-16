@@ -29,12 +29,11 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
-import { cachedClaim, activeClaim } from './review-poll.mjs';
 import { githubAdapter } from './github-adapter.mjs';
 export { readinessQuery, reviewThreadsQuery } from './github-adapter.mjs';
 import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { reviewFeatures } from './review-features.mjs';
-import { cancellationNotices, defaultClaimHours, othersClaims } from './review-claims.mjs';
+import { reviewCandidate, reviewFeatures } from './review-features.mjs';
+import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
 
@@ -389,13 +388,6 @@ const reviewClaims = (host, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
-function cancelledChecks(runs, repo, sha) {
-  return cancellationNotices(runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => ({
-    name: run.name, result: run.conclusion ?? run.status,
-    id: /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run.details_url ?? run.html_url)?.[1],
-  })), 'github', repo);
-}
-
 function withinLimits(text, limits) {
   const body = String(text ?? '').replace(/[*_`]/g, '');
   if (!/^[ \t|]*(?:🔴[ \t]*)?\d+[ \t]+blocking\b/im.test(body)) return false;
@@ -502,19 +494,18 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     const pulls = host.openRequests();
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
-      const headRuns = host.checks(pull.head?.sha);
-      const checkCancellations = async () => {
-        try {
-          const notices = cancelledChecks(headRuns(), repo, pull.head.sha);
-          const signature = JSON.stringify([pull.head.sha, ...notices]);
-          if (notices.length && signature !== nextState.cancellations[key]) attention.push({ repo, pull, reasons: notices });
-          nextState.cancellations[key] = signature;
-        } catch (error) {
-          await reporter?.reportOnce(`cancelled:${key}@${pull.head.sha}`, error, { service: 'github' });
-        }
+      const checkCancellations = async (evidence, claimChecked) => {
+        const { state: patch, notices, error } = await features.cancellations({
+          evidence, me, now: now(), claimHours: config.reviewClaimHours, claimChecked,
+          previous: { ciClaim: nextState.ciClaims[key], cancellations: nextState.cancellations[key] },
+        });
+        if (patch.ciClaim) nextState.ciClaims[key] = patch.ciClaim;
+        if (patch.cancellations) nextState.cancellations[key] = patch.cancellations;
+        if (notices) attention.push({ repo, pull, reasons: notices });
+        if (error) await reporter?.reportOnce(`cancelled:${key}@${pull.head.sha}`, error, { service: 'github' });
       };
       if (config.watchOwnPullRequests && login(pull) === me) {
-        if (config.flagCancelledRuns && !pull.draft) await checkCancellations();
+        if (features.cancellations && !pull.draft) await checkCancellations(host.reviewEvidence(pull, [], me));
         openNow.add(key);
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
@@ -549,7 +540,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         }
         if (!pull.draft) {
           const detail = host.request(pull.number);
-          const runs = headRuns();
+          const runs = host.checks(pull.head.sha);
           if (config.watchReady && !state.readiness?.[key]?.announced.includes(pull.head.sha)) {
             let needs;
             try {
@@ -592,9 +583,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
       const author = login(pull);
-      const candidate = author && author !== me && !pull.draft && !config.ignoreAuthors?.includes(author);
+      const candidate = author && reviewCandidate(author, me, pull.draft, config.ignoreAuthors?.includes(author));
       const checkCI = features.reviewCI && candidate && !nextState.reviewCI[key]?.includes(pull.head.sha);
-      const checkRuns = config.flagCancelledRuns && candidate;
+      const checkRuns = features.cancellations && candidate;
       if (!checkCI && !checkRuns && skipQueue) continue;
       const reviews = host.reviews(pull.number);
       const lastReviewed = lastReview(reviews, me);
@@ -607,10 +598,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         canHold = !mine || mine.state === 'DISMISSED';
         if (canHold) blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
       }
+      const evidence = (checkCI || checkRuns) && host.reviewEvidence(pull, reviews, me);
       if (checkCI) {
         const pendingHead = state.waitingCI?.[key];
         const { state: patch, notice, moved, error } = await features.reviewCI({
-          host, request: pull, entries: reviews, me, now: now(), claimHours: config.reviewClaimHours,
+          evidence, me, now: now(), claimHours: config.reviewClaimHours,
           previous: { reviewCI: nextState.reviewCI[key], ciClaim: nextState.ciClaims[key], pendingHead },
         });
         if (patch.ciClaim) nextState.ciClaims[key] = patch.ciClaim;
@@ -620,14 +612,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (error) await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
         if (notice && !blocker) updates.push({ repo, pull, kind: 'review', text: notice });
       }
-      if (checkRuns) {
-        const reviewed = reviews.some(review => review.commit_id === pull.head.sha && login(review) === me);
-        if (!reviewed && !checkCI) {
-          nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
-            activeClaim(host.reactions(pull.number), me, now(), config.reviewClaimHours));
-        }
-        if (reviewed || nextState.ciClaims[key]?.active) await checkCancellations();
-      }
+      if (checkRuns) await checkCancellations(evidence, checkCI);
       if (skipQueue) continue;
       if (blocker) {
         nextState.reviewHolds[key] = { sha: pull.head.sha, reviewer: login(blocker) };
