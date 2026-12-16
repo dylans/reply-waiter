@@ -4,7 +4,9 @@
   "holdReviewRequests": false,
   "showCommitSubjects": false,
   "watchReady": false,
-  "readyReviewerMax": { "blocking": 0 },
+  "readyReviewerMax": {
+    "blocking": 0
+  },
   "readyReviewerCheck": null,
   "readyReviewerGraceSeconds": 300,
   "readyReviewer": "review-bot[bot]",

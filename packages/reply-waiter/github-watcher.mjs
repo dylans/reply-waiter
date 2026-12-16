@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { githubDefaults as defaults } from './watcher-defaults.mjs';
 import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, releaseLock, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -33,7 +34,6 @@ import { removalDetails } from './merge-queue.mjs';
 import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { cancellationNotices, recentRelease, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
-const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
 
 const parsed = text => {
@@ -52,38 +52,38 @@ const configPath = () =>
 
 export function readConfig(file = configPath(), profile = null) {
   const config = (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? {};
-  const repos = Array.isArray(config.repos) && config.repos.length > 0 ? config.repos : (profile?.repos ?? []);
+  const repos = Array.isArray(config.repos) && config.repos.length > 0 ? config.repos : (profile?.repos ?? [...defaults.repos]);
   if (repos.length === 0) {
     return null;
   }
   return {
     repos,
-    watchReviewCI: config.watchReviewCI === true,
-    flagCancelledRuns: config.flagCancelledRuns === true,
-    ignoreReviewers: config.ignoreReviewers ?? [],
-    holdReviewRequests: config.holdReviewRequests === true,
-    showCommitSubjects: config.showCommitSubjects === true,
-    watchReady: config.watchReady === true,
+    watchReviewCI: (config.watchReviewCI ?? defaults.watchReviewCI) === true,
+    flagCancelledRuns: (config.flagCancelledRuns ?? defaults.flagCancelledRuns) === true,
+    ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
+    holdReviewRequests: (config.holdReviewRequests ?? defaults.holdReviewRequests) === true,
+    showCommitSubjects: (config.showCommitSubjects ?? defaults.showCommitSubjects) === true,
+    watchReady: (config.watchReady ?? defaults.watchReady) === true,
     readyReviewer: config.readyReviewer,
     readyReviewerCheck: config.readyReviewerCheck,
     readyReviewerGraceSeconds: config.readyReviewerGraceSeconds,
     readyReviewerMax: config.readyReviewerMax,
-    ghUser: config.ghUser ?? null,
-    ignoreAuthors: config.ignoreAuthors ?? [],
-    ignoreCommenters: config.ignoreCommenters ?? [],
-    pollSeconds: config.pollSeconds ?? defaultPollSeconds,
-    firstRunLookbackHours: config.firstRunLookbackHours ?? 24,
-    remindMinutes: config.remindMinutes ?? 30,
-    remindWithinDays: config.remindWithinDays ?? 7,
-    folders: config.folders ?? {},
-    watchOwnPullRequests: config.watchOwnPullRequests ?? true,
-    openReviewTabs: config.openReviewTabs === true,
-    openReviewTabsQuietHours: config.openReviewTabsQuietHours ?? null,
+    ghUser: config.ghUser ?? defaults.ghUser,
+    ignoreAuthors: config.ignoreAuthors ?? structuredClone(defaults.ignoreAuthors),
+    ignoreCommenters: config.ignoreCommenters ?? structuredClone(defaults.ignoreCommenters),
+    pollSeconds: config.pollSeconds ?? defaults.pollSeconds,
+    firstRunLookbackHours: config.firstRunLookbackHours ?? defaults.firstRunLookbackHours,
+    remindMinutes: config.remindMinutes ?? defaults.remindMinutes,
+    remindWithinDays: config.remindWithinDays ?? defaults.remindWithinDays,
+    folders: config.folders ?? structuredClone(defaults.folders),
+    watchOwnPullRequests: config.watchOwnPullRequests ?? defaults.watchOwnPullRequests,
+    openReviewTabs: (config.openReviewTabs ?? defaults.openReviewTabs) === true,
+    openReviewTabsQuietHours: config.openReviewTabsQuietHours ?? defaults.openReviewTabsQuietHours,
     reviewRules: config.reviewRules,
-    watchReviewQueue: config.watchReviewQueue ?? true,
-    watchReviewThreads: config.watchReviewThreads ?? false,
-    scope: config.scope ?? true,
-    reviewClaimHours: config.reviewClaimHours ?? defaultClaimHours,
+    watchReviewQueue: config.watchReviewQueue ?? defaults.watchReviewQueue,
+    watchReviewThreads: config.watchReviewThreads ?? defaults.watchReviewThreads,
+    scope: config.scope ?? defaults.scope,
+    reviewClaimHours: config.reviewClaimHours ?? defaults.reviewClaimHours,
   };
 }
 
@@ -438,7 +438,7 @@ function withinLimits(text, limits) {
 }
 
 function cleanReview(reviews, comments, runs, config, sha, limits) {
-  const { readyReviewer: reviewer, readyReviewerCheck: checkName, readyReviewerGraceSeconds: grace = 300 } = config;
+  const { readyReviewer: reviewer, readyReviewerCheck: checkName, readyReviewerGraceSeconds: grace = defaults.readyReviewerGraceSeconds } = config;
   const requireCounts = Object.keys(config.readyReviewerMax ?? {}).length > 0;
   const results = reviews.filter(item => item.commit_id === sha && login(item) === reviewer);
   if (!results.length) {
@@ -502,7 +502,7 @@ function queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs) {
     needs.push(...(teams.length ? teams.map(team => team + ' approval') : ['human approval']));
   }
   else if (detail.mergeable_state === 'blocked') needs.push('merge requirements');
-  const limits = { blocking: 0, ...config.readyReviewerMax };
+  const limits = { ...defaults.readyReviewerMax, ...config.readyReviewerMax };
   if (reviewer && !cleanReview(reviews, comments, runs, config, sha, limits)) {
     const summary = Object.entries(limits).map(([key, value]) => value + ' ' + key).join(', ');
     needs.push(`${reviewer} review with ${summary}`);
