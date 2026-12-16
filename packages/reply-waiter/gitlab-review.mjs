@@ -52,10 +52,6 @@ export async function gitlabReview({ rules, project, request, direct, draft, get
   }
 }
 
-export function mergeNeeds(get, url, sha) {
-  return requestNeeds(gitlabRequest(get, url), sha);
-}
-
 export async function requestNeeds(ref, sha) {
   const detail = await ref.request({ fresh: true });
   if (detail.sha !== sha || detail.draft || detail.state !== 'opened') return ['current open head'];
@@ -69,15 +65,6 @@ export async function requestNeeds(ref, sha) {
     const left = approvals.approvals_left;
     needs.push(...(missing.length ? missing : [left ? `${left} approval${left === 1 ? '' : 's'}` : 'approval']));
   }
-  if (detail.blocking_discussions_resolved === true) return needs;
-  if (detail.blocking_discussions_resolved === false) return [...needs, 'resolved discussions'];
-  for (let page = 1; ; page++) {
-    const threads = await ref.threads(page);
-    if (threads.some((thread) => thread.notes.some((note) => note.resolvable && !note.resolved && note.blocking !== false))) {
-      needs.push('resolved discussions');
-      break;
-    }
-    if (threads.length < 100) break;
-  }
+  if (await ref.blockedByDiscussion(detail)) needs.push('resolved discussions');
   return needs;
 }

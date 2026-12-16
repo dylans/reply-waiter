@@ -29,10 +29,10 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
-import { githubAdapter } from './github-adapter.mjs';
+import { githubAdapter, login } from './github-adapter.mjs';
 export { readinessQuery, reviewThreadsQuery } from './github-adapter.mjs';
-import { readiness, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { reviewCandidate, reviewFeatures } from './review-features.mjs';
+import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
+import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -59,12 +59,7 @@ export function readConfig(file = configPath(), profile = null) {
   }
   return {
     repos,
-    watchReviewCI: (config.watchReviewCI ?? defaults.watchReviewCI) === true,
-    flagCancelledRuns: (config.flagCancelledRuns ?? defaults.flagCancelledRuns) === true,
-    ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
-    holdReviewRequests: (config.holdReviewRequests ?? defaults.holdReviewRequests) === true,
-    showCommitSubjects: (config.showCommitSubjects ?? defaults.showCommitSubjects) === true,
-    watchReady: (config.watchReady ?? defaults.watchReady) === true,
+    ...reviewSettings(config, defaults),
     readyReviewer: config.readyReviewer,
     readyReviewerCheck: config.readyReviewerCheck,
     readyReviewerGraceSeconds: config.readyReviewerGraceSeconds,
@@ -151,7 +146,6 @@ export function editsOnSameHead(pull, seen) {
   return { changes, next: now };
 }
 
-const login = item => item.user?.login ?? '';
 const timeOf = item => item.submitted_at ?? item.created_at ?? '';
 
 export function feedbackSince(items, { me, since, ignore }) {
@@ -388,76 +382,7 @@ const reviewClaims = (host, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
-function withinLimits(text, limits) {
-  const body = String(text ?? '').replace(/[*_`]/g, '');
-  if (!/^[ \t|]*(?:🔴[ \t]*)?\d+[ \t]+blocking\b/im.test(body)) return false;
-  const counts = {};
-  for (const [, count, key] of body.toLowerCase().matchAll(/\b(\d+)\s+(blocking|suggestion|question)s?\b/g)) {
-    const field = key === 'blocking' ? key : key + 's';
-    counts[field] = Math.max(counts[field] ?? 0, Number(count));
-  }
-  return Object.entries(limits).every(([field, limit]) => Number.isSafeInteger(limit) && limit >= 0 && counts[field] <= limit);
-}
-
-function cleanReview(reviews, comments, runs, config, sha, limits) {
-  const { readyReviewer: reviewer, readyReviewerCheck: checkName, readyReviewerGraceSeconds: grace = defaults.readyReviewerGraceSeconds } = config;
-  const requireCounts = Object.keys(config.readyReviewerMax ?? {}).length > 0;
-  const results = reviews.filter(item => item.commit_id === sha && login(item) === reviewer);
-  if (!results.length) {
-    if (!checkName) return false;
-    const run = runs.filter(item => item.head_sha === sha && item.name === checkName).sort((a,b) => b.id - a.id)[0];
-    if (run?.status !== 'completed' || run.conclusion !== 'success') return false;
-    const output = [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean).join('\n');
-    if (/\d+\s+blocking/i.test(output)) return withinLimits(output, limits);
-    const start = Date.parse(run.started_at);
-    const end = Date.parse(run.completed_at) + (Number.isSafeInteger(grace) && grace >= 0 ? grace * 1000 : 0);
-    const stale = new Set(reviews.filter(item => login(item) === reviewer && item.commit_id !== sha)
-      .map(item => /#issuecomment-(\d+)\b/.exec(item.body ?? '')?.[1]));
-    const summary = comments.filter(comment => {
-      const posted = Date.parse(comment.created_at);
-      return login(comment) === reviewer && !stale.has(String(comment.id)) && start <= posted && posted <= end && /\d+\s+blocking/i.test(comment.body);
-    }).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
-    return summary ? withinLimits(summary.body, limits) : !requireCounts;
-  }
-  const time = item => Date.parse(item.submitted_at ?? item.created_at) || 0;
-  const latest = Math.max(...results.map(time));
-  return results.filter(item => time(item) === latest).every(item => {
-    if (!['COMMENTED', 'APPROVED'].includes(item.state)) return false;
-    const link = /#issuecomment-(\d+)\b/.exec(item.body ?? '');
-    if (!link) return withinLimits(item.body, limits);
-    const summary = comments.find(comment => String(comment.id) === link[1] && login(comment) === reviewer);
-    return Boolean(summary && withinLimits(summary.body, limits));
-  });
-}
-
-function queueNeeds(host, pull, detail, reviews, config, comments, runs) {
-  const evidence = host.approvals(pull, detail);
-  if (!evidence) return ['current open head'];
-  const { pr, required } = evidence;
-  if (pr.isInMergeQueue) return null;
-  const sha = pull.head.sha;
-  const needs = [];
-  if (detail.mergeable_state === 'dirty' || detail.mergeable === false) needs.push('no conflicts');
-  else if (detail.mergeable !== true) needs.push('mergeability pending');
-  if (!required.length || !required.every(check => check.state === 'SUCCESS' ||
-      (check.status === 'COMPLETED' && ['SUCCESS','SKIPPED','NEUTRAL'].includes(check.conclusion)))) needs.push('green checks');
-  const reviewer = config.readyReviewer;
-  const human = pr.latestOpinionatedReviews.nodes.some(review => review.state === 'APPROVED' && review.author?.__typename === 'User' &&
-    review.author.login !== login(pull) && review.author.login !== reviewer);
-  if (pr.reviewDecision !== 'APPROVED' || !human) {
-    const teams = pr.reviewRequests.nodes.map(request => request.requestedReviewer?.slug).filter(Boolean);
-    needs.push(...(teams.length ? teams.map(team => team + ' approval') : ['human approval']));
-  }
-  else if (detail.mergeable_state === 'blocked') needs.push('merge requirements');
-  const limits = { ...defaults.readyReviewerMax, ...config.readyReviewerMax };
-  if (reviewer && !cleanReview(reviews, comments, runs, config, sha, limits)) {
-    const summary = Object.entries(limits).map(([key, value]) => value + ' ' + key).join(', ');
-    needs.push(`${reviewer} review with ${summary}`);
-  }
-  return needs;
-}
-
-const featureFields = { ciClaim: 'ciClaims', reviewCI: 'reviewCI', pendingHead: 'waitingCI', cancellations: 'cancellations', reviewHold: 'reviewHolds' };
+const featureFields = { ciClaim: 'ciClaims', reviewCI: 'reviewCI', pendingHead: 'waitingCI', cancellations: 'cancellations', reviewHold: 'reviewHolds', readiness: 'readiness' };
 
 export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
@@ -498,19 +423,18 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     const pulls = host.openRequests();
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
-      const runFeature = async (id, evidence, errorKey, { claimChecked, skipQueue } = {}) => {
+      const runFeature = async (id, evidence, errorKey, options) => {
         const prior = state.reviewHolds?.[key];
         const previous = {
           reviewCI: nextState.reviewCI?.[key], pendingHead: state.waitingCI?.[key], ciClaim: nextState.ciClaims?.[key],
-          cancellations: nextState.cancellations?.[key], reviewHold: prior?.reviewer, commentHead: prior?.sha,
+          cancellations: nextState.cancellations?.[key], reviewHold: prior?.reviewer, commentHead: prior?.sha, readiness: nextState.readiness?.[key],
         };
         const result = await features[id]({
-          evidence, key, me, now: now(), previous, claimChecked, skipQueue, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers,
+          evidence, key, me, now: now(), previous, config, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers, ...options,
         });
-        const { state: patch = {}, error, notices, digest } = result;
+        const { state: patch = {}, error, notices } = result;
         if (error) await reporter?.reportOnce(`${errorKey}:${key}@${evidence.sha}`, error, { service: 'github' });
         for (const [field, value] of Object.entries(patch)) nextState[featureFields[field]][key] = value;
-        if (digest) holds.set(key, digest);
         if (notices) attention.push({ repo, pull, reasons: notices });
         return result;
       };
@@ -521,20 +445,13 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
         const reviews = host.reviews(pull.number);
         const comments = host.comments(pull.number);
-        const items = [
-          ...reviews,
-          ...host.reviewComments(pull.number),
-          ...comments,
-        ];
+        const items = [...reviews, ...host.reviewComments(pull.number), ...comments];
         const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
         if (fresh.length > 0) {
           nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
           feedback.push({ repo, pull, items: fresh });
         }
-        const events = timelineReasons(
-          host.timeline(pull.number),
-          nextState.eventsSeen[key] ?? lookbackStart,
-        );
+        const events = timelineReasons(host.timeline(pull.number), nextState.eventsSeen[key] ?? lookbackStart);
         if (events.length > 0) {
           for (const entry of events) {
             if (!entry.removal) continue;
@@ -551,23 +468,11 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);
-          const previous = nextState.readiness?.[key];
-          const queued = previous?.queuedUntil && Date.parse(now()) < previous.queuedUntil &&
-            previous.sha === pull.head.sha && previous.sha === detail?.head?.sha &&
-            previous.mergeableState === detail.mergeable_state && !events.some(entry => entry.removal);
-          if (config.watchReady && !queued && !previous?.announced.includes(pull.head.sha)) {
-            let needs;
-            try {
-              needs = queueNeeds(host, pull, detail, reviews, config, comments, runs);
-            } catch (error) {
-              await reporter?.reportOnce(`ready:${key}@${pull.head.sha}`, error, { service: 'github' });
-              needs = ['readiness data'];
-            }
-            const result = readiness(previous, pull.head.sha, needs, key);
-            if (needs === null) Object.assign(result.state, { queuedUntil: Date.parse(now()) + 600_000, mergeableState: detail.mergeable_state });
-            nextState.readiness[key] = result.state;
-            if (result.digest) readinessDigest.push(result.digest);
-            if (result.ready) updates.push({repo,pull,kind:'green',text:`ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.`});
+          if (features.readiness) {
+            const evidence = { sha: pull.head.sha, host, pull, detail, reviews, comments, runs, events };
+            const { digest, ready } = await runFeature('readiness', evidence, 'ready');
+            if (digest) readinessDigest.push(digest);
+            if (ready) updates.push({ repo, pull, kind: 'green', text: `ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.` });
           }
           const reasons = attentionFor(detail, runs);
           const signature = `${pull.head.sha} ${reasons.join('; ')}`;
@@ -607,6 +512,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const checkHold = features.holds && candidate;
       const evidence = (checkCI || checkRuns || checkHold) && host.reviewEvidence(pull, reviews, me);
       const hold = checkHold && await runFeature('holds', evidence, 'review-hold', { skipQueue });
+      if (hold?.digest) holds.set(key, hold.digest);
       if (checkCI) {
         const { notice } = await runFeature('reviewCI', evidence, 'review-ci');
         if (notice && !hold?.held) updates.push({ repo, pull, kind: 'review', text: notice });

@@ -2,6 +2,8 @@ import { removalDetails } from './merge-queue.mjs';
 import { githubEyes } from './review-claims.mjs';
 import { pollReader } from './review-poll.mjs';
 
+export const login = item => item.user?.login ?? '';
+
 export const reviewThreadsQuery =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
 

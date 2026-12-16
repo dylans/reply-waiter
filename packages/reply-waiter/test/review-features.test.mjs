@@ -46,3 +46,19 @@ test('commit subjects require comparisons and remain off by default on both host
     assert.deepEqual(reviewFeatures(host, settings), {});
   }
 });
+
+test('author readiness is opt-in, independent of review CI and does not require premium approval rules', () => {
+  const config = { watchReady: true };
+  const github = githubAdapter({ graphql: assert.fail }, 'example/app');
+  const gitlab = gitlabAdapter(assert.fail, { host: 'example.org', project: 'example/app' });
+  gitlab.capabilities.delete('approvalRules');
+  for (const host of [github, gitlab]) {
+    assert.deepEqual(reviewFeatures(host, { watchReady: false }), {});
+    assert.deepEqual(Object.keys(reviewFeatures(host, config)), ['readiness']);
+    for (const missing of ['request', 'checks', 'reviews', 'comments']) {
+      const capabilities = new Set(host.capabilities);
+      capabilities.delete(missing);
+      assert.deepEqual(reviewFeatures({ capabilities }, config), {});
+    }
+  }
+});

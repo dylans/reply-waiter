@@ -84,3 +84,21 @@ test('GitLab applies its own interval, normalizes authors and defaults missing e
   assert.equal(config.projects[0].folder, '/home/example/app');
   assert.deepEqual(config.events, { opened: false, ready: true, issue: true, comment: true, review: true, pipeline: true });
 });
+
+test('shared review switches require an explicit true on both hosts and reviewer defaults are isolated', t => {
+  const file = path.join(scratch(t), 'settings.json');
+  const keys = ['watchReviewCI', 'flagCancelledRuns', 'holdReviewRequests', 'showCommitSubjects', 'watchReady'];
+  const settings = { repos: ['org/app'], projects: [{ project: 'org/app', folder: '~/app' }] };
+  for (const value of [undefined, 'true', 1, false, true]) {
+    const switches = Object.fromEntries(keys.map(key => [key, value]));
+    fs.writeFileSync(file, JSON.stringify({ ...settings, ...switches }));
+    for (const read of [github, gitlab]) {
+      const config = read(file);
+      for (const key of keys) assert.equal(config[key], value === true, key);
+      assert.deepEqual(config.ignoreReviewers, []);
+      config.ignoreReviewers.push('review-bot');
+    }
+  }
+  fs.writeFileSync(file, JSON.stringify({ ...settings, ignoreReviewers: ['sample'] }));
+  for (const read of [github, gitlab]) assert.deepEqual(read(file).ignoreReviewers, ['sample']);
+});

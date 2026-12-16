@@ -157,11 +157,3 @@ export function reviewFor({ config, host, repo, pull, me, previous, diff = {}, c
     return { decision: reviewDecision({ ...inputs, rules: [] }), error, changes: () => ({ reason: 'new commits since your review' }) };
   }
 }
-
-export function readiness(previous, sha, needs, key) {
-  const announced = previous?.announced ?? [];
-  const summary = needs?.length ? `needs: ${needs.join(', ')}` : null;
-  const ready = needs?.length === 0 && !announced.includes(sha);
-  const digest = summary && (previous?.sha !== sha || previous?.summary !== summary) ? {kind:'readiness', key, summary} : null;
-  return { ready, digest, state:{sha, summary, announced:ready ? [...announced,sha] : announced} };
-}

@@ -5,9 +5,9 @@ import path from 'node:path';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { reviewCandidate, reviewFeatures } from './review-features.mjs';
-import { gitlabReview, requestNeeds } from './gitlab-review.mjs';
-import { readiness, reviewRules } from './review-policy.mjs';
+import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
+import { gitlabReview } from './gitlab-review.mjs';
+import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
 import { gitlabAdapter } from './gitlab-adapter.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
@@ -63,12 +63,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   }
   const chosen = config.events ?? defaults.events;
   return {
-    watchReviewCI: (config.watchReviewCI ?? defaults.watchReviewCI) === true,
-    flagCancelledRuns: (config.flagCancelledRuns ?? defaults.flagCancelledRuns) === true,
-    ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
-    holdReviewRequests: (config.holdReviewRequests ?? defaults.holdReviewRequests) === true,
-    showCommitSubjects: (config.showCommitSubjects ?? defaults.showCommitSubjects) === true,
-    watchReady: (config.watchReady ?? defaults.watchReady) === true,
+    ...reviewSettings(config, defaults),
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? defaults.ignoreAuthors).map(name => String(name).toLowerCase()),
@@ -113,17 +108,21 @@ const issueRef = (project, issue) => ({
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReady = false, watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], showCommitSubjects = false, rules = [], onError = () => {} }) {
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], ignoreReviewers = [], rules = [], onError = () => {}, ...settings }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
-  const features = reviewFeatures(host, { watchReviewCI, flagCancelledRuns, holdReviewRequests, showCommitSubjects });
+  const features = reviewFeatures(host, settings);
   const since = state?.since ?? null;
   const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
   const requests = [...await host.openRequests(updatedAfter)];
   const issues = await host.issues(updatedAfter);
 
   const known = { ...state?.requests };
-  if (watchReady || features.reviewCI || features.cancellations || features.holds) await host.tracked(requests, known, saved => (watchReady && saved.readiness?.summary) || (features.holds && saved.reviewHold) || (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
+  if (features.readiness || features.reviewCI || features.cancellations || features.holds) {
+    await host.tracked(requests, known, saved =>
+      (features.readiness && saved.readiness?.summary) || (features.holds && saved.reviewHold) ||
+      (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
+  }
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -175,21 +174,10 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     }
     if (checkHold && request.sha) await runFeature('holds', evidence, `comment-version:${id}`, { anchor: true });
     if (trackComment) await runFeature('commits', evidence, `review-comment:${id}`, { page });
-    if (watchReady && authoredByMe && !draft && request.sha) {
-      record.readiness = before?.readiness;
-      if (!record.readiness?.announced.includes(request.sha)) {
-        let needs;
-        try {
-          needs = await requestNeeds(source, request.sha);
-        } catch (error) {
-          await onError(error, project, `ready:${id}@${request.sha}`);
-          needs = ['readiness data'];
-        }
-        const result = readiness(record.readiness, request.sha, needs, ref.project + ref.ref);
-        record.readiness = result.state;
-        if (result.digest) readinessDigest.push(result.digest);
-        if (result.ready) found.push({kind:'mergeReady', ...ref, detail:`ready to merge: !${id} ${request.title}. Notification only. Do not merge.`});
-      }
+    if (features.readiness && authoredByMe && !draft && request.sha) {
+      const { digest, ready } = await runFeature('readiness', { sha: request.sha, mergeRequest: source }, `ready:${id}@${request.sha}`);
+      if (digest) readinessDigest.push(digest);
+      if (ready) found.push({ kind: 'mergeReady', ...ref, detail: `ready to merge: !${id} ${request.title}. Notification only. Do not merge.` });
     }
     if (state) {
       const hold = checkHold && await runFeature('holds', evidence, `review-hold:${id}`);
@@ -303,7 +291,9 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReady: config.watchReady, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, holdReviewRequests: config.holdReviewRequests, ignoreReviewers: config.ignoreReviewers, showCommitSubjects: config.showCommitSubjects, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({
+        ...config, project, get, me: logins.get(project.host), state: state[key], now, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [],
+      });
       all.push(...result.events);
       holds.push(...result.holds);
       readinessDigest.push(...result.readinessDigest);
