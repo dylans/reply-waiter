@@ -69,7 +69,8 @@ export function adoptWatches(store, { session, now, pid = process.pid, canPoll =
   return adopted;
 }
 
-const entryFor = ({ session, thread, reply, owner }) => ({ id: `${thread.service}:${thread.threadId}:${reply.id}:${session}`, thread, reply, owner });
+export const threadDeliveryId = (session, thread, reply) => `${thread.service}:${thread.threadId}:${reply.id}:${session}`;
+const entryFor = ({ session, thread, reply, owner }) => ({ id: threadDeliveryId(session, thread, reply), thread, reply, owner });
 
 export function queueDelivery(store, { session, thread, reply, owner, now, field = 'replies' }) {
   const entry = entryFor({ session, thread, reply, owner });

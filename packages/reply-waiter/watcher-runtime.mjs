@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pauseFor } from 'node:timers/promises';
@@ -10,6 +11,21 @@ export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os
 export const configPath = name =>
   process.env[`REPLY_WAITER_${name.toUpperCase()}_CONFIG`] ?? path.join(os.homedir(), '.config', 'reply-waiter', `${name}.json`);
 export const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
+
+export function withStateLock(target, change) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const lock = `${target}.lock`;
+  const giveUpAt = Date.now() + 5000;
+  while (!claimLock(lock)) {
+    if (Date.now() > giveUpAt) throw new Error(`Another process holds ${lock}.`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  try {
+    return change();
+  } finally {
+    releaseLock(lock);
+  }
+}
 
 export function projectStore(dir, name, field) {
   const sessionsFile = path.join(dir, `${name}-sessions.json`);

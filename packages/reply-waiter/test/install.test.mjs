@@ -101,7 +101,7 @@ test('the npm bin is still called reply-waiter', () => {
 });
 
 test('every hook file reaches the engine by the relative path ./wake-engine/index.mjs', () => {
-  for (const file of [...hookFiles, 'codex-reply-waiter.mjs', 'cli.mjs']) {
+  for (const file of [...hookFiles, 'codex-reply-waiter.mjs', 'gemini-reply-waiter.mjs', 'cli.mjs']) {
     const source = fs.readFileSync(path.join(repoDir, file), 'utf8');
     for (const [, specifier] of source.matchAll(/from\s+'([^']+)'/g)) {
       assert.ok(specifier.startsWith('node:') || /^\.\/[\w-]+\.mjs$/.test(specifier) || specifier === './wake-engine/index.mjs', `${file} imports ${specifier}`);
@@ -185,4 +185,46 @@ test('Codex respects CODEX_HOME and quotes custom hook paths independently of fl
   }
   assert.equal(fs.existsSync(path.join(home, '.codex')), false);
   assert.throws(() => parseInstallArgs(['--dir', '--codex']), /usage/);
+});
+
+test('Gemini previews and installs only hooks, preserving existing settings and trust on repeat', async t => {
+  const home = tempDir('gemini-install-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, CODEX_HOME: path.join(home, 'other') };
+  const root = path.join(home, '.gemini');
+  const file = path.join(root, 'settings.json');
+  const preview = await runCli(['install', '--gemini', '--dry-run'], { env });
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.match(preview.stdout, /Would create .*settings\.json/);
+  assert.deepEqual(fs.readdirSync(home), []);
+  const dir = path.join(home, 'hook files "$var"');
+  const installed = await runCli(['install', '--dir', dir, '--gemini'], { env });
+  assert.equal(installed.code, 0, installed.stderr);
+  assert.match(installed.stdout, /Restart Gemini CLI/);
+  assert.deepEqual(fs.readdirSync(root), ['settings.json']);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.existsSync(env.CODEX_HOME), false);
+  const settings = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(Object.keys(settings), ['hooks']);
+  assert.deepEqual(Object.keys(settings.hooks).sort(), ['AfterAgent', 'AfterTool', 'BeforeAgent', 'SessionStart']);
+  for (const [event, entries] of Object.entries(settings.hooks)) {
+    const { command, type } = entries[0].hooks[0];
+    assert.equal(type, 'command');
+    const firstArg = command.replace(/^node /, 'printf %s ');
+    assert.equal(execFileSync('/bin/sh', ['-c', firstArg], { encoding: 'utf8' }), path.join(dir, 'gemini-reply-waiter.mjs'), event);
+  }
+  const trust = path.join(root, 'trustedFolders.json');
+  fs.writeFileSync(trust, '{"example":"DO_NOT_TRUST"}');
+  for (const original of ['{"security":{"other":true}}\n', '{"hooks":{"BeforeAgent":[]},"other":true}\n']) {
+    fs.writeFileSync(file, original);
+    const repeated = await runCli(['install', '--gemini'], { env });
+    assert.equal(repeated.code, 0, repeated.stderr);
+    assert.match(repeated.stdout, /unchanged.*Merge/);
+    assert.ok(repeated.stdout.includes(fs.readFileSync(path.join(repoDir, 'gemini-hooks.example.json'), 'utf8').trim()));
+    assert.equal(fs.readFileSync(file, 'utf8'), original);
+    assert.equal(fs.readFileSync(trust, 'utf8'), '{"example":"DO_NOT_TRUST"}');
+  }
+  for (const flags of [['--gemini', '--codex'], ['--codex', '--gemini']]) {
+    assert.throws(() => parseInstallArgs(flags), /usage/);
+  }
 });

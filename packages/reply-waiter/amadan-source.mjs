@@ -1,9 +1,9 @@
 import { stringsIn } from './hook-input.mjs';
 import { reviewFeatures } from './review-features.mjs';
-import { amadanAdapter, amadanCredential, checkoutLookup, discussionLink, fingerprint, repoArgument } from './amadan-adapter.mjs';
+import { amadanAdapter, amadanCredential, checkoutLookup, discussionLink, fingerprint, repoArgument, runAmadan } from './amadan-adapter.mjs';
 import { turnedGreen } from './wake-engine/index.mjs';
 
-export { amadanCredential, runAmadan } from './amadan-adapter.mjs';
+export { amadanCredential, runAmadan };
 
 const maxThreadReads = 10;
 const ownPostSlackMs = 5 * 1000;
@@ -107,6 +107,17 @@ function changesSince({ thread, previous, features }, { branch, handoff, items =
   return { snapshot, events };
 }
 
+async function readDiscussion(host, thread) {
+  const { discussion, posts = [] } = await host.comments(thread.discussion);
+  return { discussion, replies: posts.map(postReply(thread, thread.discussion)) };
+}
+
+export async function amadanThreadReplies(thread, signal) {
+  const host = amadanAdapter(thread, args => runAmadan(args, { hub: thread.hub, signal }));
+  await host.identity();
+  return (await readDiscussion(host, thread)).replies;
+}
+
 export async function amadanActivity(
   thread,
   cli,
@@ -128,10 +139,10 @@ export async function amadanActivity(
     return { replies: [], ...changesSince(context, { items, me, dependencies, amadanInboxUnassigned }) };
   }
   if (!thread.branch) {
-    const { discussion, posts = [] } = await host.comments(thread.discussion);
+    const { discussion, replies } = await readDiscussion(host, thread);
     const extras = dependencies ? changesSince(context, { items: [discussion, ...(discussion.blockers ?? [])] }) : {};
     return {
-      replies: posts.map(postReply(thread, thread.discussion)),
+      replies,
       discussions: [reviewOf(discussion)].filter(Boolean),
       ci: null,
       ...extras,

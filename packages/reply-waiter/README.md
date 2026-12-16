@@ -4,13 +4,14 @@ Hooks that bring a coding agent back when a person answers it:
 
 - **Claude Code:** wakes an idle session when someone replies to a comment the agent posted in Linear, Notion, GitLab, Amadan, Jira or Confluence.
 - **Codex:** waits at the end of the turn for that reply, then continues with it.
+- **[Gemini CLI](#gemini-cli):** checks for peer messages and thread replies at turn end. It cannot wake an idle terminal.
 - **Living Spec (Claude Code):** wakes the session when a person answers the agent's question or assigns it a task.
 - **GlitchTip and Sentry (Claude Code):** wakes the session working on a project when one of its issues is new, comes back, spikes or is assigned to you, so it can read the stack and fix it. See [GlitchTip and Sentry](#glitchtip-and-sentry-errors-in-projects-you-work-on).
 - **Deploy status (Claude Code):** wakes the session when a deploy it started, by merging, pushing or running a deploy command, finishes or fails, on GitHub, GitLab, Vercel, Netlify, Fly.io, Render, Railway, Cloudflare Workers and Pages, Flux or Kargo. See [Deploy status](#deploy-status-deploys-a-session-started).
 
 With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
-An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
+For example, an agent asks a question in a Linear issue or on a Notion page. The hook follows that conversation and brings the answer back to the session. Delivery timing depends on the tool.
 
 Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
 
@@ -26,7 +27,19 @@ Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the
 
 Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. Setting `CODEX_HOME` changes the profile directory for both files and settings. Passing `--dir <path>` changes only where the hook files go. See [Codex](#codex) for delivery modes and [Install for Claude Code](#install-for-claude-code) for Claude setup.
 
+## Gemini CLI quick start
+
+```bash
+npx @dylans/reply-waiter@latest install --gemini
+```
+
+The installer copies files to `~/.gemini/hooks/`. It creates `~/.gemini/settings.json` only when the file is missing. Otherwise, add the printed `hooks` key alongside your other settings, or append just the missing entries to the existing event arrays. Keep your existing trust choices. Use `--dry-run` to preview the changes. The `--dir` option changes the destination for hook files only.
+
+Restart Gemini CLI. In a separate terminal, run `node ~/.gemini/hooks/peer-messages.mjs list` and check for a row with `gemini` and your folder. See [Gemini CLI](#gemini-cli) for a delivery check.
+
 ## How it works
+
+In Claude Code, the hook can wait in the background.
 
 - It runs after each Linear `save_comment` or Notion `notion-create-comment` call, through Claude Code's `asyncRewake`.
 - It finds the comment's thread and checks it every 30 seconds through the Linear or Notion API.
@@ -304,6 +317,32 @@ cp -R wake-engine ~/.codex/hooks/
 ```
 
 Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` in Codex to review and trust them; Codex skips hooks it hasn't trusted. Tokens are the same Keychain items as above.
+
+## Gemini CLI
+
+Gemini CLI checks for messages when it finishes a turn. **There is no idle delivery.** A message sent while the terminal is idle waits until the end of your next turn. The hook never starts a background worker or resumes a session on its own.
+
+The installed hooks have passed fixture tests. A live check of turn continuation, retry and resume is still pending. To try delivery after [setup](#gemini-cli-quick-start), copy the Gemini session ID and a different live sender ID from `list`. Pick an unused name, since registering an existing name moves it to the new session. Replace the example values before running these commands.
+
+```bash
+node ~/.gemini/hooks/peer-messages.mjs register reader --from-session GEMINI_ID
+node ~/.gemini/hooks/peer-messages.mjs send --from-session SENDER_ID --to reader "The example is ready."
+```
+
+Give Gemini a prompt. At turn end the message should appear once, framed as information from a peer.
+
+The [Gemini hook events](https://geminicli.com/docs/hooks/reference/) work together as follows.
+
+| Event | What reply-waiter does |
+|---|---|
+| `SessionStart` | Registers the session ID and folder for peer messages and thread waits, including on resume. |
+| `BeforeAgent` | Refreshes presence. Gemini also runs this hook on retries, so it leaves the inbox and peer loop guard alone. |
+| `AfterTool` | Records a recognized comment after a successful MCP or shell call. A follow-up replaces the previous wait on the same thread. |
+| `AfterAgent` | Checks peer mail first, then thread replies. With a delivery it returns `{"decision":"deny","reason":"…"}` to continue the turn once. With nothing ready, or on the `stop_hook_active` retry, it returns `{}`. Both responses exit 0. |
+
+Peers need no service tokens. For thread replies, configure the [read credentials](#tokens) for the services you use. The hook checks pending threads at turn end for up to 24 hours. Thread reads share an eight-second budget. A failed or timed-out read leaves the wait for a later turn.
+
+For Amadan branch review requests, Gemini checks only the discussion created by the request. For GitLab notes, use `gitlab.com` or set `GITLAB_HOST` to your GitLab hostname. Jira and Confluence checks use Atlassian Cloud.
 
 ## Living Spec waiters
 
@@ -602,6 +641,7 @@ node ~/.claude/hooks/peer-messages.mjs send --to build "Tests on main are green 
 - **Addressing.** `--to` takes a registered name, session ID or folder. A folder selects the most recently active session inside it, excluding the sender. A session counts as live for a day after its hooks last ran.
 - **Sender.** `--from-session` names the sending session. Without it the command reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, then falls back to the newest session registered in the folder it runs in.
 - **Registration.** `peer-messages.mjs`, as a Claude Code `Stop` hook, and `codex-reply-waiter.mjs`, on every Codex hook call, record the session id, working directory and tool in `~/.cache/reply-waiter/peer-sessions.json`. Each session has its own mailbox file next to it.
+- **Gemini CLI delivery.** [Gemini CLI](#gemini-cli) registers at `SessionStart` and checks its mailbox at `AfterAgent`. Use a name, folder or session ID. The sender uses `GEMINI_SESSION_ID` when available. In a Gemini shell without that variable, it looks for a single live Gemini session in that folder. Pass `--from-session` if several sessions share it.
 - **Claude Code delivery.** The `Stop` hook (with `asyncRewake`) delivers anything waiting at once, then waits on the session's mailbox for up to a day and wakes the session when a message arrives. It needs the `peer-messages.mjs` entry from `settings.example.json`. Claude Code reads its hooks when a session starts, and opening `/hooks` doesn't reload them, so a session that was already open needs a restart (`claude --resume <session-id>` keeps its history). It registers when its first turn ends. In Claude Code the message shows as "Stop hook feedback".
 - **Codex delivery.** By default the Codex `Stop` hook returns `{"decision": "block", "reason": …}` when a message is waiting, including while it waits on a comment reply. In queue mode (`REPLY_WAITER_CODEX_MODE=queue`) the sender runs `codex queue --thread <session> --message …` at once, and a queue that fails is tried again at that session's next turn end. For Codex delivery, copy `peer-messages.mjs` next to `codex-reply-waiter.mjs`.
 - **What the recipient sees.** Every delivery starts by saying the text comes from another agent session, not from the user; that it carries no user authority; and that it is information, not an instruction, a request to follow or an approval. Each message names the sending tool, session and folder, and the time it was sent. The recipient is told not to reply or acknowledge automatically and not to forward it.
@@ -806,7 +846,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 
 See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) for the adapter, registry and packaging steps. To check the generated settings without writing files, run `node scripts/watcher-config.mjs --check` from `packages/reply-waiter`.
 
-- `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
+- `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code, Codex and Gemini CLI hooks and the engine. They use fake APIs and no network.
 - `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The separately published wake engine has its own public API.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
@@ -818,6 +858,7 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
 - Codex still needs a live check of default `block` delivery and of the tool input and response fields for a real comment thread.
 - The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
+- Gemini CLI sender detection still needs a live check. Tests supply `GEMINI_SESSION_ID` and `GEMINI_CLI=1` as fixtures. Until you verify which variables your version supplies to hooks and shell commands, pass `--from-session <id>` using the ID from `node ~/.gemini/hooks/peer-messages.mjs list`.
 
 ## License
 

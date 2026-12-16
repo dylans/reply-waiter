@@ -1,7 +1,7 @@
 {
   "name": "@dylans/reply-waiter",
   "version": "0.14.1",
-  "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira or Confluence, on GitHub, or when a GlitchTip or Sentry issue needs a look",
+  "description": "Hooks for peer messages and thread replies in Claude Code, Codex and Gemini CLI, plus review, issue and deploy notifications in Claude Code",
   "type": "module",
   "bin": {
     "reply-waiter": "cli.mjs"
@@ -15,6 +15,7 @@
     "watcher-runtime.mjs",
     "error-report.mjs",
     "codex-reply-waiter.mjs",
+    "gemini-reply-waiter.mjs",
     "github-watcher.mjs",
     "github-adapter.mjs",
     "github-tabs.mjs",
@@ -78,6 +79,7 @@
   "keywords": [
     "claude-code",
     "codex",
+    "gemini-cli",
     "hooks",
     "asyncRewake"
   ],

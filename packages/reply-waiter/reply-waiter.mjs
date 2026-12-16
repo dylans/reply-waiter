@@ -936,13 +936,13 @@ export function missingKeyNotice(service) {
 
 const actionOf = reply => reply.action ?? (reply.inThread === false ? 'commented' : 'replied to your comment');
 
-export function wakeMessage(thread, reply) {
+export function threadReplyText(thread, reply) {
   const where = thread.where ? ` on ${thread.where}` : '';
-  return [
-    `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}:`,
-    reply.body.trim(),
-    'Carry on with the work that was waiting on this reply.',
-  ].join('\n');
+  return `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}:\n${reply.body.trim()}`;
+}
+
+export function wakeMessage(thread, reply) {
+  return threadReplyText(thread, reply) + '\nCarry on with the work that was waiting on this reply.';
 }
 
 function handoverMessage({ thread, reply }) {

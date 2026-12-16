@@ -1,0 +1,53 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "name": "reply-waiter-start",
+            "type": "command",
+            "command": "node \"$HOME/.gemini/hooks/gemini-reply-waiter.mjs\"",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "BeforeAgent": [
+      {
+        "hooks": [
+          {
+            "name": "reply-waiter-presence",
+            "type": "command",
+            "command": "node \"$HOME/.gemini/hooks/gemini-reply-waiter.mjs\"",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "^(run_shell_command|mcp_.*)$",
+        "hooks": [
+          {
+            "name": "reply-waiter-thread",
+            "type": "command",
+            "command": "node \"$HOME/.gemini/hooks/gemini-reply-waiter.mjs\"",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          {
+            "name": "reply-waiter-deliver",
+            "type": "command",
+            "command": "node \"$HOME/.gemini/hooks/gemini-reply-waiter.mjs\"",
+            "timeout": 30000
+          }
+        ]
+      }
+    ]
+  }
+}

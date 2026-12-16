@@ -31,9 +31,21 @@ Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the
 
 See [Codex delivery modes](packages/reply-waiter/README.md#codex).
 
+## Gemini CLI quick start
+
+With Node 22 or later, install the hooks for an existing Gemini CLI profile.
+
+```bash
+npx @dylans/reply-waiter@latest install --gemini
+```
+
+If `~/.gemini/settings.json` already exists, merge only the missing entries from the printed `hooks` block. Otherwise the installer creates the file. It leaves trust settings alone.
+
+Restart Gemini CLI and run `node ~/.gemini/hooks/peer-messages.mjs list` in a terminal. Look for `gemini` and your working folder. [Gemini CLI](packages/reply-waiter/README.md#gemini-cli) checks peer messages and thread replies at the end of a turn. Messages that arrive while idle wait for the next turn.
+
 ## In action
 
-When something the session waits on changes, the hook prints what happened and exits with code 2, which wakes the session with that text.
+When a Claude Code watcher detects a change, it prints what happened and exits with code 2. Claude Code wakes with that text.
 
 A Claude Code session finishes its turn and goes idle, with pull request #57 open and its review still to come:
 
@@ -57,7 +69,7 @@ Both images are a real Claude Code session in a terminal, woken by the watcher's
 
 | Package | Folder | What it is |
 |---|---|---|
-| [`@dylans/reply-waiter`](packages/reply-waiter/README.md) | `packages/reply-waiter` | The Claude Code and Codex hooks, the `reply-waiter install` command, and a copy of the engine. Start here. |
+| [`@dylans/reply-waiter`](packages/reply-waiter/README.md) | `packages/reply-waiter` | The Claude Code, Codex and Gemini CLI hooks, the `reply-waiter install` command, and a copy of the engine. Start here. |
 | [`@dylans/agent-wake-engine`](packages/reply-waiter/wake-engine/README.md) | `packages/reply-waiter/wake-engine` | The zero-dependency engine the hooks share, for other hook kits to import. |
 
 The engine sits inside the hooks' folder on purpose: every hook imports `./wake-engine/index.mjs`, so the hooks run from a plain copy of that folder.
@@ -65,6 +77,8 @@ The engine sits inside the hooks' folder on purpose: every hook imports `./wake-
 ## How a session wakes up
 
 A hook starts a local Node.js process. The [wake engine](packages/reply-waiter/wake-engine) is a library those processes import. They coordinate through files, so there is no central server to start.
+
+Gemini CLI uses the same session registry and locks. Its `AfterTool` hook records posted comments. At `AfterAgent` it can continue the current turn once with a waiting message or reply. The background watchers and queue delivery below apply to Claude Code and Codex.
 
 ### Watchers and thread replies
 

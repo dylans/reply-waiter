@@ -83,9 +83,9 @@ test('a folder addresses the newest live session inside it, across Claude Code a
   const now = minutes(t0, 31);
   assert.equal(send(store, { fromSession: 'sender', to: '/work/app', body: 'Build is red on main.', now }).delivery.session, 'newer');
   assert.equal(send(store, { fromSession: 'sender', to: '/work/app/', body: 'Build is green again.', now }).delivery.session, 'newer');
-  assert.throws(() => send(store, { fromSession: 'sender', to: '/work/other', body: 'Anyone there?', now }), /No live Claude Code or Codex session is working in \/work\/other/);
+  assert.throws(() => send(store, { fromSession: 'sender', to: '/work/other', body: 'Anyone there?', now }), /No live Claude Code, Codex or Gemini CLI session is working in \/work\/other/);
   assert.throws(() => send(store, { fromSession: 'sender', to: 'stale', body: 'Still there?', now }), /hasn't been seen for a day/);
-  assert.throws(() => send(store, { fromSession: 'sender', to: 'nobody', body: 'Hello there.', now }), /No Claude Code or Codex session nobody/);
+  assert.throws(() => send(store, { fromSession: 'sender', to: 'nobody', body: 'Hello there.', now }), /No Claude Code, Codex or Gemini CLI session nobody/);
 });
 
 test('a relative folder resolves from where the sender runs, and the sender falls back to the session env', () => {
