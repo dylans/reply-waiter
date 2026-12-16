@@ -438,14 +438,21 @@ function withinLimits(text, limits) {
   return Object.entries(limits).every(([field, limit]) => Number.isSafeInteger(limit) && limit >= 0 && counts[field] <= limit);
 }
 
-function cleanReview(reviews, comments, runs, reviewer, checkName, sha, limits) {
+function cleanReview(reviews, comments, runs, reviewer, checkName, sha, limits, requireCounts) {
   const results = reviews.filter(item => item.commit_id === sha && login(item) === reviewer);
   if (!results.length) {
     if (!checkName) return false;
     const run = runs.filter(item => item.head_sha === sha && item.name === checkName).sort((a,b) => b.id - a.id)[0];
     if (run?.status !== 'completed' || run.conclusion !== 'success') return false;
     const output = [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean).join('\n');
-    return /\d+\s+blocking/i.test(output) || Object.keys(limits).length > 1 ? withinLimits(output, limits) : true;
+    if (/\d+\s+blocking/i.test(output)) return withinLimits(output, limits);
+    const start = Date.parse(run.started_at);
+    const end = Date.parse(run.completed_at);
+    const summary = comments.filter(comment => {
+      const posted = Date.parse(comment.created_at);
+      return login(comment) === reviewer && start <= posted && posted <= end && /\d+\s+blocking/i.test(comment.body);
+    }).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id)[0];
+    return summary ? withinLimits(summary.body, limits) : !requireCounts;
   }
   const time = item => Date.parse(item.submitted_at ?? item.created_at) || 0;
   const latest = Math.max(...results.map(time));
@@ -493,7 +500,7 @@ function queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs) {
   }
   else if (detail.mergeable_state === 'blocked') needs.push('merge requirements');
   const limits = { blocking: 0, ...config.readyReviewerMax };
-  if (reviewer && !cleanReview(reviews, comments, runs, reviewer, config.readyReviewerCheck, sha, limits)) {
+  if (reviewer && !cleanReview(reviews, comments, runs, reviewer, config.readyReviewerCheck, sha, limits, Object.keys(config.readyReviewerMax ?? {}).length > 0)) {
     const summary = Object.entries(limits).map(([key, value]) => value + ' ' + key).join(', ');
     needs.push(`${reviewer} review with ${summary}`);
   }

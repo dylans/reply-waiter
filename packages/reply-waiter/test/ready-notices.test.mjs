@@ -194,6 +194,25 @@ test('GitHub paginates required checks and binds the latest reviewer summary to 
   checkRun.head_sha = sha;
   assert.equal((await run(fallback)).updates.length, 1);
   assert.match((await run({ ...fallback, ...strict })).readinessDigest[0].summary, /review-bot/);
+  const counts = { ...fallback, ...strict };
+  checkRun.started_at = '2026-12-14T11:59:00Z';
+  checkRun.completed_at = '2026-12-14T12:01:00Z';
+  comment.body = '🔴 **0 blocking** · 0 suggestions · 0 questions';
+  assert.equal((await run(counts)).updates.length, 1);
+  for (const posted of ['2026-12-14T11:58:59Z', '2026-12-14T12:01:01Z']) {
+    comment.created_at = posted;
+    assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
+  }
+  comment.created_at = now;
+  comment.user = { login: 'someone-else' };
+  assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
+  assert.match((await run({ ...fallback, readyReviewerMax: { blocking: 0 } })).readinessDigest[0].summary, /review-bot/);
+  comment.user = companion.user;
+  checkRun.conclusion = 'failure';
+  assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
+  checkRun.conclusion = 'success';
+  comment.body = '0 blocking · 0 suggestions';
+  assert.match((await run(counts)).readinessDigest[0].summary, /review-bot/);
   companion.commit_id = sha;
   comment.id = 82;
   assert.match((await run(fallback)).readinessDigest[0].summary, /review-bot/);
