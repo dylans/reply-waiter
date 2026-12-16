@@ -14,6 +14,18 @@ An agent asks something in a Linear issue or on a Notion page, then ends its tur
 
 Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems, set them as environment variables.
 
+## Codex quick start
+
+With Node 22 or later, run this in a terminal.
+
+```bash
+npx @dylans/reply-waiter@latest install --codex
+```
+
+Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
+
+Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. Setting `CODEX_HOME` changes the profile directory for both files and settings. Passing `--dir <path>` changes only where the hook files go. See [Codex](#codex) for delivery modes and [Install for Claude Code](#install-for-claude-code) for Claude setup.
+
 ## How it works
 
 - It runs after each Linear `save_comment` or Notion `notion-create-comment` call, through Claude Code's `asyncRewake`.
@@ -281,7 +293,9 @@ Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
 
 Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
 
-Install it next to `reply-waiter.mjs`, which it imports:
+### Manual Codex installation
+
+For the [one-command install](#codex-quick-start), use the instructions above. To copy the hooks by hand, run these commands from `packages/reply-waiter` in a checkout.
 
 ```bash
 mkdir -p ~/.codex/hooks

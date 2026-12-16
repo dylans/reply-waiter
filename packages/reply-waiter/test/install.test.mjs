@@ -137,3 +137,52 @@ console.log(JSON.stringify([data]));
   assert.match(result.stdout, /example\/app#9@abc ignore .*rule docs matched/);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['gh', 'github.json']);
 });
+
+test('Codex installation previews, creates a fresh profile and preserves existing settings on repeat', async t => {
+  const home = tempDir('codex-install-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home };
+  const root = path.join(home, '.codex');
+  const config = path.join(root, 'hooks.json');
+  const preview = await runCli(['install', '--codex', '--dry-run'], { env });
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.match(preview.stdout, /Would create/);
+  assert.equal(fs.existsSync(root), false);
+  const installed = await runCli(['install', '--codex'], { env });
+  assert.equal(installed.code, 0, installed.stderr);
+  assert.match(installed.stdout, /Created .*hooks\.json/);
+  assert.match(installed.stdout, /\/hooks to review and trust/);
+  const expected = JSON.parse(fs.readFileSync(path.join(repoDir, 'codex-hooks.example.json'), 'utf8'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), expected);
+  assert.equal(fs.existsSync(path.join(home, '.claude')), false);
+  assert.ok(fs.existsSync(path.join(root, 'hooks', 'codex-reply-waiter.mjs')));
+  const custom = '{"hooks":{"Stop":[]},"other":true}\n';
+  fs.writeFileSync(config, custom);
+  const repeated = await runCli(['install', '--codex'], { env });
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.match(repeated.stdout, /unchanged.*Merge/);
+  assert.ok(repeated.stdout.includes('codex-reply-waiter.mjs'));
+  assert.equal(fs.readFileSync(config, 'utf8'), custom);
+});
+
+test('Codex respects CODEX_HOME and quotes custom hook paths independently of flag order', async t => {
+  const home = tempDir('codex-profile-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = path.join(home, 'alternate profile');
+  const env = { HOME: home, CODEX_HOME: root };
+  const preview = await runCli(['install', '--codex', '--dry-run'], { env });
+  assert.ok(preview.stdout.includes(path.join(root, 'hooks', 'codex-reply-waiter.mjs')));
+  const dir = path.join(home, 'hooks "$&" `example`');
+  const installed = await runCli(['install', '--dir', dir, '--codex'], { env });
+  assert.equal(installed.code, 0, installed.stderr);
+  const { hooks } = JSON.parse(fs.readFileSync(path.join(root, 'hooks.json'), 'utf8'));
+  for (const [event, file] of [['Stop', 'codex-reply-waiter.mjs'], ['UserPromptSubmit', 'peer-messages.mjs']]) {
+    const command = hooks[event][0].hooks[0].command;
+    const firstArg = command.replace(/^node /, 'printf "%s\\n" ');
+    const actual = execFileSync('/bin/sh', ['-c', firstArg], { encoding: 'utf8' }).split('\n')[0];
+    assert.equal(actual, path.join(dir, file));
+    assert.ok(fs.existsSync(actual));
+  }
+  assert.equal(fs.existsSync(path.join(home, '.codex')), false);
+  assert.throws(() => parseInstallArgs(['--dir', '--codex']), /usage/);
+});

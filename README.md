@@ -2,6 +2,18 @@
 
 Hooks that bring a coding agent back when a person answers it, or when something it should act on happens: a reply in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams or Outlook, a Google Docs, Sheets, Slides or SharePoint comment, feedback on GitHub, a meeting note in Granola, a GlitchTip or Sentry issue in a project it works on, or a deploy it started finishing or failing.
 
+## Codex quick start
+
+With Node 22 or later, run this in a terminal.
+
+```bash
+npx @dylans/reply-waiter@latest install --codex
+```
+
+Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
+
+See [Codex delivery modes](packages/reply-waiter/README.md#codex) or [Claude Code setup](packages/reply-waiter/README.md#install-for-claude-code).
+
 ## In action
 
 When something the session waits on changes, the hook prints what happened and exits with code 2, which wakes the session with that text.
@@ -32,10 +44,6 @@ Both images are a real Claude Code session in a terminal, woken by the watcher's
 | [`@dylans/agent-wake-engine`](packages/reply-waiter/wake-engine/README.md) | `packages/reply-waiter/wake-engine` | The zero-dependency engine the hooks share, for other hook kits to import. |
 
 The engine sits inside the hooks' folder on purpose: every hook imports `./wake-engine/index.mjs`, so the hooks run from a plain copy of that folder.
-
-```bash
-npx @dylans/reply-waiter@0.1.0 install
-```
 
 ## How a session wakes up
 
