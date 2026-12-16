@@ -225,3 +225,13 @@ export function finishedChecks(ref, sha, names) {
   const result = names.length ? `red: ${[...new Set(names)].join(', ')}` : 'green';
   return `checks finished on ${ref} at ${sha.slice(0, 8)}: ${result}`;
 }
+
+export function cancellationNotices(jobs, host, repo) {
+  const active = new Set(jobs.filter(job => ['success', 'running', 'in_progress', 'queued', 'pending', 'waiting', 'requested'].includes(job.result)).map(job => job.name));
+  return jobs.filter(job => ['cancelled', 'canceled'].includes(job.result)).map(({name, id}) => {
+    const duplicate = active.has(name);
+    const message = duplicate ? `cancelled duplicate: ${name}` : `cancelled: ${name}`;
+    if (!duplicate || !/^\d+$/.test(id)) return message;
+    return host === 'github' ? `${message}, run ${id}, rerun with: gh run rerun ${id} -R ${repo}` : `${message}, job ${id}, retry with: glab ci retry ${id} -R ${repo}`;
+  });
+}

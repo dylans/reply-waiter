@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
+import { cancellationNotices, releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { trackedRequests, cachedClaim } from './review-poll.mjs';
@@ -63,6 +63,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   const chosen = config.events ?? {};
   return {
     watchReviewCI: config.watchReviewCI === true,
+    flagCancelledRuns: config.flagCancelledRuns === true,
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
@@ -115,6 +116,19 @@ const headline = body => {
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
+async function cancelledJobs(get, base, request, project) {
+  const pipelines = (await allPages(get, `${base}/merge_requests/${request.iid}/pipelines`)).filter(item => item.sha === request.sha);
+  const latest = Math.max(...pipelines.map(item => item.id));
+  const jobs = [];
+  for (const pipeline of pipelines) {
+    if (pipeline.status === 'canceled' && pipeline.id < latest) continue;
+    const rows = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
+    jobs.push(...rows.map(job => ({ name: job.name, id: job.id, result: job.status })));
+  }
+  return { notices: cancellationNotices(jobs, 'gitlab', project.project),
+    pending: pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status)) };
+}
+
 async function reviewedPipelines(get, base, request) {
   const url = `${base}/merge_requests/${request.iid}`;
   const { sha } = request;
@@ -137,7 +151,7 @@ async function reviewedPipelines(get, base, request) {
   if ((await get(url)).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
 }
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, rules = [], onError = () => {} }) {
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, flagCancelledRuns = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
@@ -154,7 +168,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
   const known = { ...state?.requests };
-  if (watchReviewCI) await trackedRequests(requests, known, saved => saved.waitingCI, get, base, onError, project);
+  if (watchReviewCI || flagCancelledRuns) await trackedRequests(requests, known, saved => (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -205,6 +219,26 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         } catch (error) {
           await onError(error, project, `review-ci:${id}@${request.sha}`);
         }
+      }
+    }
+    if (flagCancelledRuns && request.sha && events.pipeline && !isDraft(request) && !ignored(request.author)) {
+      record.cancellations = before?.cancellations;
+      try {
+        const reviewer = usernamesOf(request.reviewers).includes(me);
+        if (!authoredByMe && !reviewer && !record.ciClaim) {
+          record.ciClaim = await cachedClaim(before?.ciClaim, request.sha, now, async () =>
+            activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now));
+        }
+        if (authoredByMe || reviewer || record.ciClaim?.active) {
+          const {notices,pending} = await cancelledJobs(get, base, request, project);
+          record.trackRuns = pending;
+          record.cancellations = JSON.stringify([request.sha, ...notices]);
+          if (state && notices.length && record.cancellations !== before?.cancellations) {
+            raise('pipeline', ref, notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
+          }
+        }
+      } catch (error) {
+        await onError(error, project, `cancelled:${id}@${request.sha}`);
       }
     }
     if (state) {
@@ -304,7 +338,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       nextState[key] = result.state;
     } catch (error) {
@@ -343,7 +377,8 @@ export function routeEvents({ events, projects, sessions, now }) {
 const label = { opened: 'new merge request', ready: 'ready for review', issue: 'new issue', comment: 'comment', review: 'review', pipeline: 'pipeline failed' };
 
 const describe = event => {
-  const summary = `- ${event.project} ${event.ref} ${event.title} (${label[event.kind]}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
+  const title = event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
+  const summary = `- ${event.project} ${event.ref} ${event.title} (${title}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
   if (!event.decision) return summary;
   const { action, rule, sha } = event.decision;
   const instruction = action === 'notify'

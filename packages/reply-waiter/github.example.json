@@ -1,4 +1,5 @@
 {
+  "flagCancelledRuns": false,
   "watchReviewCI": false,
   "repos": [
     "your-org/your-repo"
