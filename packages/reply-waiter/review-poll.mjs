@@ -1,5 +1,21 @@
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
+export function pollReader(read) {
+  const cache = new Map();
+  return (url, { fresh = false } = {}) => {
+    if (fresh) cache.delete(url);
+    if (cache.has(url)) return cache.get(url);
+    const result = read(url);
+    cache.set(url, result);
+    if (result instanceof Promise) {
+      result.catch(() => {
+        if (cache.get(url) === result) cache.delete(url);
+      });
+    }
+    return result;
+  };
+}
+
 export function activeClaim(eyes, me, now, hours = defaultClaimHours) {
   const active = othersClaims(eyes, { now, hours }).find(claim => claim.login === me);
   return { active: Boolean(active), started: active && Date.parse(active.at), present: eyes.some(eye => eye.login === me) };

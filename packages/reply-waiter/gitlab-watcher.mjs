@@ -197,7 +197,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const host = gitlabAdapter(get, project);
   const since = state?.since ?? null;
   const updatedAfter = since ? new Date(Date.parse(since) - overlapMs).toISOString() : null;
-  const requests = await host.openRequests(updatedAfter);
+  const requests = [...await host.openRequests(updatedAfter)];
   const issues = await host.issues(updatedAfter);
 
   const known = { ...state?.requests };

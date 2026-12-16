@@ -166,8 +166,8 @@ test('GitLab preserves the overlap cursor and verifies the head again before del
   isolatedState(t);
   assert.deepEqual((await gitlab({ empty: true })).calls, lists);
   const complete = await gitlab();
-  assert.deepEqual(complete.calls, [...lists, notes, pipelines, requestUrl, requestUrl, pipelines, jobs]);
-  assert.equal(complete.calls.length, 8);
+  assert.deepEqual(complete.calls, [...lists, notes, pipelines, requestUrl, requestUrl, jobs]);
+  assert.equal(complete.calls.length, 7);
   assert.deepEqual(complete.events, []);
   assert.equal(complete.state.since, now);
   assert.deepEqual(complete.state.requests[1].notes, [1]);

@@ -1,6 +1,6 @@
 import { removalDetails } from './merge-queue.mjs';
 import { githubEyes } from './review-claims.mjs';
-import { checkRunsFor } from './review-poll.mjs';
+import { checkRunsFor, pollReader } from './review-poll.mjs';
 
 export const reviewThreadsQuery =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
@@ -53,7 +53,10 @@ function approvals(gh, owner, name, pull, detail) {
   return { pr, required };
 }
 
-export function githubAdapter(gh, repo) {
+export function githubAdapter(client, repo) {
+  const gh = pollReader(client);
+  if (client.page) gh.page = pollReader(url => client.page(url));
+  if (client.graphql) gh.graphql = (...args) => client.graphql(...args);
   const [owner, name] = repo.split('/');
   const root = `repos/${repo}`;
   const pull = number => `${root}/pulls/${number}`;
@@ -65,7 +68,7 @@ export function githubAdapter(gh, repo) {
       ...(gh.graphql ? ['approvals', 'threads', 'statusRollup', 'removal'] : []),
     ]),
     openRequests: () => gh(`${root}/pulls?state=open&per_page=100`),
-    request: number => gh(pull(number))[0],
+    request: (number, options) => gh(pull(number), options)[0],
     reviews: number => gh(`${pull(number)}/reviews?per_page=100`),
     comments: number => gh(`${issue(number)}/comments?per_page=100`),
     reviewComments: number => gh(`${pull(number)}/comments?per_page=100`),

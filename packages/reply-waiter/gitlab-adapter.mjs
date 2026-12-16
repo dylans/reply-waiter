@@ -1,16 +1,18 @@
 import { gitlabEyes } from './review-claims.mjs';
-import { allPages, trackedRequests } from './review-poll.mjs';
+import { allPages, pollReader, trackedRequests } from './review-poll.mjs';
 
-export function gitlabRequest(get, url) {
+export function gitlabRequest(get, url, capabilities = new Set(['approvalRules'])) {
   return {
-    request: () => get(url),
+    request: options => get(url, options),
     reviews: () => get(`${url}/reviewers`),
     approvals: () => get(`${url}/approvals`),
     async approvalRules() {
+      if (!capabilities.has('approvalRules')) return undefined;
       try {
         return (await get(`${url}/approval_state`)).rules ?? [];
       } catch (error) {
         if (error.status !== 404) throw error;
+        capabilities.delete('approvalRules');
         return undefined;
       }
     },
@@ -25,16 +27,18 @@ export function gitlabRequest(get, url) {
   };
 }
 
-export function gitlabAdapter(get, project) {
+export function gitlabAdapter(read, project) {
+  const get = pollReader(read);
+  const capabilities = new Set(['openRequests', 'request', 'reviews', 'approvals', 'approvalRules', 'comments', 'reactions', 'checks', 'threads', 'files', 'compare', 'versions', 'issues', 'jobs']);
   const base = `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
-  const ref = id => gitlabRequest(get, `${base}/merge_requests/${id}`);
+  const ref = id => gitlabRequest(get, `${base}/merge_requests/${id}`, capabilities);
   const opened = async (kind, field, since) => {
     const query = new URLSearchParams({ state: 'opened', per_page: '100', order_by: field, sort: 'desc' });
     if (since) query.set(field === 'updated_at' ? 'updated_after' : 'created_after', since);
     return (await get(`${base}/${kind}?${query}`)) ?? [];
   };
   return {
-    capabilities: new Set(['openRequests', 'request', 'reviews', 'approvals', 'comments', 'reactions', 'checks', 'threads', 'files', 'compare', 'versions', 'issues', 'jobs']),
+    capabilities,
     openRequests: since => opened('merge_requests', 'updated_at', since),
     issues: since => opened('issues', 'created_at', since),
     tracked: (requests, known, tracked, onError) => trackedRequests(requests, known, tracked, get, base, onError, project),
