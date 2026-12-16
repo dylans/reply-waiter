@@ -53,7 +53,7 @@ const runNode = (script, args, { input, env }) =>
     const child = execFile(process.execPath, [script, ...args], { timeout: 15000, env: { PATH: path.dirname(process.execPath), ...env } }, (error, stdout, stderr) =>
       resolve({ code: error ? error.code : 0, stdout, stderr }),
     );
-    child.stdin.end(input === undefined ? '' : JSON.stringify(input));
+    child.stdin.end(JSON.stringify(input));
   });
 
 const hookEnv = store => ({
