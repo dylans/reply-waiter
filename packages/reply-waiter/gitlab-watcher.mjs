@@ -6,7 +6,7 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
 import { cancellationNotices, releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
-import { reviewRules } from './review-policy.mjs';
+import { humanReviewer, heldReview, reviewRules } from './review-policy.mjs';
 import { trackedRequests, cachedClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
@@ -64,6 +64,8 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   return {
     watchReviewCI: config.watchReviewCI === true,
     flagCancelledRuns: config.flagCancelledRuns === true,
+    ignoreReviewers: config.ignoreReviewers ?? [],
+    holdReviewRequests: config.holdReviewRequests === true,
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
@@ -151,7 +153,23 @@ async function reviewedPipelines(get, base, request) {
   if ((await get(url)).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
 }
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, flagCancelledRuns = false, rules = [], onError = () => {} }) {
+async function blockingReviewer(get, url, me, comment, ignored) {
+  const reviewers = await get(`${url}/reviewers`);
+  if (reviewers.some(item => item.user.username === me && item.state === 'approved')) return false;
+  const others = reviewers.filter(item => humanReviewer(item.user, me, ignored));
+  const request = others.find(item => item.state === 'requested_changes');
+  if (request) return request.user.username;
+  if (!others.length) return null;
+  const discussions = await get(`${url}/discussions?per_page=100`);
+  for (const thread of discussions) {
+    const first = thread.notes?.[0];
+    if (first?.resolvable && !first.resolved && after(first.created_at, comment.created_at) && humanReviewer(first.author, me, ignored)
+      && others.some(item => item.user.username === first.author.username)) return first.author.username;
+  }
+  return null;
+}
+
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, flagCancelledRuns = false, holdReviewRequests = false, ignoreReviewers = [], rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
@@ -168,10 +186,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
   const known = { ...state?.requests };
-  if (watchReviewCI || flagCancelledRuns) await trackedRequests(requests, known, saved => (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
+  if (watchReviewCI || flagCancelledRuns || holdReviewRequests) await trackedRequests(requests, known, saved => (holdReviewRequests && saved.reviewHold) || (watchReviewCI && saved.waitingCI) || (flagCancelledRuns && saved.trackRuns), get, base, onError, project);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
+  const holds = [];
   const raise = (kind, ref, detail) => {
     if (events[kind]) {
       found.push({ kind, ...ref, detail });
@@ -187,7 +206,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     }
     const ref = requestRef(project, request);
     const authoredByMe = request.author?.username === me;
-    const notes = (await get(`${base}/merge_requests/${request.iid}/notes?sort=asc&order_by=created_at&per_page=100`)) ?? [];
+    const order = holdReviewRequests ? 'desc' : 'asc';
+    const page = (await get(`${base}/merge_requests/${request.iid}/notes?sort=${order}&order_by=created_at&per_page=100`)) ?? [];
+    const notes = holdReviewRequests ? [...page].reverse() : page;
     const seenNotes = new Set(before?.notes ?? []);
     const pipelines = authoredByMe ? ((await get(`${base}/merge_requests/${request.iid}/pipelines?per_page=5`)) ?? []) : [];
     const latest = pipelines[0] ?? null;
@@ -241,13 +262,55 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         await onError(error, project, `cancelled:${id}@${request.sha}`);
       }
     }
+    if (holdReviewRequests && !authoredByMe && !ignored(request.author) && !isDraft(request) && request.sha) {
+      record.comment = before?.comment;
+      record.commentHead = before?.commentHead;
+      const comment = notes.filter(note => !note.system && note.author?.username === me).at(-1);
+      if (comment && comment.id !== record.comment?.id && (!record.comment || after(comment.created_at, record.comment.created_at))) {
+        try {
+          const versions = await get(`${base}/merge_requests/${id}/versions?per_page=100`);
+          const version = versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
+            .sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+          if (version) {
+            record.comment = { id: comment.id, created_at: comment.created_at };
+            record.commentHead = version.head_commit_sha;
+          }
+        } catch (error) {
+          await onError(error, project, `comment-version:${id}`);
+        }
+      }
+    }
     if (state) {
+      let held = false;
+      let approved = false;
+      const previous = before?.reviewHold;
+      if (holdReviewRequests && !authoredByMe && !ignored(request.author) && !isDraft(request) && request.sha) {
+        const moved = before?.commentHead && before.commentHead !== request.sha;
+        if (record.commentHead === request.sha) {
+          try {
+            const reviewer = await blockingReviewer(get, `${base}/merge_requests/${id}`, me, record.comment, ignoreReviewers);
+            approved = reviewer === false;
+            if (reviewer) {
+              record.reviewHold = reviewer;
+              held = true;
+              if (previous !== reviewer || moved) holds.push(heldReview(ref.project + ref.ref, reviewer));
+            }
+          } catch (error) {
+            await onError(error, project, `review-hold:${id}`);
+            record.reviewHold = previous;
+            held = Boolean(previous);
+          }
+        }
+      }
       const candidates = [];
       const incoming = (kind, detail) => {
-        if (!events[kind]) return;
+        if ((held && kind !== 'review') || !events[kind]) return;
         if (!rules.length || authoredByMe) raise(kind, ref, detail);
         else if (!ignored(request.author)) candidates.push({ kind, ...ref, detail });
       };
+      if (previous && holdReviewRequests && !held && !approved && !ignored(request.author) && !isDraft(request) && !authoredByMe) {
+        incoming('review', before.commentHead === request.sha ? 'change request cleared' : 'new head since your review');
+      }
       if (!before && after(request.created_at, since) && !authoredByMe && !isDraft(request) && !ignored(request.author)) {
         incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
@@ -308,7 +371,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   }
 
   return {
-    events: found,
+    events: found, holds,
     state: { since: now, requests: nextRequests, issues: [...seenIssues].slice(-keptIssues) },
   };
 }
@@ -324,6 +387,7 @@ async function configuredRules(config, onError) {
 
 export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, rules }) {
   const all = [];
+  const holds = [];
   const nextState = { ...state };
   const logins = new Map();
   rules ??= await configuredRules(config, onError);
@@ -338,14 +402,15 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, flagCancelledRuns: config.flagCancelledRuns, holdReviewRequests: config.holdReviewRequests, ignoreReviewers: config.ignoreReviewers, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
+      holds.push(...result.holds);
       nextState[key] = result.state;
     } catch (error) {
       onError(error, project);
     }
   }
-  return { events: all, state: nextState };
+  return { events: all, state: nextState, holds };
 }
 
 const kindFor = event => {
@@ -550,6 +615,7 @@ if (isMainModule(import.meta.url)) {
         onError,
       }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
       if (result) {
+        recordOff(store.dir, result.holds, now);
         store.saveState(result.state);
         const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
         if (message) {

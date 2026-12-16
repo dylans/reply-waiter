@@ -30,7 +30,7 @@ import {
 } from './github-routing.mjs';
 import { reviewCandidate, cachedClaim } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
-import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
+import { humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { cancellationNotices, releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
@@ -60,6 +60,8 @@ export function readConfig(file = configPath(), profile = null) {
     repos,
     watchReviewCI: config.watchReviewCI === true,
     flagCancelledRuns: config.flagCancelledRuns === true,
+    ignoreReviewers: config.ignoreReviewers ?? [],
+    holdReviewRequests: config.holdReviewRequests === true,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -420,6 +422,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     checksSeen: { ...state.checksSeen },
     ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, ciClaims: { ...state.ciClaims } } : {}),
+    ...(config.holdReviewRequests ? { reviewHolds: {} } : {}),
     threadsSeen: { ...state.threadsSeen },
     editsSeen: { ...state.editsSeen },
   };
@@ -545,7 +548,22 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (reviewed || nextState.ciClaims[key]?.active) await checkCancellations();
       }
       if (skipQueue) continue;
-      const reason = needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
+      let released = false;
+      if (config.holdReviewRequests && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)))) {
+        const current = reviews.filter(review => review.commit_id === pull.head.sha);
+        const latest = new Map(current.filter(review => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)).map(review => [login(review), review]));
+        const mine = latest.get(me);
+        if (!mine || mine.state === 'DISMISSED') {
+          const blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
+          if (blocker) {
+            nextState.reviewHolds[key] = { sha: pull.head.sha, reviewer: login(blocker) };
+            continue;
+          }
+          released = state.reviewHolds?.[key]?.sha === pull.head.sha;
+          if (released) delete nextState.announcedHeads[key];
+        }
+      }
+      const reason = released ? 'change request cleared' : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
       if (!reason) {
         continue;
       }
@@ -556,7 +574,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           pull.requested_teams?.map(team => team.slug), lastReviewed];
         const fingerprint = createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
         nextState.reviewInputs[key] = fingerprint;
-        if (state.reviewInputs?.[key] === fingerprint) {
+        if (!released && state.reviewInputs?.[key] === fingerprint) {
           const ignored = state.reviewActions?.[key] === 'ignore';
           if (ignored && !hasCiRules) continue;
           if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) continue;
@@ -590,7 +608,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         await notifyReview({ repo, pull, now: now(), claims });
       }
       if (announce) {
-        const described = lastReviewed && !reminder ? changes().reason : reason;
+        const described = lastReviewed && !released && !reminder ? changes().reason : reason;
         if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
           continue;
         }
@@ -623,7 +641,10 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
     }
   }
-  return { feedback, toReview, attention, closed, updates, state: nextState };
+  const holds = Object.entries(nextState.reviewHolds ?? {}).filter(([key, hold]) =>
+    hold.sha !== state.reviewHolds?.[key]?.sha || hold.reviewer !== state.reviewHolds?.[key]?.reviewer
+  ).map(([key, hold]) => heldReview(key, hold.reviewer));
+  return { feedback, toReview, attention, closed, updates, state: nextState, ...(holds.length ? { holds } : {}) };
 }
 
 export const isRecent = (pull, nowIso, hours) =>
@@ -815,6 +836,7 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   const bound = activeBound(store.bound(), now);
   const { kept: unbound, held } = holdBound(result, bound);
   const { kept, claimed } = holdClaimed(unbound, now);
+  recordOff(store.dir, result.holds ?? [], now);
   recordOff(store.dir, claimed, now);
   recordOff(
     store.dir,

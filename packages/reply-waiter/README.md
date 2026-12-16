@@ -717,3 +717,7 @@ Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this o
 ### Flag cancelled duplicate checks
 
 Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. Retry commands are suggestions only. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+
+### Hold review reminders while another reviewer requests changes
+
+Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
