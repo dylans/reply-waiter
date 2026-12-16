@@ -178,3 +178,76 @@ test('manual GitLab pipelines stop tracking and the jobs query excludes retried 
   assert.ok(urls.some((url) => url.includes('/jobs?')));
   assert.ok(urls.every((url) => !url.includes('include_retried')));
 });
+
+test('GitLab checks older jobs on the head but skips superseded canceled pipelines', async () => {
+  const { gitlab, routes, calls } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 7, author: { username: me } }];
+  routes['merge_requests/1/pipelines'] = [
+    { id: 5, sha: 'old', status: 'running' },
+    { id: 4, sha, status: 'success' },
+    { id: 3, sha, status: 'canceled' },
+    { id: 2, sha, status: 'failed' },
+  ];
+  routes['pipelines/4/jobs'] = [{ id: 41, name: 'Test', status: 'success' }];
+  routes['pipelines/2/jobs'] = [{ id: 21, name: 'Test', status: 'canceled' }];
+  const pending = { since: now, requests: { 1: { pendingHead: sha, waitingCI: true } } };
+  const result = await gitlab(pending, { watchReviewCI: true });
+  assert.deepEqual(calls, [
+    'merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/pipelines',
+    'merge_requests/1', 'merge_requests/1', 'pipelines/4/jobs', 'pipelines/2/jobs',
+  ]);
+  assert.deepEqual(result.events.map(event => [event.kind, event.detail]), [
+    ['pipeline', 'cancelled duplicate: Test, job 21, retry with: glab ci retry 21 -R example/app. Retry commands are for the user only. Never rerun automatically.'],
+    ['review', 'checks finished on !1 at abcdef12: green'],
+  ]);
+  assert.equal(result.state.requests[1].trackRuns, false);
+  assert.deepEqual((await gitlab(JSON.parse(JSON.stringify(result.state)), { watchReviewCI: true })).events, []);
+});
+
+test('a claimed GitHub cancellation uses one check read and deduplicates across restarts per head', async () => {
+  const { github, routes, calls, pull } = fixture();
+  const options = { watchReviewQueue: false };
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
+  const runs = [{ name: 'Build', conclusion: 'cancelled' }];
+  routes['commits/' + sha + '/check-runs'] = runs;
+  const first = await github({}, options);
+  assert.deepEqual(first.attention, [{ repo, pull, reasons: ['cancelled: Build'] }]);
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews', 'issues/1/reactions', 'commits/' + sha + '/check-runs']);
+  calls.length = 0;
+  const repeat = await github(JSON.parse(JSON.stringify(first.state)), options);
+  assert.deepEqual(repeat.attention, []);
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews', 'commits/' + sha + '/check-runs']);
+  pull.head.sha = 'next';
+  routes['commits/next/check-runs'] = runs;
+  assert.deepEqual((await github(repeat.state, options)).attention, first.attention);
+});
+
+test('GitHub cancellation eligibility includes approval on this head but excludes an older review', async () => {
+  const { github, calls, routes } = fixture();
+  const review = { user: { login: me }, state: 'APPROVED', commit_id: 'previous' };
+  routes['pulls/1/reviews'] = [review];
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'Test', conclusion: 'cancelled' }];
+  const options = { watchReviewQueue: false, watchReviewCI: true };
+  assert.deepEqual((await github({}, options)).attention, []);
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews', 'issues/1/reactions']);
+  review.commit_id = sha;
+  assert.deepEqual((await github({}, options)).attention[0].reasons, ['cancelled: Test']);
+});
+
+test('GitLab baselines cancellations and keeps the notice signature across a failed jobs read', async () => {
+  const { gitlab, routes, lookup } = fixture();
+  routes['merge_requests/1/pipelines'] = [{ id: 2, sha, status: 'failed' }];
+  routes['pipelines/2/jobs'] = [{ id: 1, name: 'Unit', status: 'canceled' }];
+  const first = await gitlab(null);
+  assert.deepEqual(first.events, []);
+  const errors = [];
+  const failed = await gitlab(first.state, {
+    get(url) {
+      if (url.includes('/jobs?')) throw new Error('unavailable');
+      return lookup(url);
+    },
+    onError: (error, project, key) => errors.push([key, error.message]),
+  });
+  assert.deepEqual(errors, [['cancelled:1@' + sha, 'unavailable']]);
+  assert.deepEqual((await gitlab(failed.state)).events, []);
+});

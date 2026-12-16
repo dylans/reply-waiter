@@ -1,6 +1,11 @@
 import * as reviewCI from './review-ci.mjs';
+import * as cancellations from './review-cancellations.mjs';
 
-const registry = [reviewCI];
+const registry = [reviewCI, cancellations];
+
+export function reviewCandidate(author, me, draft, ignored) {
+  return author !== me && !draft && !ignored;
+}
 
 export function reviewFeatures(host, settings) {
   return Object.fromEntries(registry

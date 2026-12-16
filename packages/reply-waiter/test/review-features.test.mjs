@@ -17,3 +17,14 @@ test('review CI is opt-in and needs the host to provide all review evidence', ()
     }
   }
 });
+
+test('cancellations run independently of review CI and require job evidence', () => {
+  const settings = { flagCancelledRuns: true };
+  for (const host of [githubAdapter(assert.fail, 'example/app'), gitlabAdapter(assert.fail, { host: 'example.org', project: 'example/app' })]) {
+    assert.deepEqual(Object.keys(reviewFeatures(host, settings)), ['cancellations']);
+    const both = { ...settings, watchReviewCI: true };
+    assert.deepEqual(Object.keys(reviewFeatures(host, both)), ['reviewCI', 'cancellations']);
+    host.capabilities.delete('cancellationJobs');
+    assert.deepEqual(Object.keys(reviewFeatures(host, both)), ['reviewCI']);
+  }
+});

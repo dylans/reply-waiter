@@ -53,15 +53,22 @@ function approvals(gh, owner, name, pull, detail) {
   return { pr, required };
 }
 
-function reviewChecks(host, pull) {
-  const sha = pull.head.sha;
-  const runs = host.checks(sha)();
+function cancellationJobs(runs, sha) {
+  const jobs = runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => ({
+    name: run.name, result: run.conclusion ?? run.status,
+    id: /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run.details_url ?? run.html_url)?.[1],
+  }));
+  return { jobs };
+}
+
+function reviewChecks(host, sha) {
+  const runs = host.checks(sha);
   const statuses = host.statuses(sha);
   if ((!runs.length && !statuses.length) || runs.some(run => run.status !== 'completed' || !run.conclusion) ||
       statuses.some(status => status.state === 'pending')) return { pending: true };
   const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
   failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
-  return host.request(pull.number, { fresh: true })?.head?.sha === sha ? { failures } : { moved: true };
+  return { failures };
 }
 
 export function githubAdapter(client, repo) {
@@ -75,7 +82,7 @@ export function githubAdapter(client, repo) {
   const comparison = (from, to) => `${root}/compare/${from}...${to}`;
   return {
     capabilities: new Set([
-      'openRequests', 'request', 'reviewEvidence', 'reviews', 'comments', 'reviewComments', 'reactions', 'checks', 'statuses', 'files', 'compare', 'timeline',
+      'openRequests', 'request', 'reviewEvidence', 'cancellationJobs', 'reviews', 'comments', 'reviewComments', 'reactions', 'checks', 'statuses', 'files', 'compare', 'timeline',
       ...(gh.graphql ? ['approvals', 'threads', 'statusRollup', 'removal'] : []),
     ]),
     openRequests: () => gh(`${root}/pulls?state=open&per_page=100`),
@@ -85,10 +92,14 @@ export function githubAdapter(client, repo) {
       const mine = reviews.filter(review => review.user?.login === me);
       return {
         sha, ref: `#${number}`, target: { service: 'github', repo, number },
+        own: pull.user?.login === me,
+        reviewer: mine.some(review => review.commit_id === sha),
+        cancellationJobs: () => cancellationJobs(this.checks(sha), sha),
         reviewing: mine.some(review => review.commit_id === sha && ['PENDING', 'COMMENTED'].includes(review.state)),
         approvedSince: time => mine.some(review => review.state === 'APPROVED' && Date.parse(review.submitted_at) >= time),
         reactions: () => this.reactions(number),
-        checks: () => reviewChecks(this, pull),
+        checks: () => reviewChecks(this, sha),
+        currentHead: () => this.request(number, { fresh: true })?.head?.sha,
       };
     },
     reviews: number => gh(`${pull(number)}/reviews?per_page=100`),
@@ -97,7 +108,7 @@ export function githubAdapter(client, repo) {
     timeline: number => gh(`${issue(number)}/timeline?per_page=100`),
     reactions: number => githubEyes(gh(`${issue(number)}/reactions?content=eyes&per_page=100`)),
     files: number => gh(`${pull(number)}/files?per_page=100`),
-    checks: sha => () => gh(`${root}/commits/${sha}/check-runs?filter=latest&per_page=100`).flatMap(page => page.check_runs ?? [page]),
+    checks: sha => gh(`${root}/commits/${sha}/check-runs?filter=latest&per_page=100`).flatMap(page => page.check_runs ?? [page]),
     statuses: sha => gh(`${root}/commits/${sha}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context),
     statusRollup: sha => gh.graphql(statusQuery, { owner, name, sha }),
     approvals: (request, detail) => approvals(gh, owner, name, request, detail),

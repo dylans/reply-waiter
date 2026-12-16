@@ -5,10 +5,10 @@ export const id = 'reviewCI';
 export const setting = 'watchReviewCI';
 export const requires = ['reviewEvidence', 'checks', 'request', 'reactions'];
 
-export async function poll({ host, request, entries, me, now, claimHours, previous = {} }) {
+export async function poll({ evidence, me, now, claimHours, previous = {} }) {
   const state = { reviewCI: previous.reviewCI ?? [] };
   try {
-    const { sha, ref, target, reviewing, approvedSince, reactions, checks } = host.reviewEvidence(request, entries, me);
+    const { sha, ref, target, reviewing, approvedSince, reactions, checks, currentHead } = evidence;
     if (state.reviewCI.includes(sha)) return { state };
     const release = recentRelease(target, me, sha, now);
     const released = release && !approvedSince(release.started ?? Date.parse(release.at));
@@ -22,8 +22,8 @@ export async function poll({ host, request, entries, me, now, claimHours, previo
     state.waitingCI = true;
     if (wasPending) state.pendingHead = sha;
     const result = await checks();
-    if (result.moved) return { state, moved: true };
     if (result.pending) return { state: { ...state, pendingHead: sha } };
+    if (result.moved || await currentHead() !== sha) return { state, moved: true };
     state.waitingCI = false;
     delete state.pendingHead;
     state.reviewCI = [...state.reviewCI, sha];
