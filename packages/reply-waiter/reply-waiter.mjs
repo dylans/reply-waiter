@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { rememberOwner } from './watcher-ownership.mjs';
-import { stateDir, giveUpAfterMs, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
+import { stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
   adoptWatches, branchOwner, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
@@ -19,7 +19,7 @@ import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordM
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { fingerprint } from './amadan-adapter.mjs';
 import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
-import { claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const linearUrl = 'https://api.linear.app/graphql';
@@ -1041,6 +1041,8 @@ function muteLine(entries) {
 
 const mergeKey = thread => `${thread.host}/${thread.project}!${thread.iid}`;
 
+const standingAmadan = thread => thread.service === 'amadan' && (thread.branch || thread.inbox);
+
 export async function runThreadHook({
   session,
   thread = null,
@@ -1058,6 +1060,7 @@ export async function runThreadHook({
   pid = process.pid,
   profile = null,
   endOfTurn = false,
+  accepts = () => true,
   onPollError = () => {},
 }) {
   const credential = remembered(credentialFor);
@@ -1075,20 +1078,23 @@ export async function runThreadHook({
     return { message: parts.join('\n\n') };
   };
   const ownBatch = all => {
-    const held = all ? store.box.take('thread-batch', session) : store.box.takeDue('thread-batch', session, { now: now() });
+    const held = store.box.takeWhere('thread-batch', session, (_, entry) =>
+      !accepts(entry) || (!all && ageOf(entry.queuedAt, now()) <= unreadAfterMs),
+    );
     return (held?.events ?? []).map(entry => queueDelivery(store, { session, thread: entry.thread, reply: entry.reply, owner: entry.owner, now: now() }));
   };
   const heldForTurn = ownBatch(endOfTurn);
   if (heldForTurn.length > 0) {
     return delivered(heldForTurn, false);
   }
-  const overdue = codexPoll ? { handed: [] } : takeOverdue(store, { session, now: now() });
+  const overdue = codexPoll ? { handed: [] } : takeOverdue(store, { session, now: now(), accepts });
   if (overdue.handed.length > 0) {
     return delivered(overdue.handed, true);
   }
   const own = thread ? startWatch(store, { session, thread, now: now(), pid }) : null;
   const canPoll = (service, watch) => {
-    const standing = service === 'amadan' && (watch.thread.branch || watch.thread.inbox);
+    if (!accepts(watch)) return false;
+    const standing = standingAmadan(watch.thread);
     if (codexPoll && (!standing || (watch.thread.inbox && watch.session !== session))) return false;
     if (standing && !watches('amadan')) return false;
     return Boolean(credential(service));
@@ -1176,7 +1182,7 @@ export async function runThreadHook({
         return { due };
       }
       if (schedulePoll(pollMs)) return { due: [] };
-      const { handed } = takeOverdue(store, { session, now: now() });
+      const { handed } = takeOverdue(store, { session, now: now(), accepts });
       return handed.length > 0 ? { handed } : null;
     },
     onEnded: watch => endWatch(store, watch, pid),
@@ -1227,14 +1233,18 @@ if (isMainModule(import.meta.url)) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
-  if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude');
-  const inbox = input.hook_event_name === 'Stop' && watches('amadan') && process.env.REPLY_WAITER_AMADAN_INBOX;
+  const { restricted, amadan, replies, names } = hookFeatures(process.argv.slice(2));
+  const accepts = ({ thread }) => !restricted || (standingAmadan(thread) ? amadan : replies);
+  if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude', restricted ? names : undefined);
+  const branches = amadan && watches('amadan');
+  const inbox = input.hook_event_name === 'Stop' && branches && process.env.REPLY_WAITER_AMADAN_INBOX;
   const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input);
-  if (thread?.service === 'amadan' && thread.branch && !watches('amadan')) thread.branch = null;
+  if (thread?.service === 'amadan' && thread.branch && !branches) thread.branch = null;
+  if (thread && !accepts({ thread })) process.exit(0);
   const sessionId = input.session_id ?? 'session';
   const store = threadStore(stateDir());
-  markSeen(store, sessionId, Date.now());
-  const watched = thread ? null : watchedWait(input);
+  markSeen(store, sessionId, Date.now(), accepts);
+  const watched = thread || !replies ? null : watchedWait(input);
   const wakeAt = process.env.WAKE_URL?.replace(/\/+$/, '');
   if (watched && wakeAt) {
     const token = accessToken(wakeAt);
@@ -1309,6 +1319,7 @@ if (isMainModule(import.meta.url)) {
     thread,
     store,
     profile: readProfile(),
+    accepts,
     endOfTurn: input.hook_event_name === 'Stop',
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
-import { watcherOwner } from './watcher-ownership.mjs';
+import { rememberOwner, watcherOwner } from './watcher-ownership.mjs';
 import { parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
 import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
@@ -745,6 +745,7 @@ if (runsAsScript && process.argv[2] === 'post') {
   if (!watches('github')) process.exit(0);
   const input = readHookInput();
   if (shellTools.test(input.tool_name ?? '')) {
+    if (process.argv[3] === '--only') rememberOwner(input, 'claude', ['github']);
     recordToolUse(input, {
       store: routingStore(stateDir()),
       now: () => new Date().toISOString(),

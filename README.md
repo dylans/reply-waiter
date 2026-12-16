@@ -23,7 +23,7 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install
 ```
 
-The installer copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
+The default install copies the hooks to `~/.claude/hooks/` and prints a JSON block. It leaves `~/.claude/settings.json` untouched.
 
 1. If the settings file is missing, save the entire printed JSON block there. If the file exists, add the printed `hooks` key alongside your other settings. If you already have a `hooks` key, add missing events and append only missing entries to each existing event array.
 2. Restart Claude Code and run `/hooks`. Check for `reply-waiter.mjs` under `PostToolUse` and `Stop`, and `peer-messages.mjs` under `UserPromptSubmit`. Press Enter on an entry to see its full command.
@@ -38,9 +38,22 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install --codex
 ```
 
-Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
+Then run `/hooks` in Codex to review and trust the hooks. By default, a fresh install creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
 To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to each [watcher configuration](packages/reply-waiter/README.md#codex-watchers) you want. Run the installer with `--codex --dry-run` to see the selected watchers and [choose a delivery mode](packages/reply-waiter/README.md#codex).
+
+## Install selected features
+
+Use `--only` to add hooks directly to Claude Code or Codex. Preview the change with `--dry-run`, then repeat the command without it.
+
+```bash
+npx @dylans/reply-waiter@latest install --only github,peers --dry-run
+npx @dylans/reply-waiter@latest install --codex --only replies,peers --dry-run
+```
+
+Choose from `github`, `gitlab`, `slack`, `amadan`, `granola`, `errors`, `deploys`, `peers` and `replies`. The installer copies all files. It merges the selected hooks into the profile and keeps existing ones. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
+
+Restart Claude Code or review and trust the Codex commands in `/hooks`. See [feature names and removal](packages/reply-waiter/README.md#install-selected-features) to turn a feature off.
 
 ## In action
 

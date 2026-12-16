@@ -23,7 +23,7 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install --codex
 ```
 
-Then run `/hooks` in Codex to review and trust the hooks. On a fresh profile the installer creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
+Then run `/hooks` in Codex to review and trust the hooks. By default, a fresh install creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
 Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. Setting `CODEX_HOME` changes the profile directory for both files and settings. Passing `--dir <path>` changes only where the hook files go. See [Codex](#codex) for delivery modes and [Install for Claude Code](#install-for-claude-code) for Claude setup.
 
@@ -55,7 +55,7 @@ With Node 22 or later, run this in a terminal.
 npx @dylans/reply-waiter@latest install
 ```
 
-It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. It never edits `~/.claude/settings.json`; you merge the block yourself.
+It copies the hooks and the `wake-engine` folder to `~/.claude/hooks` (`--dir <path>` for another folder, `--dry-run` to see what it would copy) and prints the `hooks` block for your settings. Without [`--only`](#install-selected-features), you merge the block into `~/.claude/settings.json` yourself.
 
 Or copy the files by hand from `packages/reply-waiter` in a checkout:
 
@@ -68,6 +68,31 @@ cp -R wake-engine ~/.claude/hooks/
 Every hook imports the shared engine from `./wake-engine/index.mjs` next to it, so copy that folder wherever the hooks go. See [The wake engine](#the-wake-engine).
 
 Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.json`, then restart Claude Code. For Codex, see [Codex](#codex).
+
+## Install selected features
+
+Add `--only` to write the selected hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Use `--dry-run` first to see the files and the hook entries that would be added or updated. It writes nothing and leaves unrelated settings out of the preview.
+
+```bash
+npx @dylans/reply-waiter@latest install --only github,replies --dry-run
+npx @dylans/reply-waiter@latest install --only github,replies
+npx @dylans/reply-waiter@latest install --codex --only replies,peers
+```
+
+| Name | What it enables |
+|---|---|
+| `github`, `gitlab` | Reviews, feedback and CI for the chosen host |
+| `slack` | Owner requests in configured channels |
+| `amadan` | Branch reviews, CI and the optional assignment inbox |
+| `granola` | Meeting notes matching your filters |
+| `errors` | GlitchTip and Sentry issues from `sentry.json` |
+| `deploys` | Deploy status from `deploy.json` |
+| `peers` | Messages between local agent sessions |
+| `replies` | Replies to posts the agent makes, including Slack threads and Amadan discussions |
+
+All hook files are copied. Only the selected features get new entries. Credentials, service settings and [Codex watcher opt-in](#codex-watchers) still apply. Restart Claude Code and check `/hooks`, or review and trust the new commands in Codex with `/hooks`.
+
+Rerun with another list to add features. Shared commands gain the new names once. A full install stays enabled. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want.
 
 ## Tokens
 

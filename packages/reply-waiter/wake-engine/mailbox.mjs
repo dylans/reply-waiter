@@ -71,13 +71,13 @@ export function mailbox({ files, fields = ['items'] }) {
     takeWhere: (kind, session, keep) => takeFrom(files.fileFor(kind, session), keep),
     takeDue: (kind, session, { now, waitMs = unreadAfterMs }) =>
       takeFrom(files.fileFor(kind, session), (_, entry) => ageOf(entry.queuedAt, now) <= waitMs),
-    takeUnread: ({ kinds = ['pending'], except, now, waitMs = unreadAfterMs, isLive = () => true, decide }) =>
+    takeUnread: ({ kinds = ['pending'], except, now, waitMs = unreadAfterMs, isLive = () => true, accepts = () => true, decide }) =>
       shape.merge(
         ...kinds.flatMap(kind =>
           files
             .filesOf(kind)
             .map(file =>
-              takeFrom(file, (session, entry) => session === except || (isLive(session) && ageOf(entry.queuedAt, now) <= waitMs), decide),
+              takeFrom(file, (session, entry) => session === except || !accepts(entry) || (isLive(session) && ageOf(entry.queuedAt, now) <= waitMs), decide),
             ),
         ),
       ),

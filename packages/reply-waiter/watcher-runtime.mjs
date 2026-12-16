@@ -11,6 +11,14 @@ export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os
 export const configPath = (name, home = os.homedir()) =>
   process.env[`REPLY_WAITER_${name.toUpperCase()}_CONFIG`] ?? path.join(home, '.config', 'reply-waiter', `${name}.json`);
 export const watcherNames = ['github', 'gitlab', 'slack', 'amadan', 'sentry', 'deploy', 'granola'];
+export const sourceName = name => name === 'errors' ? 'sentry' : name === 'deploys' ? 'deploy' : name;
+export function hookFeatures(args) {
+  const restricted = args[0] === '--only';
+  const names = restricted ? (args[1] ?? '').split(',').map(sourceName) : args;
+  const has = name => !restricted || names.includes(name);
+  return { names, replies: has('replies'), peers: has('peers'), amadan: has('amadan'), restricted };
+}
+
 export const recordsToolUse = name => ['github', 'gitlab', 'amadan', 'deploy'].includes(name);
 export const codexPoll = process.argv[2] === 'codex-poll';
 const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? 'codex' : 'claude';
