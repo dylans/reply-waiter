@@ -1,5 +1,6 @@
 export const githubDefaults = {
   "flagCancelledRuns": false,
+  "retryCommands": "agent",
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,
@@ -32,6 +33,7 @@ export const githubDefaults = {
 
 export const gitlabDefaults = {
   "flagCancelledRuns": false,
+  "retryCommands": "agent",
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,

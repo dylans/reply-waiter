@@ -85,6 +85,16 @@ test('GitLab applies its own interval, normalizes authors and defaults missing e
   assert.deepEqual(config.events, { opened: false, ready: true, issue: true, comment: true, review: true, pipeline: true });
 });
 
+test('both watchers default retryCommands to agent and accept only agent or user', t => {
+  const file = path.join(scratch(t), 'settings.json');
+  for (const retryCommands of [undefined, 'agent', 'user', 'other', true]) {
+    fs.writeFileSync(file, JSON.stringify({ repos: ['org/app'], projects: [{ project: 'org/app', folder: '~/app' }], retryCommands }));
+    for (const read of [github, gitlab]) {
+      assert.equal(read(file).retryCommands, retryCommands === 'user' ? 'user' : 'agent');
+    }
+  }
+});
+
 test('shared review switches require an explicit true on both hosts and reviewer defaults are isolated', t => {
   const file = path.join(scratch(t), 'settings.json');
   const keys = ['watchReviewCI', 'flagCancelledRuns', 'holdReviewRequests', 'showCommitSubjects', 'watchReady'];

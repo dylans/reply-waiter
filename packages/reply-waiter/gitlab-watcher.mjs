@@ -8,6 +8,7 @@ import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-def
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
+import { retryGuidance } from './review-cancellations.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
@@ -137,7 +138,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     if (checkRuns) {
       record.cancellations = before?.cancellations;
       const { notices } = await runFeature('cancellations', evidence, `cancelled:${id}@${request.sha}`);
-      if (state && notices) raise('pipeline', ref, notices.join('; ') + '. Retry commands are for the user only. Never rerun automatically.');
+      if (state && notices) raise('pipeline', ref, notices.join('; ') + retryGuidance(settings.retryCommands));
     }
     if (checkHold && request.sha) await runFeature('holds', evidence, `comment-version:${id}`, { anchor: true });
     if (trackComment) await runFeature('commits', evidence, `review-comment:${id}`, { page });

@@ -1,5 +1,6 @@
 {
   "flagCancelledRuns": false,
+  "retryCommands": "agent",
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,

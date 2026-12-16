@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { check } from '../github-watcher.mjs';
-import { projectEvents } from '../gitlab-watcher.mjs';
+import { check, wakeMessage as githubWake } from '../github-watcher.mjs';
+import { projectEvents, wakeMessage as gitlabWake } from '../gitlab-watcher.mjs';
 
 const now = '2026-12-14T12:00:00Z';
 const sha = 'abcdef123456';
@@ -51,6 +51,37 @@ function fixture() {
       ...options,
     });
   return { pull, mr, routes, calls, github, gitlab, lookup };
+}
+
+const restriction = 'Retry commands are for the user only. Never rerun automatically.';
+for (const retryCommands of [undefined, 'agent', 'user']) {
+  test(`GitHub and GitLab show retry commands with the ${retryCommands ?? 'default'} policy`, async () => {
+    const { github, gitlab, pull, routes } = fixture();
+    pull.user.login = me;
+    routes['commits/' + sha + '/check-runs'] = [
+      { name: 'Unit', conclusion: 'cancelled', details_url: 'https://github.com/example/app/actions/runs/123/job/999' },
+      { name: 'Unit', conclusion: 'success' },
+    ];
+    routes['merge_requests/1/pipelines'] = [{ id: 1, sha, status: 'success' }];
+    routes['pipelines/1/jobs'] = [
+      { name: 'Test', id: 7, status: 'canceled' },
+      { name: 'Test', id: 8, status: 'success' },
+    ];
+    const config = { retryCommands };
+    const gh = await github({}, config);
+    const gl = await gitlab(undefined, config);
+    const pullMessage = githubWake(gh, config);
+    const mergeMessage = gitlabWake(gl.events);
+    assert.ok(pullMessage.includes('gh run rerun 123 -R example/app'));
+    assert.ok(mergeMessage.includes('glab ci retry 7 -R example/app'));
+    for (const message of [pullMessage, mergeMessage]) {
+      if (retryCommands === 'user') assert.ok(message.includes(restriction));
+      else assert.doesNotMatch(message, /user only|never rerun automatically/i);
+    }
+    const changed = { retryCommands: retryCommands === 'user' ? 'agent' : 'user' };
+    assert.deepEqual((await github(gh.state, changed)).attention, []);
+    assert.deepEqual((await gitlab(gl.state, changed)).events, []);
+  });
 }
 
 for (const own of [true, false]) {
@@ -191,7 +222,7 @@ test('GitLab checks older jobs on the head but skips superseded canceled pipelin
   routes['pipelines/4/jobs'] = [{ id: 41, name: 'Test', status: 'success' }];
   routes['pipelines/2/jobs'] = [{ id: 21, name: 'Test', status: 'canceled' }];
   const pending = { since: now, requests: { 1: { pendingHead: sha, waitingCI: true } } };
-  const result = await gitlab(pending, { watchReviewCI: true });
+  const result = await gitlab(pending, { watchReviewCI: true, retryCommands: 'user' });
   assert.deepEqual(calls, [
     'merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/pipelines',
     'merge_requests/1', 'merge_requests/1', 'pipelines/4/jobs', 'pipelines/2/jobs',

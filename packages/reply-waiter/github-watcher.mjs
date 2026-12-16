@@ -20,6 +20,7 @@ import { githubAdapter, login } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
+import { retryGuidance } from './review-cancellations.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 export { reviewTabNotifier };
@@ -525,7 +526,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
 const isRecent = (pull, nowIso, hours) =>
   Date.parse(nowIso) - Date.parse(pull.updated_at ?? pull.created_at ?? 0) <= hours * 60 * 60 * 1000;
 
-export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [], updates = [] }) {
+export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [], updates = [] }, { retryCommands } = {}) {
   const lines = [];
   if (notices.length > 0) {
     lines.push('GitHub: pull requests now followed by another session:');
@@ -540,7 +541,10 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
     }
   }
   if (attention.length > 0) {
-    lines.push(attention.some(entry => entry.reasons.some(reason => reason.startsWith('cancelled'))) ? 'GitHub: pull requests needing attention. Retry commands are for the user only. Never rerun automatically.' : 'GitHub: your pull requests that need attention:');
+    const cancelled = attention.some(entry => entry.reasons.some(reason => reason.startsWith('cancelled')));
+    lines.push(cancelled
+      ? 'GitHub: pull requests needing attention' + (retryGuidance(retryCommands) || ':')
+      : 'GitHub: your pull requests that need attention:');
     for (const { repo, pull, reasons } of attention) {
       lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${reasons.join('; ')}`);
     }
@@ -835,7 +839,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     await refreshReviews(waiting, { config: found, profile, reporter });
   }
   if (!isEmptyShare(waiting)) {
-    wakeSession(wakeMessage(waiting));
+    wakeSession(wakeMessage(waiting, config));
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
@@ -849,7 +853,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
       const share = await waitForOwn({ store, session, giveUpAt: Date.now() + giveUpAfterMs });
       if (share) {
         releaseLock(own);
-        wakeSession(wakeMessage(share));
+        wakeSession(wakeMessage(share, config));
       }
     } finally {
       releaseLock(own);
@@ -871,7 +875,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         if (own.toReview.some(entry => entry.decision && entry.queuedAt)) {
           await refreshReviews(own, { config: found, profile, gh, me, reporter });
         }
-        const wake = wakeMessage(own);
+        const wake = wakeMessage(own, config);
         const hint = profile && wake ? muteLine(own) : null;
         const message = wake && hint ? `${wake}\n${hint}` : wake;
         const repeated = message !== null && message === result.state.lastMessage;

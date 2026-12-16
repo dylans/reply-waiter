@@ -2,6 +2,10 @@ import { claimGate } from './review-poll.mjs';
 
 export const cancellations = { setting: 'flagCancelledRuns', requires: ['reviewEvidence', 'checks', 'reactions', 'cancellationJobs'], poll };
 
+export function retryGuidance(retryCommands) {
+  return retryCommands === 'user' ? '. Retry commands are for the user only. Never rerun automatically.' : '';
+}
+
 function cancellationNotices(jobs, host, repo) {
   const active = new Set(jobs.filter(job => ['success', 'running', 'in_progress', 'queued', 'pending', 'waiting', 'requested'].includes(job.result)).map(job => job.name));
   return jobs.filter(job => ['cancelled', 'canceled'].includes(job.result)).map(({ name, id }) => {

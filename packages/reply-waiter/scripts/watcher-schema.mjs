@@ -16,7 +16,8 @@ export function defineSettings(entries) {
 }
 
 const review = [
-  ['flagCancelledRuns', both, 'boolean', false, 'Flag cancelled duplicates and show the manual retry command.'],
+  ['flagCancelledRuns', both, 'boolean', false, 'Flag cancelled duplicates and show the retry command.'],
+  ['retryCommands', both, 'string', 'agent', 'Use `agent` to show the command without a restriction or `user` to reserve retries for you. Neither mode runs the command.'],
   ['watchReviewCI', both, 'boolean', false, 'Notify once when pending checks finish on a change you review.'],
   ['holdReviewRequests', both, 'boolean', false, 'Hold reminders while another human reviewer requests changes.'],
   ['showCommitSubjects', both, 'boolean', false, 'Show commit subjects and file counts since your review.'],

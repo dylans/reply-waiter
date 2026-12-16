@@ -20,7 +20,10 @@ const registry = {
 };
 
 export function reviewSettings(config, defaults) {
-  const settings = { ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers) };
+  const settings = {
+    ignoreReviewers: config.ignoreReviewers ?? structuredClone(defaults.ignoreReviewers),
+    retryCommands: ['agent', 'user'].includes(config.retryCommands) ? config.retryCommands : defaults.retryCommands,
+  };
   for (const { setting } of Object.values(shared)) settings[setting] = (config[setting] ?? defaults[setting]) === true;
   return settings;
 }

@@ -398,7 +398,8 @@ Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/
 <!-- watcher-settings -->
 | Setting | Type | Default | Hosts | Description |
 | --- | --- | --- | --- | --- |
-| `flagCancelledRuns` | boolean | false | GitHub, GitLab | Flag cancelled duplicates and show the manual retry command. |
+| `flagCancelledRuns` | boolean | false | GitHub, GitLab | Flag cancelled duplicates and show the retry command. |
+| `retryCommands` | string | "agent" | GitHub, GitLab | Use `agent` to show the command without a restriction or `user` to reserve retries for you. Neither mode runs the command. |
 | `watchReviewCI` | boolean | false | GitHub, GitLab | Notify once when pending checks finish on a change you review. |
 | `holdReviewRequests` | boolean | false | GitHub, GitLab | Hold reminders while another human reviewer requests changes. |
 | `showCommitSubjects` | boolean | false | GitHub, GitLab | Show commit subjects and file counts since your review. |
@@ -775,7 +776,9 @@ Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this o
 
 ### Flag cancelled duplicate checks
 
-Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. Retry commands are suggestions only. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.
+
+When a duplicate has a run or job ID, the alert shows the `gh run rerun` or `glab ci retry` command. By default, `"retryCommands": "agent"` shows the command without a restriction. Set `"retryCommands": "user"` to add “Retry commands are for the user only. Never rerun automatically.” Reply-waiter never runs the command in either mode.
 
 ### Hold review reminders while another reviewer requests changes
 
