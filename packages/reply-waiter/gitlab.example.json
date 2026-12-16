@@ -1,4 +1,5 @@
 {
+  "watchReviewCI": false,
   "projects": [
     {
       "project": "acme/web",

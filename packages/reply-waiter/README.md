@@ -709,3 +709,7 @@ When the agent has checked a pull request and has nothing to post, it can mark t
 ```sh
 node github-watcher.mjs handled acme/app#123 <head sha>
 ```
+
+### Report finished checks on changes you review
+
+Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. An active eyes claim or a pending or commented GitHub review on the current head qualifies. On GitLab, claim the merge request or comment as an assigned reviewer. Each head gets one result after all named statuses and checks or matching pipelines finish. GitLab polls open merge requests even without a recent edit.

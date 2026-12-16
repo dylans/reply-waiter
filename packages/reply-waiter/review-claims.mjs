@@ -184,3 +184,21 @@ export async function runReview(args, { tokenOf = tokenFor, fetchImpl = fetch, n
   const { claims } = await readClaims(target, { token, fetchImpl, now: at, hours });
   return claims.length > 0 ? claims.map(claim => claimLine([claim], at)).join('\n') : 'nobody else is reviewing';
 }
+
+export function activeClaim(eyes, me, now, hours = defaultClaimHours) {
+  return othersClaims(eyes, { now, hours }).some(claim => claim.login === me);
+}
+
+export async function allPages(get, url) {
+  const items = [];
+  for (let page = 1; ; page++) {
+    const rows = await get(`${url}${url.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    items.push(...rows);
+    if (rows.length < 100) return items;
+  }
+}
+
+export function finishedChecks(ref, sha, names) {
+  const result = names.length ? `red: ${[...new Set(names)].join(', ')}` : 'green';
+  return `checks finished on ${ref} at ${sha.slice(0, 8)}: ${result}`;
+}

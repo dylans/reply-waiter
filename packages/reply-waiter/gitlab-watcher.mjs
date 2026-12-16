@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
@@ -60,6 +61,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   }
   const chosen = config.events ?? {};
   return {
+    watchReviewCI: config.watchReviewCI === true,
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
@@ -112,13 +114,30 @@ const headline = body => {
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], rules = [], onError = () => {} }) {
+async function reviewedPipelines(get, base, request) {
+  const url = `${base}/merge_requests/${request.iid}`;
+  const { sha } = request;
+  const pipelines = (await allPages(get, `${url}/pipelines`)).filter(item => item.sha === sha);
+  const detail = await get(url);
+  if (detail.sha !== sha) return;
+  if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
+  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped'].includes(item.status))) return;
+  const names = [];
+  for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
+    const jobs = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
+    const failed = jobs.filter(job => ['failed', 'canceled'].includes(job.status)).map(job => job.name);
+    names.push(...(failed.length ? failed : [`pipeline ${pipeline.id}`]));
+  }
+  if ((await get(url)).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
+}
+
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
   const updatedAfter = new Date(Date.parse(since ?? now) - overlapMs).toISOString();
   const requestQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'updated_at', sort: 'desc' });
-  if (since) {
+  if (since && !watchReviewCI) {
     requestQuery.set('updated_after', updatedAfter);
   }
   const requests = (await get(`${base}/merge_requests?${requestQuery}`)) ?? [];
@@ -155,6 +174,23 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
       failedPipeline: before?.failedPipeline ?? null,
     };
+    if (watchReviewCI && !authoredByMe && events.review && request.sha) {
+      record.reviewCI = before?.reviewCI ?? [];
+      if (!record.reviewCI.includes(request.sha)) {
+        try {
+          const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
+          if (commented || activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now)) {
+            const text = await reviewedPipelines(get, base, request);
+            if (text) {
+              if (state) raise('review', ref, text);
+              record.reviewCI = [...record.reviewCI, request.sha];
+            }
+          }
+        } catch (error) {
+          await onError(error, project, `review-ci:${id}@${request.sha}`);
+        }
+      }
+    }
     if (state) {
       const candidates = [];
       const incoming = (kind, detail) => {
@@ -252,7 +288,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       nextState[key] = result.state;
     } catch (error) {
