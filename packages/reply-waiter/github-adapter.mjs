@@ -92,6 +92,15 @@ export function githubAdapter(client, repo) {
       const mine = reviews.filter(review => review.user?.login === me);
       return {
         sha, ref: `#${number}`, target: { service: 'github', repo, number },
+        holdEvidence(isHuman) {
+          const latest = new Map();
+          for (const review of reviews) {
+            if (review.commit_id === sha && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.user?.login, review);
+          }
+          if (latest.has(me) && latest.get(me).state !== 'DISMISSED') return { decided: true };
+          const blocker = [...latest.values()].find(item => item.state === 'CHANGES_REQUESTED' && isHuman(item.user));
+          return { reviewer: blocker?.user.login };
+        },
         own: pull.user?.login === me,
         reviewer: mine.some(review => review.commit_id === sha),
         cancellationJobs: () => cancellationJobs(this.checks(sha), sha),

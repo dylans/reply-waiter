@@ -72,9 +72,10 @@ test('GitHub holds once then releases when the reviewer approves or the head mov
 });
 test('GitHub excludes apps, bots and my approved reviews', async () => {
   const { routes, github } = fixture();
-  for (const name of ['service-reviewer', 'other[bot]', 'app', 'project_123_bot_xyz']) {
+  for (const name of ['service-reviewer', 'other[bot]', 'app', 'integration', 'project_123_bot_xyz']) {
     const other = review(name, 'CHANGES_REQUESTED');
     if (name === 'app') other.user.type = 'Bot';
+    if (name === 'integration') other.user.app_id = 11;
     routes['pulls/1/reviews'] = [review(me, 'COMMENTED'), other];
     assert.equal((await github({}, { ignoreReviewers: ['service-reviewer'] })).holds, undefined);
   }
@@ -185,4 +186,96 @@ test('a held MR absent from the incremental list is checked without replaying ol
   const released = await gitlab(next.state, { get });
   assert.equal(released.events.length, 1);
   assert.equal(released.events[0].detail, 'change request cleared');
+});
+
+test('a GitHub hold suppresses CI without recording a queue hold when the queue is disabled', async () => {
+  const { github, routes, calls } = fixture();
+  routes['pulls/1/reviews'] = [review(me, 'COMMENTED'), review('other', 'CHANGES_REQUESTED')];
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'build', status: 'completed', conclusion: 'success' }];
+  const key = repo + '#1';
+  const result = await github({ waitingCI: { [key]: sha } }, { watchReviewCI: true, watchReviewQueue: false });
+  assert.deepEqual(calls, ['pulls', 'pulls/1/reviews', 'commits/' + sha + '/check-runs', 'commits/' + sha + '/status', 'pulls/1']);
+  assert.deepEqual(result.state.reviewCI[key], [sha]);
+  assert.deepEqual(result.state.reviewHolds, {});
+  assert.equal(result.holds, undefined);
+  assert.deepEqual(result.updates, []);
+});
+
+test('GitLab anchors on first observation, retains a hold through a failed read and clears silently after my approval', async () => {
+  const { gitlab, routes, calls, lookup } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 9, author: { username: me }, created_at: now }];
+  routes['merge_requests/1/versions'] = [{ head_commit_sha: sha, created_at: now }];
+  const reviewers = [{ user: { username: 'other' }, state: 'requested_changes' }];
+  routes['merge_requests/1/reviewers'] = reviewers;
+  const first = await gitlab(null);
+  assert.equal(first.state.requests[1].commentHead, sha);
+  assert.deepEqual(first.holds, []);
+  assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/versions']);
+  calls.length = 0;
+  const held = await gitlab(first.state);
+  assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes', 'merge_requests/1/reviewers']);
+  assert.equal(held.holds.length, 1);
+  const errors = [];
+  routes['merge_requests/1/notes'].unshift({ id: 10, system: true, author: { username: 'author' }, created_at: now, body: 'marked this merge request as **ready**' });
+  const failed = await gitlab(JSON.parse(JSON.stringify(held.state)), {
+    get(url) {
+      if (url.endsWith('/reviewers')) throw new Error('denied');
+      return lookup(url);
+    },
+    onError: (error, project, key) => errors.push([key, error.message]),
+  });
+  assert.deepEqual(errors, [['review-hold:1', 'denied']]);
+  assert.equal(failed.state.requests[1].reviewHold, 'other');
+  assert.deepEqual(failed.holds, []);
+  assert.deepEqual(failed.events, []);
+  reviewers.push({ user: { username: me }, state: 'approved' });
+  const approved = await gitlab(failed.state);
+  assert.equal(approved.state.requests[1].reviewHold, undefined);
+  assert.deepEqual(approved.events, []);
+});
+
+test('a changed GitLab head releases the hold without checking approvals for the previous version', async () => {
+  const { gitlab, routes, calls, mr } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me }, created_at: now }];
+  routes['merge_requests/1/versions'] = [{ head_commit_sha: sha, created_at: now }];
+  routes['merge_requests/1/reviewers'] = [{ user: { username: 'other' }, state: 'requested_changes' }];
+  const held = await gitlab();
+  mr.sha = 'next';
+  calls.length = 0;
+  const result = await gitlab(held.state);
+  assert.deepEqual(calls, ['merge_requests', 'issues', 'merge_requests/1/notes']);
+  assert.deepEqual(result.events.map(event => event.detail), ['new head since your review']);
+  assert.deepEqual((await gitlab(result.state)).events, []);
+});
+
+test('GitHub emits a fresh digest only when the blocker or held head changes', async () => {
+  const { github, routes, pull } = fixture();
+  const blocker = review('other', 'CHANGES_REQUESTED');
+  routes['pulls/1/reviews'] = [blocker];
+  const first = await github();
+  const poll = async state => github(JSON.parse(JSON.stringify(state)));
+  const repeat = await poll(first.state);
+  assert.equal(repeat.holds, undefined);
+  blocker.user.login = 'second';
+  const changed = await poll(repeat.state);
+  const digest = [{ kind: 'review', key: repo + '#1', summary: 'held: waiting on second change request' }];
+  assert.deepEqual(changed.holds, digest);
+  pull.head.sha = blocker.commit_id = 'next';
+  const moved = await poll(changed.state);
+  assert.deepEqual(moved.holds, digest);
+  assert.equal((await poll(moved.state)).holds, undefined);
+});
+
+test('only unresolved threads from a human reviewer after my comment can hold GitLab', async () => {
+  const { gitlab, routes, calls } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me }, created_at: '2026-12-14T11:30:00Z' }];
+  routes['merge_requests/1/versions'] = [{ head_commit_sha: sha, created_at: '2026-12-14T11:00:00Z' }];
+  const thread = (username, created_at) => ({ notes: [{ author: { username }, created_at, resolvable: true, resolved: false }] });
+  routes['merge_requests/1/discussions'] = [thread('other', '2026-12-14T11:30:00Z'), thread('observer', now)];
+  await gitlab();
+  assert.equal(calls.includes('merge_requests/1/discussions'), false);
+  routes['merge_requests/1/reviewers'] = [{ user: { username: 'other' }, state: 'reviewed' }];
+  assert.deepEqual((await gitlab()).holds, []);
+  routes['merge_requests/1/discussions'].push(thread('other', now));
+  assert.equal((await gitlab()).holds.length, 1);
 });

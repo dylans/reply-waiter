@@ -1,4 +1,4 @@
-import { activeClaim, cachedClaim } from './review-poll.mjs';
+import { claimGate } from './review-poll.mjs';
 
 export const id = 'cancellations';
 export const setting = 'flagCancelledRuns';
@@ -15,11 +15,10 @@ function cancellationNotices(jobs, host, repo) {
 }
 
 export async function poll({ evidence, me, now, claimHours, previous = {}, claimChecked }) {
-  const { sha, target, own, reviewer, reactions, cancellationJobs } = evidence;
+  const { sha, target, own, reviewer, cancellationJobs } = evidence;
   const state = {};
   if (!own && !reviewer) {
-    state.ciClaim = claimChecked ? previous.ciClaim : await cachedClaim(previous.ciClaim, sha, now, async () =>
-      activeClaim(await reactions(), me, now, claimHours));
+    state.ciClaim = claimChecked ? previous.ciClaim : await claimGate(evidence, previous.ciClaim, { me, now, claimHours });
     if (!state.ciClaim?.active) return { state };
   }
   try {

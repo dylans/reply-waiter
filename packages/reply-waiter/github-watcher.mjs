@@ -31,7 +31,7 @@ import {
 } from './github-routing.mjs';
 import { githubAdapter } from './github-adapter.mjs';
 export { readinessQuery, reviewThreadsQuery } from './github-adapter.mjs';
-import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
+import { readiness, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures } from './review-features.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
@@ -456,12 +456,15 @@ function queueNeeds(host, pull, detail, reviews, config, comments, runs) {
   return needs;
 }
 
+const featureFields = { ciClaim: 'ciClaims', reviewCI: 'reviewCI', pendingHead: 'waitingCI', cancellations: 'cancellations', reviewHold: 'reviewHolds' };
+
 export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
   const toReview = [];
   const attention = [];
   const updates = [];
   const readinessDigest = [];
+  const holds = new Map();
   const firstRun = !state.started;
   const nextState = {
     lastMessage: state.lastMessage ?? null,
@@ -494,18 +497,30 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     const pulls = host.openRequests();
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
-      const checkCancellations = async (evidence, claimChecked) => {
-        const { state: patch, notices, error } = await features.cancellations({
-          evidence, me, now: now(), claimHours: config.reviewClaimHours, claimChecked,
-          previous: { ciClaim: nextState.ciClaims[key], cancellations: nextState.cancellations[key] },
+      const runFeature = async (id, evidence, errorKey, { claimChecked, skipQueue } = {}) => {
+        const prior = state.reviewHolds?.[key];
+        const previous = {
+          reviewCI: nextState.reviewCI?.[key], pendingHead: state.waitingCI?.[key], ciClaim: nextState.ciClaims?.[key],
+          cancellations: nextState.cancellations?.[key], reviewHold: prior?.reviewer, commentHead: prior?.sha,
+        };
+        const result = await features[id]({
+          evidence, key, me, now: now(), previous, claimChecked, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers,
         });
-        if (patch.ciClaim) nextState.ciClaims[key] = patch.ciClaim;
-        if (patch.cancellations) nextState.cancellations[key] = patch.cancellations;
+        const { state: patch = {}, error, notices, moved, digest } = result;
+        if (error) await reporter?.reportOnce(`${errorKey}:${key}@${evidence.sha}`, error, { service: 'github' });
+        if (id === 'reviewCI' && error) patch.pendingHead = previous.pendingHead;
+        for (const [field, value] of Object.entries(patch)) {
+          if (!featureFields[field] || !value || (field === 'reviewCI' && !value.length)) continue;
+          if (field === 'pendingHead' && (moved || value !== evidence.sha)) continue;
+          if (field === 'reviewHold' && skipQueue) continue;
+          nextState[featureFields[field]][key] = field === 'reviewHold' ? { sha: evidence.sha, reviewer: value } : value;
+        }
+        if (digest && !skipQueue) holds.set(key, digest);
         if (notices) attention.push({ repo, pull, reasons: notices });
-        if (error) await reporter?.reportOnce(`cancelled:${key}@${pull.head.sha}`, error, { service: 'github' });
+        return result;
       };
       if (config.watchOwnPullRequests && login(pull) === me) {
-        if (features.cancellations && !pull.draft) await checkCancellations(host.reviewEvidence(pull, [], me));
+        if (features.cancellations && !pull.draft) await runFeature('cancellations', host.reviewEvidence(pull, [], me), 'cancelled');
         openNow.add(key);
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
@@ -589,41 +604,19 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (!checkCI && !checkRuns && skipQueue) continue;
       const reviews = host.reviews(pull.number);
       const lastReviewed = lastReview(reviews, me);
-      let blocker;
-      let canHold = false;
-      if (config.holdReviewRequests && candidate) {
-        const current = reviews.filter(review => review.commit_id === pull.head.sha);
-        const latest = new Map(current.filter(review => ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)).map(review => [login(review), review]));
-        const mine = latest.get(me);
-        canHold = !mine || mine.state === 'DISMISSED';
-        if (canHold) blocker = [...latest.values()].find(review => review.state === 'CHANGES_REQUESTED' && humanReviewer(review.user, me, config.ignoreReviewers));
-      }
-      const evidence = (checkCI || checkRuns) && host.reviewEvidence(pull, reviews, me);
+      const checkHold = features.holds && candidate;
+      const evidence = (checkCI || checkRuns || checkHold) && host.reviewEvidence(pull, reviews, me);
+      const hold = checkHold && await runFeature('holds', evidence, 'review-hold', { skipQueue });
       if (checkCI) {
-        const pendingHead = state.waitingCI?.[key];
-        const { state: patch, notice, moved, error } = await features.reviewCI({
-          evidence, me, now: now(), claimHours: config.reviewClaimHours,
-          previous: { reviewCI: nextState.reviewCI[key], ciClaim: nextState.ciClaims[key], pendingHead },
-        });
-        if (patch.ciClaim) nextState.ciClaims[key] = patch.ciClaim;
-        if (patch.reviewCI.length) nextState.reviewCI[key] = patch.reviewCI;
-        const waiting = error ? pendingHead : patch.pendingHead;
-        if (!moved && waiting === pull.head.sha) nextState.waitingCI[key] = waiting;
-        if (error) await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
-        if (notice && !blocker) updates.push({ repo, pull, kind: 'review', text: notice });
+        const { notice } = await runFeature('reviewCI', evidence, 'review-ci');
+        if (notice && !hold?.held) updates.push({ repo, pull, kind: 'review', text: notice });
       }
-      if (checkRuns) await checkCancellations(evidence, checkCI);
-      if (skipQueue) continue;
-      if (blocker) {
-        nextState.reviewHolds[key] = { sha: pull.head.sha, reviewer: login(blocker) };
-        continue;
-      }
-      const released = canHold && state.reviewHolds?.[key]?.sha === pull.head.sha;
+      if (checkRuns) await runFeature('cancellations', evidence, 'cancelled', { claimChecked: checkCI });
+      if (skipQueue || hold?.held) continue;
+      const released = hold?.released;
       if (released) delete nextState.announcedHeads[key];
-      const reason = released ? 'change request cleared' : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
-      if (!reason) {
-        continue;
-      }
+      const reason = released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
+      if (!reason) continue;
       let diff;
       if (nextState.reviewInputs) {
         const inputs = [config.reviewRules, me, pull.head.sha, pull.base?.sha, pull.user.login, pull.user.type,
@@ -657,10 +650,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
       const requested = notifyReview && decision.direct && decision.action !== 'queue';
       let claimedBy;
-      const claims = () => {
-        claimedBy ??= othersClaims(host.reactions(pull.number), { me, author: login(pull), now: now(), hours: config.reviewClaimHours });
-        return claimedBy;
-      };
+      const claims = () => (claimedBy ??= reviewClaims(host, pull, me, now(), config));
       if (requested && recent) {
         await notifyReview({ repo, pull, now: now(), claims });
       }
@@ -706,10 +696,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
     }
   }
-  const holds = Object.entries(nextState.reviewHolds ?? {}).filter(([key, hold]) =>
-    hold.sha !== state.reviewHolds?.[key]?.sha || hold.reviewer !== state.reviewHolds?.[key]?.reviewer
-  ).map(([key, hold]) => heldReview(key, hold.reviewer));
-  return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.length ? { holds } : {}) };
+  return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.size ? { holds: [...holds.values()] } : {}) };
 }
 
 export const isRecent = (pull, nowIso, hours) =>

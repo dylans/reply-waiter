@@ -28,3 +28,12 @@ test('cancellations run independently of review CI and require job evidence', ()
     assert.deepEqual(Object.keys(reviewFeatures(host, both)), ['reviewCI']);
   }
 });
+
+test('review holds need reviewer evidence and run independently of CI', () => {
+  const settings = { holdReviewRequests: true };
+  for (const host of [githubAdapter(assert.fail, 'example/app'), gitlabAdapter(assert.fail, { host: 'example.org', project: 'example/app' })]) {
+    assert.deepEqual(Object.keys(reviewFeatures(host, settings)), ['holds']);
+    host.capabilities.delete('reviews');
+    assert.deepEqual(reviewFeatures(host, settings), {});
+  }
+});

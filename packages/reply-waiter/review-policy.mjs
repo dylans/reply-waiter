@@ -164,13 +164,6 @@ export function reviewFor({ config, gh, repo, host = githubAdapter(gh, repo), pu
   }
 }
 
-export function humanReviewer(user, me, ignored = []) {
-  const name = user?.login ?? user?.username;
-  return name && name !== me && !user.bot && !user.app_id && !['Bot', 'App'].includes(user.type) && !ignored.includes(name) && !/(?:\[bot\]$|^(?:project|group)_\d+_bot)/i.test(name);
-}
-
-export const heldReview = (key, reviewer) => ({ kind: 'review', key, summary: `held: waiting on ${reviewer} change request` });
-
 export const headline = (body, limit = 120) => {
   const plain = String(body ?? '')
     .replace(/<!--[\s\S]*?-->/g, ' ')
