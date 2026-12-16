@@ -1,5 +1,33 @@
 # @dylans/reply-waiter
 
+## 0.14.0
+
+### Minor Changes
+
+- 365d29f: Run `reply-waiter install --codex` to copy the hooks and create a fresh Codex hook configuration. Existing settings are preserved.
+- 5a60821: Register host-specific GitHub, GitLab and Amadan notifications alongside shared review features. Share hook input parsing and watcher setup while preserving notification order, saved state and API call counts.
+
+  Some internal helpers are no longer exported. If you import helpers directly from individual hook modules, check those imports before upgrading. The documented CLI and hook commands are unchanged.
+
+### Patch Changes
+
+- 42393b4: Separate Amadan branch, discussion and CI reads from the thread hook's notification decisions.
+- 499cd2a: Stop review CI notifications when you approved after claiming a GitHub pull request or GitLab merge request, including approvals before the next poll or release.
+
+  Record already-complete heads silently and suppress completion notices during a review hold.
+
+- c3eb96b: Move GitHub watcher reads into a repository-scoped adapter while preserving notification behavior and API request counts.
+- ccb21e1: Route GitLab watcher reads through a project adapter and declare which reads GitHub and GitLab support.
+- 61982cf: Share repeated GitHub and GitLab reads within a poll. Recheck the current head before sending a CI completion notice.
+- e8b2798: Skip GitHub readiness notices while a pull request is already in the merge queue.
+- 7147504: Skip repeat GitHub readiness queries for queued pull requests for up to ten minutes. Recheck sooner on a new head, a change in mergeability or a queue removal.
+- 8d83001: Share cancellation notices and the final review CI head check across GitHub and GitLab. Keep GitLab's handling of superseded pipelines.
+- abe143d: Use one rule for GitHub and GitLab review CI notifications. Keep the existing pending checks and delivery history across upgrades.
+- 7147504: Share commit summaries across GitHub and GitLab and keep each review feature responsible for its saved state.
+- e8b2798: Share review holds and claim checks across GitHub and GitLab. Keep existing review notifications and saved state compatible.
+- d5613c1: Share readiness tracking across GitHub and GitLab while preserving notification timing, queue checks and saved state.
+- 809fb01: Generate GitHub and GitLab watcher defaults, example settings and the README reference from one schema. Existing configurations keep their behavior.
+
 ## 0.13.0
 
 ### Minor Changes
