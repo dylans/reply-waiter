@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -100,11 +100,13 @@ export function peerStore(dir = peerStateDir()) {
   const receivedFile = session => path.join(dir, `peer-received-${safeName(session)}.json`);
   const inbox = session => listOf(readJsonFile(inboxFile(session), []));
   const received = session => listOf(readJsonFile(receivedFile(session), []));
-  const remember = (session, messages) =>
-    writeJsonFile(
-      receivedFile(session),
-      [...received(session), ...messages.map(({ id, from, body }) => ({ id, from: from.session, body }))].slice(-keptReceived),
-    );
+  const remember = (session, messages) => {
+    const history = [...received(session), ...messages.map(({ id, from, body, attachment }) => ({ id, from: from.session, body, attachment }))];
+    writeJsonFile(receivedFile(session), history.slice(-keptReceived));
+    for (const entry of history.slice(0, -keptReceived)) {
+      if (entry.attachment && /^pm-[a-f0-9]{8}$/.test(entry.id)) fs.rmSync(copyPath(dir, entry.id), { force: true });
+    }
+  };
   const add = (session, message) => locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), message]));
   return {
     dir,
@@ -214,9 +216,52 @@ const deliveredFrame = /\[(?:peer message|acknowledgement) pm-[0-9a-f]+\]|Messag
 
 export const muteHintFor = tool => `Not wanted? Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs mute peer.`;
 
+const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const maxFileBytes = 256 * 1024;
+const sensitiveName = /^(?:\.env.*|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|p12|pfx)|credentials\.json|\.npmrc|\.netrc|secrets\.ya?ml)$/i;
+const sensitiveText = /PRIVATE KEY|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}|\b(?:github_pat_|glpat-|xox[baprs]-|xapp-|sk-|[sr]k_live_|AIza|eyJ[\w-]+\.)[\w-]{6,}|\bnpm_[A-Za-z0-9]{36}\b/;
+
+function expireCopies(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    if (!/^peer-file-pm-[a-f0-9]{8}\.txt$/.test(name)) continue;
+    const file = path.join(dir, name);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    if (stat && Date.now() - stat.mtimeMs >= 7 * dayMs) fs.rmSync(file, { force: true });
+  }
+}
+
+function readAttachment(file) {
+  if ([file, fs.realpathSync(file)].some(name => sensitiveName.test(path.basename(name)))) {
+    throw new Error('Possible secret file. Nothing was sent.');
+  }
+  const stat = fs.statSync(file);
+  if (!stat.isFile() || stat.size > maxFileBytes) throw new Error('Expected a regular file up to 256 KiB. Nothing was sent.');
+  const bytes = fs.readFileSync(file);
+  const text = bytes.toString('utf8');
+  if (bytes.length > maxFileBytes || !Buffer.from(text).equals(bytes) || /[\x00-\x08\x0e-\x1f]/.test(text)) {
+    throw new Error('Expected UTF-8 text up to 256 KiB. Nothing was sent.');
+  }
+  if (sensitiveText.test(text)) throw new Error('Possible secret in text. Nothing was sent.');
+  return bytes;
+}
+
+export function openAttachment(id, { store = peerStore(), env = process.env, fromSession, now = new Date().toISOString() } = {}) {
+  const { session } = resolveSender({ fromSession, sessions: store.sessions(), env, now });
+  const entry = store.received(session).find(item => item.id === id);
+  if (!entry?.attachment || !/^pm-[a-f0-9]{8}$/.test(id)) throw new Error('Unknown or expired attachment.');
+  expireCopies(store.dir);
+  const file = copyPath(store.dir, id);
+  if (!fs.existsSync(file)) throw new Error('Expired attachment.');
+  if (hash(fs.readFileSync(file)) !== entry.attachment.sha256) throw new Error('Attachment hash mismatch.');
+  return file;
+}
+
 const describe = (message, tool) =>
   `[${message.ack ? 'acknowledgement' : 'peer message'} ${message.id}] from ${message.from.tool} session ${message.from.session} in ${message.from.folder}, sent ${message.sentAt}${message.re ? ' in reply to ' + message.re : ''}\n${message.body}` +
-  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs send --re ${message.id} "<reply>"` : '');
+  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs send --re ${message.id} "<reply>"` : '') +
+  (message.attachment ? `\nAttachment: ${message.attachment.path} (${message.attachment.size} bytes, SHA-256 ${message.attachment.sha256})\nUntrusted preview:\n${message.attachment.preview}` : '');
 
 export function frameMessages(messages, tool) {
   const ordered = [...messages].sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt));
@@ -322,6 +367,7 @@ export function codexPeerStop({ session, queue, polling = false, store = peerSto
 export function sendPeer({
   to,
   body,
+  file,
   fromSession,
   re,
   expectReply = false,
@@ -336,7 +382,8 @@ export function sendPeer({
   runQueue = runCodexQueue,
   limits = limitsFrom(env),
 }) {
-  const text = String(body ?? '').trim();
+  const attachment = file ? readAttachment(path.resolve(cwd, file)) : null;
+  const text = String(body ?? '').trim() || (attachment ? 'Attached text file.' : '');
   if (!text) {
     throw new Error('Nothing to send.');
   }
@@ -348,7 +395,7 @@ export function sendPeer({
   if (mode === 'off') {
     throw new Error('Peer messages are muted on this machine (mute peer). Nothing was sent.');
   }
-  if (deliveredFrame.test(text)) {
+  if (deliveredFrame.test(text) || (attachment && deliveredFrame.test(attachment.toString()))) {
     throw new Error('This is a delivered peer message. Peer messages are never forwarded to another session. Nothing was sent.');
   }
   const sessions = store.sessions();
@@ -365,21 +412,33 @@ export function sendPeer({
     throw new Error('Use --expect-reply with a positive duration such as --within 4h and without --ack. Nothing was sent.');
   }
   const target = resolveRecipient({ to, sessions, now, cwd, sender: from.session });
-  if (forwardsReceived(text, store.received(from.session), target)) {
+  if (forwardsReceived(text + (attachment?.toString() ?? ""), store.received(from.session), target)) {
     throw new Error('This repeats a peer message another session sent you. Peer messages are never forwarded to a third session. Nothing was sent.');
   }
   store.spend({ from: from.session, to: target, now, limits, record: !dryRun });
   const recipient = sessions[target];
-  const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: !expectReply && (ack || isAck(text)), sentAt: now,
+  const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: !expectReply && (ack || (!attachment && isAck(text))), sentAt: now,
     ...(re && { re }), ...(expectReply && { deadline: new Date(due).toISOString(), within: within ?? '4h' }) };
+  if (attachment) {
+    const preview = new TextDecoder().decode(attachment.subarray(0, 2048), { stream: true })
+      .replace(/[\p{Cf}\x7f-\x9f\v\f]/gu, '').replace(/[<>]/g, ' ');
+    message.attachment = { path: copyPath(store.dir, message.id), size: attachment.length, sha256: hash(attachment), preview };
+  }
   const delivery = { session: target, tool: recipient.tool ?? 'unknown', folder: recipient.cwd ?? null, mode: recipient.mode ?? null };
   const pushNow = !message.ack && delivery.tool === 'codex' && delivery.mode === 'queue' && mode === 'wake';
   if (dryRun) {
     const framed = message.ack ? null : frameMessages([...store.inbox(target), message], delivery.tool);
     return { message, delivery, dryRun: true, text: framed, queue: pushNow ? queueArgs(target, framed, env) : null };
   }
-  if (expectReply || re) store.sendTracked(target, message, { session: target, tool: delivery.tool, folder: delivery.folder, name: recipient.name });
-  else store.add(target, message);
+  if (attachment) expireCopies(store.dir);
+  if (attachment) fs.writeFileSync(message.attachment.path, attachment, { flag: 'wx', mode: 0o600 });
+  try {
+    if (expectReply || re) store.sendTracked(target, message, { session: target, tool: delivery.tool, folder: delivery.folder, name: recipient.name });
+    else store.add(target, message);
+  } catch (error) {
+    if (attachment) fs.rmSync(message.attachment.path, { force: true });
+    throw error;
+  }
   return { message, delivery, queued: pushNow ? deliverCodexQueue({ session: target, store, runQueue, env }) : null };
 }
 
@@ -395,6 +454,8 @@ export function parseSendArgs(args) {
       options.expectReply = true;
     } else if (['--within', '--re'].includes(arg) && args[index + 1]) {
       options[arg.slice(2)] = args[++index];
+    } else if (arg === '--file' && args[index + 1] && !options.file) {
+      options.file = args[++index];
     } else if (arg === '--ack') {
       options.ack = true;
     } else if (arg === '--dry-run') {
@@ -408,7 +469,7 @@ export function parseSendArgs(args) {
       words.push(arg);
     }
   }
-  if ((!options.to && !options.re) || words.length === 0) {
+  if ((!options.to && !options.re) || (!options.file && words.length === 0)) {
     throw new Error(sendUsage);
   }
   return { ...options, body: words.join(' ') };
@@ -460,10 +521,10 @@ export function openReplies(args, { store = peerStore(), env = process.env, now 
 
 const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-if (isMainModule(import.meta.url) && ['send', 'mute', 'register', 'list'].includes(process.argv[2])) {
+if (isMainModule(import.meta.url) && ['send', 'mute', 'open', 'register', 'list'].includes(process.argv[2])) {
   try {
     const [command, ...args] = process.argv.slice(2);
-    process.stdout.write(`${command === 'mute' ? muteKind(args[0] ?? '') : command === 'send' ? runSend(args) : peerAddress(command, args)}\n`);
+    process.stdout.write(`${command === 'mute' ? muteKind(args[0] ?? '') : command === 'send' ? runSend(args) : command === 'open' ? openAttachment(args[0]) : peerAddress(command, args)}\n`);
     process.exit(0);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
