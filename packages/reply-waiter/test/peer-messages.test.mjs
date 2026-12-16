@@ -390,3 +390,32 @@ test('overdue notices follow a name or a replacement in the same folder and tool
     assert.equal(store.takeReady('one',later).some(item => item.body.startsWith('no reply')), false);
   }
 });
+
+test('an unnamed restart inherits pending replies before and after the deadline', () => {
+  for (const delay of [60, 300]) {
+    const store = fixture({ one: { tool: 'codex', cwd: '/work' }, two: { tool: 'claude' }, sibling: { tool: 'codex', cwd: '/work' } });
+    send(store, { fromSession: 'one', to: 'two', body: 'build', expectReply: true });
+    const at = minutes(t0, delay);
+    registerPeerSession({ session: 'new', cwd: '/work', tool: 'codex', at, store });
+    registerPeerSession({ session: 'sibling', cwd: '/work', tool: 'codex', at: minutes(at, 1), store });
+    assert.equal(store.awaiting('new', at), true);
+    const later = minutes(t0, 301);
+    assert.deepEqual(store.takeReady('one', later), []);
+    assert.match(store.takeReady('new', later)[0].body, /no reply/);
+  }
+});
+
+test('the Codex watch worker queues an overdue notice with no pending threads', async () => {
+  const at = new Date(Date.now() - 120000).toISOString();
+  const store = fixture({ q: { tool: 'codex', mode: 'queue', at }, reviewer: { tool: 'claude', at } });
+  send(store, { fromSession: 'q', to: 'reviewer', now: at, body: 'check build', expectReply: true, within: '1m' });
+  const bin = path.join(store.dir, 'fake-codex');
+  const record = path.join(store.dir, 'args.json');
+  fs.writeFileSync(bin, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify(process.argv.slice(2)));\n`, { mode: 0o755 });
+  const env = { ...hookEnv(store), REPLY_WAITER_CODEX_MODE: 'queue', REPLY_WAITER_CODEX_BIN: bin };
+  const result = await runNode(codexHook, ['watch', 'q'], { env });
+  assert.equal(result.code, 0, result.stderr);
+  const args = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.deepEqual(args.slice(0, 4), ['queue', '--thread', 'q', '--message']);
+  assert.match(args[4], /no reply to pm-.*check build/);
+});

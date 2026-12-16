@@ -67,9 +67,11 @@ function senderFor(item, sessions, now) {
     const holder = Object.keys(sessions).find(id => sessions[id].name === item.name && isLive(sessions, id, now));
     if (holder) return holder;
   }
-  if (isLive(sessions, item.sender, now)) return item.sender;
+  const original = sessions[item.sender];
+  const cutoff = Date.parse(original?.seenAt ?? 0);
   const matching = Object.entries(sessions).filter(([id, entry]) =>
-    id !== item.recipient.session && entry.cwd === item.cwd && entry.tool === item.tool && isLive(sessions, id, now));
+    id !== item.recipient.session && (!original || Date.parse(entry.registeredAt ?? entry.seenAt) > cutoff) &&
+    entry.cwd === item.cwd && entry.tool === item.tool && isLive(sessions, id, now));
   return matching.sort((a,b) => Date.parse(b[1].seenAt) - Date.parse(a[1].seenAt))[0]?.[0] ?? item.sender;
 }
 
@@ -123,7 +125,11 @@ export function peerStore(dir = peerStateDir()) {
     }),
     sessions: () => readJsonFile(registryFile, {}),
     register: (session, fields) =>
-      locked(registryFile, () => writeJsonFile(registryFile, touchSession(readJsonFile(registryFile, {}), session, fields))),
+      locked(registryFile, () => {
+        const sessions = readJsonFile(registryFile, {});
+        const registeredAt = sessions[session]?.registeredAt ?? sessions[session]?.seenAt ?? fields.at;
+        writeJsonFile(registryFile, touchSession(sessions, session, { ...fields, registeredAt }));
+      }),
     bind: (name, session, now) => locked(registryFile, () => {
       const sessions = readJsonFile(registryFile, {});
       const current = sessions[session];
