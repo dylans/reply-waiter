@@ -99,7 +99,7 @@ flowchart TD
     C --> R
     B --> R
     R --> S["GitHub and GitLab<br/>Review CI and holds<br/>Cancellations<br/>Optional auto-rerun<br/>Commit summaries<br/>Readiness notices"]
-    R --> H["Host-only features<br/>GitHub review tabs<br/>GitLab issues<br/>Amadan assignments<br/>and handoffs"]
+    R --> H["Host-only features<br/>GitHub review tabs, threads<br/>and merge queue timeline<br/>GitLab issues<br/>Amadan assignments, handoffs,<br/>landings and dependencies"]
     S --> W["Update watcher state<br/>and route notices"]
     H --> W
     W -->|Current session| D["Wake now"]

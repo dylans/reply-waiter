@@ -582,7 +582,7 @@ Then copy `granola-watcher.mjs` with the same files as the Sentry watcher (below
 
 ## Peer messages: sessions on one machine talk to each other
 
-Claude Code and Codex sessions on the same machine can send each other messages. We use this daily in both directions with Codex in [queue mode](#queue-mode-opt-in).
+Claude Code and Codex sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions with Codex in [queue mode](#queue-mode-opt-in).
 
 Run `reply-waiter register build` in the receiving session. From another session, run `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use `reply-waiter register build --from-session <id>` to select the caller explicitly.
 
@@ -817,6 +817,7 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 - Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
 - Codex still needs a live check of default `block` delivery and of the tool input and response fields for a real comment thread.
+- The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
 
 ## License
 
