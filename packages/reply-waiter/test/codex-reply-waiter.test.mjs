@@ -330,3 +330,21 @@ test('eight workers started at once for one chat leave exactly one owner', async
   );
   assert.equal(claims.filter(claim => claim === 'true').length, 1);
 });
+
+test('Codex queues the first answer and its correction together exactly once', async () => {
+  freshState();
+  addPending('s1', thread('c1'));
+  const queue = recordingQueue([]);
+  const found = await nextReply({
+    threads: readPending('s1'),
+    credentialFor: () => 'key',
+    fetchReplies: async () => [reply('correction', '2026-12-01T10:02:00Z', 'Lee'), reply('yes', '2026-12-01T10:01:00Z')],
+    agentCommentIds: () => [],
+    deadline: Number.MAX_SAFE_INTEGER,
+  });
+  const delivery = { ...found, sessionId: 's1', runQueue: queue.runQueue };
+  assert.equal(deliverReply(delivery), 'accepted');
+  assert.equal(deliverReply(delivery), 'already-sent');
+  assert.equal(queue.calls.length, 1);
+  assert.match(queue.calls[0][4], /Sam replied.*reply yes.*Lee replied.*reply correction/s);
+});

@@ -596,3 +596,18 @@ test('GitLab baselines cancellations and keeps the notice signature across a fai
   assert.deepEqual(errors, [['cancelled:1@' + sha, 'unavailable']]);
   assert.deepEqual((await gitlab(failed.state)).events, []);
 });
+
+test('approval waits have a check link and never count as failures, active siblings or retry candidates', async t => {
+  const { github, posts, addJob, checks } = retryFixture(t);
+  addJob(11, 'Unit Tests', 'action_required');
+  addJob(12, 'Unit Tests', 'cancelled');
+  const blocked = await github({}, { autoRerun });
+  const text = githubWake(blocked, {});
+  assert.match(text, /waiting for maintainer approval.*Unit Tests.*https:\/\/github.com\/example\/app\/actions\/runs\/10\/job\/11/);
+  assert.doesNotMatch(text, /failing checks|cancelled duplicate|requested rerun|all checks passed/);
+  assert.deepEqual(posts, []);
+  assert.deepEqual((await github(blocked.state, { autoRerun })).attention, []);
+  checks[0].conclusion = 'success';
+  const done = await github(blocked.state, { flagCancelledRuns: false });
+  assert.match(githubWake(done, {}), /all checks passed/);
+});

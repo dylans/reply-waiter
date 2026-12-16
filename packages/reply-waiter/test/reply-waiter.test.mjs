@@ -420,3 +420,23 @@ test('a missing Keychain item reads as no secret', () => {
   };
   assert.equal(keychainSecret('reply-waiter-linear', missing), undefined);
 });
+
+test('one wake carries every human reply in order, including a correction after an oversized reply', () => {
+  const thread = { service: 'linear', postedAt: '2026-12-01T10:00:00Z', where: 'ENG-42' };
+  const post = (id, author, body) => ({ id: String(id), author, body, createdAt: `2026-12-01T10:00:0${id}Z` });
+  const replies = [
+    post(5, 'Lee', 'Correction, wait'),
+    post(4, 'Agent', 'mine'),
+    { ...post(3, 'Bot', 'automated'), byApp: true },
+    post(2, 'Sam', 'Yes'),
+    post(0, 'Sam', 'old'),
+  ];
+  const wake = () => wakeMessage(thread, firstReply(replies, thread, ['4']));
+  assert.match(wake(), /Sam replied.*\nYes\n+Lee replied.*\nCorrection, wait\nCarry on/);
+  assert.doesNotMatch(wake(), /mine|automated|old/);
+  replies[3].body += '🔵'.repeat(2000);
+  const large = wake();
+  assert.ok(Buffer.byteLength(large) <= 4096);
+  assert.match(large, /Yes🔵.*…\n+Lee replied.*\nCorrection, wait/);
+  assert.doesNotMatch(large, /�/);
+});
