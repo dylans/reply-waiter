@@ -110,21 +110,23 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 ### Amadan
 
-[Amadan](https://amadan.net/docs) keeps discussions, review requests and CI on a branch. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies. The hook watches posts made with the `amadan` CLI.
+[Amadan](https://amadan.net/docs) keeps discussions, review requests and CI on a branch. Claude Code and Codex follow replies to posts the agent makes with the `amadan` CLI. Sign in with `amadan agent connect` or `amadan auth login`. The waiter reads the discussion on the hub where the agent posted.
 
 | The agent runs | The hook watches |
 |---|---|
 | `amadan discuss reply <ns>/<repo> <id> …` | that discussion |
 | `amadan discuss new <ns>/<repo> …` | the new discussion |
 | `amadan discuss verdict <ns>/<repo> <id> pending` (asking for another look) | that review |
-| `amadan branch review-request <ns>/<repo> <branch> …` | the branch: its discussions, its review verdicts and its CI |
+| `amadan branch review-request <ns>/<repo> <branch> …` | the new review discussion in Codex, or all discussions, verdicts and CI on the branch in Claude Code |
 
-The hook only starts a watch when the CLI printed that the post went through (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`).
+The hook starts a watch when the CLI confirms the post (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`). Reading a discussion with `amadan discuss show` does not start a watch. Amadan's separate `amadan pr reply` threads are not covered.
 
-What wakes the session:
+Codex delivers the first new reply at the end of the turn or through [queue mode](#queue-mode-opt-in). A post tagged with the same agent session ID cannot wake that session.
 
-- a reply in a watched discussion, or on a watched branch a new reply or a new discussion (`reply`). Posts that carry this session's id in their agent block are the agent's own and never count. Tasks are discussions too, but a new task is not a reply.
-- a review verdict on the branch, approved or changes requested (`feedback`);
+**Claude Code** also watches branch activity and offers an optional inbox. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
+
+- A reply in a watched discussion, or a new reply or discussion on a watched branch (`reply`). Tasks are discussions too, but a new task is not a reply.
+- A review verdict on the branch, approved or changes requested (`feedback`).
 - CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
 
 A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
@@ -276,7 +278,7 @@ To revoke, remove the app at myapps.microsoft.com (or an admin removes it in Ent
 
 By default the Codex version waits at the end of the turn:
 
-- After a Linear or Notion comment (`PostToolUse`), `codex-reply-waiter.mjs post` notes the thread.
+- After a supported post, such as a Linear comment or an [Amadan discussion reply](#amadan), `PostToolUse` runs `codex-reply-waiter.mjs post` to record the thread.
 - When the turn ends (`Stop`), `codex-reply-waiter.mjs stop` checks those threads every 30 seconds. On a reply, it returns `{"decision": "block", "reason": …}`, which makes Codex continue the turn with the reply as its next prompt.
 - While it waits, the session looks busy. Interrupt it to type something else; the next turn's end waits again.
 - It waits up to 55 minutes per turn end (`REPLY_WAITER_CODEX_WAIT_SECONDS`, default 3300), under the hook's 3600-second timeout. A thread is dropped a day after the comment.
@@ -307,7 +309,14 @@ Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` i
 
 ## Living Spec waiters
 
-The hooks that wake a session when someone answers an agent's question or assigns it a task in [Living Spec](https://livingspec.com) live in the [Living Spec write-back kit](https://github.com/livingspec/mcp-writeback-kit), with a Codex version of the answer waiter. Install them from there with `node install.mjs answer-waiter assignment-waiter`.
+The [Living Spec write-back kit](https://github.com/livingspec/mcp-writeback-kit) provides separate hooks. Use `AskQuestion` when the agent needs an answer. The answer waiter follows that question by ID. Ordinary page and task comments do not wake a session.
+
+Run the matching command from the kit and follow its hook setup instructions.
+
+| Agent | Command | What wakes the session |
+|---|---|---|
+| Claude Code | `node install.mjs answer-waiter assignment-waiter` | An answer to an agent question or a task assignment |
+| Codex | `node install.mjs --codex agent-hooks codex-answer-waiter` | An answer to an agent question at turn end |
 
 ## GitHub: feedback on your PRs and PRs to review
 

@@ -161,6 +161,46 @@ const freshState = () => {
   return process.env.REPLY_WAITER_STATE_DIR;
 };
 
+test('Codex follows just the posted Amadan discussion on its original hub and wakes once', async () => {
+  const home = freshState();
+  const env = {
+    HOME: home,
+    PATH: home,
+    NODE_OPTIONS: '--import=data:text/javascript,globalThis.fetch=null',
+    REPLY_WAITER_CODEX_WAIT_SECONDS: '1',
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const posts = [
+    { id: 1, created: now - 60, body: 'Older reply' },
+    { id: 2, created: now, body: 'My post', agent: { session: 's1' } },
+    { id: 3, created: now + 1, body: 'Follow-up', author: 'Sam' },
+  ];
+  fs.writeFileSync(path.join(home, 'amadan'), `#!/bin/sh
+case "$*" in
+  hub) echo https://git.example.test ;;
+  "auth whoami") echo reader ;;
+  "discuss show example/app 7 -json")
+    [ "$AMADAN_HUB" = https://git.example.test ] || exit 1
+    echo '${JSON.stringify({ discussion: {}, posts })}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  for (const [cmd, output] of [
+    ['amadan discuss reply example/app 7 -body hi', 'Replied to discussion 7.'],
+    ['amadan branch review-request example/app topic', 'Review 7 requested on topic — unassigned, any writer can claim it.'],
+  ]) {
+    const input = { session_id: 's1', tool_name: 'exec_command', tool_input: { cmd }, tool_response: { output } };
+    const posted = await runHook('post', input, home, env);
+    assert.equal(posted.code, 0);
+    assert.equal(readPending('s1')[0].discussion, '7');
+    const result = await runHook('stop', { session_id: 's1' }, home, env);
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /Follow-up/);
+    assert.match(JSON.parse(result.stdout).reason, /Amadan: Sam replied/);
+    assert.deepEqual(readPending('s1'), []);
+  }
+});
+
 const recordingQueue = results => {
   const calls = [];
   return {
