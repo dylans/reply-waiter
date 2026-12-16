@@ -1,11 +1,9 @@
 import { finishedChecks, recentRelease } from './review-claims.mjs';
 import { claimGate, followingClaim } from './review-poll.mjs';
 
-export const id = 'reviewCI';
-export const setting = 'watchReviewCI';
-export const requires = ['reviewEvidence', 'checks', 'request', 'reactions'];
+export const reviewCI = { setting: 'watchReviewCI', requires: ['reviewEvidence', 'checks', 'request', 'reactions'], poll };
 
-export async function poll({ evidence, me, now, claimHours, previous = {} }) {
+async function poll({ evidence, me, now, claimHours, previous = {} }) {
   const { sha, ref, target, reviewing, approvedSince, checks, currentHead } = evidence;
   const gitlab = target.service === 'gitlab';
   const reviewCI = previous.reviewCI ?? [];

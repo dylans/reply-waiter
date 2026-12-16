@@ -9,13 +9,13 @@ import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'peer-messages.mjs'];
+export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
 
-export const usage = 'usage: reply-waiter install [--codex] [--dir <path>] [--dry-run]';
+const usage = 'usage: reply-waiter install [--codex] [--dir <path>] [--dry-run]';
 
 export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
 
-export const engineFiles = (from = packageDir) =>
+const engineFiles = (from = packageDir) =>
   fs
     .readdirSync(path.join(from, 'wake-engine'))
     .filter(name => name.endsWith('.mjs'))
@@ -77,7 +77,7 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
   return { ...result, target, created: false };
 }
 
-export function installReport({ dir, files, copied, settings, target, created }) {
+function installReport({ dir, files, copied, settings, target, created }) {
   const lines = [`${copied ? 'Copied' : 'Would copy'} to ${dir}:`, ...files.map(file => `  ${file}`), ''];
   if (!target) {
     lines.push('Merge the hooks below into ~/.claude/settings.json yourself, then restart Claude Code. This installer never edits your settings.', settings);
@@ -90,7 +90,7 @@ export function installReport({ dir, files, copied, settings, target, created })
   return lines.join('\n');
 }
 
-export const githubUser = (file = process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json')) => {
+const githubUser = (file = process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json')) => {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8')).ghUser ?? null;
   } catch {

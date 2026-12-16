@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 
 export const graphUrl = 'https://graph.microsoft.com/v1.0';
 export const microsoftKeychainItem = 'reply-waiter-microsoft';
-export const microsoftCredentialEnv = 'MICROSOFT_REPLY_WAITER';
+const microsoftCredentialEnv = 'MICROSOFT_REPLY_WAITER';
 export const microsoftScopes = ['offline_access', 'User.Read', 'ChannelMessage.Read.All', 'Chat.Read', 'Mail.ReadBasic'];
 export const defaultTenant = 'organizations';
 
@@ -104,7 +104,7 @@ const outlookThread = ({ conversationId, messageId, subject }) => {
   };
 };
 
-export const graphRoute = text => {
+const graphRoute = text => {
   const match = graphRequest.exec(text ?? '');
   if (!match) {
     return null;
@@ -378,7 +378,7 @@ const stringsIn = (value, found = []) => {
   return found;
 };
 
-export const sharepointRoute = text => {
+const sharepointRoute = text => {
   const match = sharepointRest.exec(text ?? '');
   if (!match) {
     return null;
@@ -409,7 +409,7 @@ const sharepointThread = (route, response) => {
   };
 };
 
-export function sharepointPost({ tool, shell, command, args, response }) {
+function sharepointPost({ tool, shell, command, args, response }) {
   if (shell) {
     return curlPost.test(command) ? sharepointThread(sharepointRoute(command), response) : null;
   }
@@ -459,7 +459,7 @@ export async function sharepointReplies(thread, credential, fetchImpl = fetch) {
   }));
 }
 
-export const sharepointSignInNotice = host =>
+const sharepointSignInNotice = host =>
   [
     `reply-waiter: replies to your SharePoint comments on ${host} won't wake this session.`,
     `The Microsoft sign-in has no SharePoint access there. Add the SharePoint permission AllSites.Read to your Entra app, then run \`node microsoft-sign-in.mjs --sharepoint ${host}\` from the reply-waiter folder once.`,

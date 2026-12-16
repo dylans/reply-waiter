@@ -2,18 +2,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const commandSegments = command =>
+const commandSegments = command =>
   String(command ?? '')
     .split(/\n|&&|\|\||;|\|/)
     .map(segment => segment.trim())
     .filter(Boolean);
 
-export const wordsOf = segment =>
+const wordsOf = segment =>
   (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
 
 const launchers = new Set(['npx', 'pnpx', 'bunx', 'sudo', 'env', 'command', 'exec', 'time']);
 
-export const programWords = segment => {
+const programWords = segment => {
   const words = wordsOf(segment);
   while (words.length > 0 && (launchers.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]))) {
     words.shift();
@@ -24,7 +24,7 @@ export const programWords = segment => {
   return words;
 };
 
-export function flagValue(words, names) {
+function flagValue(words, names) {
   for (let index = 0; index < words.length; index += 1) {
     for (const name of names) {
       if (words[index] === name && index + 1 < words.length) {
@@ -38,9 +38,9 @@ export function flagValue(words, names) {
   return null;
 }
 
-export const hasFlag = (words, names) => words.some(word => names.includes(word) || names.some(name => name.startsWith('--') && word.startsWith(`${name}=`)));
+const hasFlag = (words, names) => words.some(word => names.includes(word) || names.some(name => name.startsWith('--') && word.startsWith(`${name}=`)));
 
-export function positionals(words, valueFlags = []) {
+function positionals(words, valueFlags = []) {
   const found = [];
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index];
@@ -223,7 +223,7 @@ function netlifyDeploy(words, { output }) {
   return [{ type: 'netlify', deployment, environment: hasFlag(words, ['--prod', '-p']) ? 'production' : 'draft' }];
 }
 
-export const readTextFile = file => {
+const readTextFile = file => {
   try {
     return fs.readFileSync(file, 'utf8');
   } catch {

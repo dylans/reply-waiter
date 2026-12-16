@@ -1,55 +1,33 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { stateDir, configPath } from './watcher-runtime.mjs';
+import { commandOf, shellTools } from './hook-input.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
 import {
-  KubectlProblem,
-  SetupProblem,
-  checkDeploy,
-  commandOnlyProviders,
-  gitlabBase,
-  makeCli,
-  makeGhJson,
-  makeKubectl,
-  needsSha,
-  providerNames,
-  shortSha,
-  signedInCli,
+  KubectlProblem, SetupProblem, checkDeploy, commandOnlyProviders, gitlabBase, makeCli, makeGhJson,
+  makeKubectl, needsSha, providerNames, shortSha, signedInCli,
 } from './deploy-providers.mjs';
-import { digestLines, modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { digestLines, modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
 import {
-  claimLock,
-  exitWhenCodeChanges,
-  isMainModule,
-  mailbox,
-  readHookInput,
-  readJsonFile,
-  releaseLock,
-  safeName,
-  stateFiles,
-  unreadAfterMs,
-  wakeSession,
+  claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock, safeName,
+  stateFiles, unreadAfterMs, wakeSession,
 } from './wake-engine/index.mjs';
 
-export const giveUpAfterMs = 2 * 60 * 60 * 1000;
+const giveUpAfterMs = 2 * 60 * 60 * 1000;
 const defaultPollSeconds = 60;
 const waiterEveryMs = 15 * 1000;
 const defaultBranches = ['main', 'master'];
-const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
-
-const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-
-const configPath = () =>
-  process.env.REPLY_WAITER_DEPLOY_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'deploy.json');
 
 const expandHome = (file, home) => (file?.startsWith('~/') ? path.join(home, file.slice(2)) : file);
 
-export function readConfig(file = configPath(), home = os.homedir()) {
+export function readConfig(file = configPath('deploy'), home = os.homedir()) {
   const config = readJsonFile(file, null) ?? {};
   const targets = (config.targets ?? [])
     .filter(target => target && providerNames[target.provider])
@@ -100,7 +78,7 @@ export function deployCredential(provider, target = {}, { env = process.env, rea
   return env[item.env] || readKeychain(item.keychain) || (item.cli ? signedInCli : undefined);
 }
 
-export const rememberedCredentials = (credentialFor = deployCredential) => {
+const rememberedCredentials = (credentialFor = deployCredential) => {
   const known = new Map();
   return (provider, target = {}) => {
     const key = `${provider} ${target.host ?? ''}`;
@@ -122,7 +100,7 @@ const credentialHelp = {
   'cloudflare-workers': 'run `wrangler login`, set CLOUDFLARE_API_TOKEN, or save a Cloudflare API token in Keychain as reply-waiter-cloudflare',
 };
 
-export const missingCredentialNotice = provider =>
+const missingCredentialNotice = provider =>
   [
     `reply-waiter: ${providerNames[provider]} deploys won't wake this session.`,
     `To change that, ${credentialHelp[provider]}, then start a new session.`,
@@ -216,20 +194,6 @@ export function watchesFor(requests, { config, session, now, credentialFor = rem
 
 const outputOf = response =>
   typeof response === 'string' ? response : [response?.stdout, response?.stderr, response?.output].filter(value => typeof value === 'string').join('\n');
-
-const commandOf = input => {
-  const args = typeof input.tool_input === 'string' ? readJson(input.tool_input) : (input.tool_input ?? {});
-  const command = args?.command ?? args?.cmd;
-  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
-};
-
-const readJson = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
-};
 
 export function watchesFromInput(input, { config, git = gitTools(), credentialFor, now = Date.now() }) {
   if (!shellTools.test(input.tool_name ?? '')) {
@@ -390,7 +354,7 @@ export function deployMode(profile, outcome) {
   return outcome === 'failed' && chosen !== 'off' ? 'wake' : chosen;
 }
 
-export const deployLine = event => {
+const deployLine = event => {
   if (event.outcome === 'notice') {
     return `- ${event.detail}`;
   }
@@ -399,7 +363,7 @@ export const deployLine = event => {
   return `- ${event.environment ? `${event.environment} ` : ''}deploy of ${event.ref} ${verb}${event.detail && event.outcome !== 'gave-up' ? `: ${event.detail}` : ''} (${where})`;
 };
 
-export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/deploy-watcher.mjs mute deploy. Failed deploys still wake unless deploy is off.';
+const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/deploy-watcher.mjs mute deploy. Failed deploys still wake unless deploy is off.';
 
 export function wakeMessage(events, profile = null) {
   if (events.length === 0) {
@@ -442,8 +406,6 @@ const takeOwn = (store, session, now, waitMs = unreadAfterMs) => [
   ...(store.box.take('pending', session)?.deploys ?? []),
   ...store.box.takeDue('batch', session, { now, waitMs }).deploys,
 ];
-
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function runWatcher({ session, store, profile = null, tools, pollMs = defaultPollSeconds * 1000, pid = process.pid, clock = Date.now, pause = pauseFor, waitEveryMs = waiterEveryMs }) {
   const at = () => new Date(clock()).toISOString();
@@ -507,15 +469,7 @@ export async function runWatcher({ session, store, profile = null, tools, pollMs
 
 const runsAsScript = isMainModule(import.meta.url);
 
-if (runsAsScript && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (runsAsScript && process.argv[2] === 'mute') runMute();
 
 if (runsAsScript && process.argv[2] === 'digest') {
   const lines = digestLines(stateDir());

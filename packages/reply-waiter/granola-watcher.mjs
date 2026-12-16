@@ -1,48 +1,21 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
+import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { insideFolder, sessionFor } from './sentry-watcher.mjs';
 import {
-  claimLock,
-  exitWhenCodeChanges,
-  isMainModule,
-  mailbox,
-  readHookInput,
-  readJsonFile,
-  releaseLock,
-  safeName,
-  stateFiles,
-  touchSession,
-  unreadAfterMs,
-  wakeSession,
-  writeJsonFile,
+  claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock,
+  insideFolder, sessionFor, stateFiles, touchSession, unreadAfterMs, wakeSession, writeJsonFile,
 } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
-const giveUpAfterMs = 24 * 60 * 60 * 1000;
-
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const stateDir = () =>
-  process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-
-const configPath = () =>
-  process.env.REPLY_WAITER_GRANOLA_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'granola.json');
 
 const lowered = list => (Array.isArray(list) ? list.map(item => String(item).toLowerCase()).filter(Boolean) : []);
-
-const expandHome = (folder, home = os.homedir()) => (folder?.startsWith('~/') ? path.join(home, folder.slice(2)) : folder);
 
 const filterOf = (entry, home) => ({
   folder: typeof entry.folder === 'string' && entry.folder ? path.resolve(expandHome(entry.folder, home)) : null,
@@ -53,8 +26,8 @@ const filterOf = (entry, home) => ({
 
 const hasTerms = filter => filter.titles.length + filter.people.length + filter.keywords.length > 0;
 
-export function readConfig(file = configPath(), home = os.homedir()) {
-  const config = fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null;
+export function readConfig(file = configPath('granola'), home = os.homedir()) {
+  const config = readJsonFile(file);
   if (!config) {
     return null;
   }
@@ -106,7 +79,7 @@ const granolaGet = async (url, key, fetchImpl) => {
   return response.json();
 };
 
-export async function newNotes({ key, since, seen, fetchImpl = fetch }) {
+async function newNotes({ key, since, seen, fetchImpl = fetch }) {
   const summaries = [];
   let cursor = null;
   do {
@@ -139,7 +112,7 @@ export function wakeMessage(matches) {
 
 const stateFile = () => path.join(stateDir(), 'granola-watcher.json');
 
-const readState = () => parsed(fs.existsSync(stateFile()) ? fs.readFileSync(stateFile(), 'utf8') : '') ?? {};
+const readState = () => readJsonFile(stateFile(), {});
 
 const writeState = state => {
   fs.mkdirSync(stateDir(), { recursive: true });
@@ -224,17 +197,7 @@ export function wakeWithHint(matches, profile) {
   return message && profile ? `${message}\n${muteHint}` : message;
 }
 
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url)) {
   const reporter = errorReporter({ hook: 'granola-watcher' });
@@ -257,23 +220,7 @@ if (isMainModule(import.meta.url)) {
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
   if (!claimLock(lock)) {
-    const own = path.join(stateDir(), `granola-session-${safeName(session)}.lock`);
-    if (!claimLock(own)) {
-      process.exit(0);
-    }
-    try {
-      const giveUpAt = Date.now() + giveUpAfterMs;
-      while (Date.now() < giveUpAt) {
-        const share = store.pending.take('pending', session);
-        if (share) {
-          releaseLock(own);
-          wakeSession(wakeWithHint(share.notes, profile));
-        }
-        await pauseFor(15 * 1000);
-      }
-    } finally {
-      releaseLock(own);
-    }
+    await waitForPending('granola', session, store.pending, share => wakeWithHint(share.notes, profile));
     process.exit(0);
   }
   try {

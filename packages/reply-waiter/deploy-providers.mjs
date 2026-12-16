@@ -112,7 +112,7 @@ const readyCondition = resource => (resource?.status?.conditions ?? []).find(con
 
 const stillWorking = new Set(['Progressing', 'ProgressingWithRetry', 'DependencyNotReady', 'Reconciling']);
 
-export const fluxSnapshot = resource => {
+const fluxSnapshot = resource => {
   const ready = readyCondition(resource);
   return {
     ready: ready?.status ?? 'Unknown',
@@ -182,12 +182,12 @@ export function kargoStatus(promotion) {
   return pending;
 }
 
-export const fluxKinds = {
+const fluxKinds = {
   kustomization: 'kustomizations.kustomize.toolkit.fluxcd.io',
   helmrelease: 'helmreleases.helm.toolkit.fluxcd.io',
 };
 
-export const kargoPromotions = 'promotions.kargo.akuity.io';
+const kargoPromotions = 'promotions.kargo.akuity.io';
 
 export const clusterArgs = target => [
   ...(target.kubeconfig ? ['--kubeconfig', target.kubeconfig] : []),
@@ -377,7 +377,7 @@ const newestSince = (items, createdOf, since) =>
 
 const tokenEnv = (name, credential) => (credential && credential !== signedInCli ? { [name]: credential } : {});
 
-export function chooseFlyRelease(releases, since) {
+function chooseFlyRelease(releases, since) {
   return newestSince(releases, release => release.CreatedAt, since);
 }
 
@@ -504,7 +504,7 @@ async function railwayCheck(watch, tools) {
   return railwayStatus(chosen);
 }
 
-export function chooseWorkerDeployment(deployments, since) {
+function chooseWorkerDeployment(deployments, since) {
   return newestSince(deployments, deployment => deployment.created_on, since);
 }
 

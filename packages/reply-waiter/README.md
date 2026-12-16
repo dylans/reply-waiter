@@ -742,9 +742,12 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 
 ## Checking it
 
+`review-features.mjs` registers shared and host-specific handlers. A handler declares its required adapter capabilities and any opt-in setting. Its `poll` function returns notices and state changes. The watcher applies those changes in order. Add each new runtime module to both `cli.mjs` and the `files` list in `package.json` so copied hooks work outside the checkout.
+
 Edit watcher settings in `scripts/watcher-schema.mjs`. From `packages/reply-waiter`, run `node scripts/watcher-config.mjs` to regenerate defaults, examples and the table. Use `--check` to detect drift without writing.
 
 - `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
+- `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The separately published wake engine has its own public API.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
 

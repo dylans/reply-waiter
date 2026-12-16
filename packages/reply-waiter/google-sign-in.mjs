@@ -11,7 +11,7 @@ const scopes = [
   driveScope,
 ];
 
-export function clientFrom(file) {
+function clientFrom(file) {
   const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
   const client = parsed.installed ?? parsed.web ?? parsed;
   if (!client.client_id || !client.client_secret) {

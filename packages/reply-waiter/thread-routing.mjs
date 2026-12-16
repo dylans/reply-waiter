@@ -12,7 +12,6 @@ import {
   unreadAfterMs,
 } from './wake-engine/index.mjs';
 
-export const handoverLimitMs = claimIdleMs;
 
 export function threadStore(dir) {
   const json = stateFiles({ dir, pattern: '{kind}-{id}.json' });
@@ -89,7 +88,7 @@ const snippet = text => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
-export function takeOverdue(store, { session, now, waitMs = unreadAfterMs, limitMs = handoverLimitMs }) {
+export function takeOverdue(store, { session, now, waitMs = unreadAfterMs, limitMs = claimIdleMs }) {
   const seenBy = target => ({ [target]: { seenAt: store.json.readSince(target, 0, 'seen') } });
   const taken = store.box.takeUnread({
     kinds: ['thread-pending', 'thread-batch'],

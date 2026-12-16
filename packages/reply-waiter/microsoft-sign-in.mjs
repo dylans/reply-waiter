@@ -6,7 +6,7 @@ import path from 'node:path';
 import { isMainModule } from './wake-engine/index.mjs';
 import { defaultTenant, graphUrl, loginUrl, microsoftKeychainItem, microsoftScopes, sharepointScope } from './microsoft-graph.mjs';
 
-export const microsoftConfigPath = (env = process.env) =>
+const microsoftConfigPath = (env = process.env) =>
   env.REPLY_WAITER_MICROSOFT_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'microsoft.json');
 
 const readConfigFile = file => {
@@ -89,7 +89,7 @@ export async function waitForSignIn(client, device, { fetchImpl = fetch, pause =
   throw new Error('The sign-in code expired before it was used. Run this again.');
 }
 
-export async function signedInAs(accessToken, fetchImpl = fetch) {
+async function signedInAs(accessToken, fetchImpl = fetch) {
   const response = await fetchImpl(`${graphUrl}/me?$select=mail,userPrincipalName`, {
     headers: { authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.timeout(30 * 1000),

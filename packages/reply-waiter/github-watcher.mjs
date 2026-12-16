@@ -1,58 +1,31 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline/promises';
+import { stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
-import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, releaseLock, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
-import { digestLines, modeFor, muteKind, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
+import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
-  applyClaim,
-  emptyShare,
-  expireClaims,
-  isEmptyShare,
-  mergeShares,
-  movedNotice,
-  pullKey,
-  recordToolUse,
-  routeResult,
-  routingStore,
-  activeBound,
-  bindPull,
-  holdBound,
-  holdClaimed,
-  splitBatched,
-  touchSession,
-  unbindPull,
-  unreadAfterMs,
+  applyClaim, emptyShare, expireClaims, isEmptyShare, mergeShares, movedNotice, pullKey, recordToolUse,
+  routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
+  unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
 import { githubAdapter, login } from './github-adapter.mjs';
-export { readinessQuery, reviewThreadsQuery } from './github-adapter.mjs';
+import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
-const giveUpAfterMs = 24 * 60 * 60 * 1000;
+export { reviewTabNotifier };
 
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const stateDir = () =>
-  process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
-
-const configPath = () =>
-  process.env.REPLY_WAITER_GITHUB_CONFIG ?? path.join(os.homedir(), '.config', 'reply-waiter', 'github.json');
-
-export function readConfig(file = configPath(), profile = null) {
-  const config = (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? {};
+export function readConfig(file = configPath('github'), profile = null) {
+  const config = readJsonFile(file, {});
   const repos = Array.isArray(config.repos) && config.repos.length > 0 ? config.repos : (profile?.repos ?? [...defaults.repos]);
   if (repos.length === 0) {
     return null;
@@ -116,25 +89,13 @@ export function makeGh(config, run = execFileSync) {
   return api;
 }
 
-export function reviewThreadChanges(threads, seen) {
-  const changes = [];
-  const next = {};
-  for (const thread of threads) {
-    next[thread.id] = thread.isResolved;
-    if (thread.id in seen && seen[thread.id] !== thread.isResolved) {
-      changes.push(`a review thread on ${thread.path ?? 'the pull request'} was ${thread.isResolved ? 'resolved' : 'unresolved'}`);
-    }
-  }
-  return { changes, next };
-}
-
-export function checksTurnedGreen(runs, head, seen) {
+function checksTurnedGreen(runs, head, seen) {
   const failing = runs.some(run => failingConclusions.includes(run.conclusion));
   const pending = runs.some(run => run.conclusion == null);
   return turnedGreen(seen, { head, failing, pending, passed: runs.length > 0 && !failing && !pending });
 }
 
-export function editsOnSameHead(pull, seen) {
+function editsOnSameHead(pull, seen) {
   const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', body: pull.body ?? '' };
   if (!seen || seen.head !== now.head) {
     return { changes: [], next: now };
@@ -201,26 +162,6 @@ export function summarizeFeedback(items) {
     .join('; ');
 }
 
-const eventReason = event => {
-  if (event.event === 'review_dismissed') {
-    const message = headlineOf(event.dismissed_review?.dismissal_message);
-    const what = event.dismissed_review?.state === 'APPROVED' ? 'an approval' : 'a review';
-    return `${what} was dismissed${message ? ` (${message})` : ''}`;
-  }
-  if (event.event === 'removed_from_merge_queue') {
-    return 'removed from the merge queue';
-  }
-  return null;
-};
-
-export function timelineReasons(events, since) {
-  return events
-    .filter(event => (event.created_at ?? '') > since)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at))
-    .map(event => ({ at: event.created_at, reason: eventReason(event), ...(event.event === 'removed_from_merge_queue' ? { removal: event } : {}) }))
-    .filter(entry => entry.reason);
-}
-
 export function newCommitsReason(rangeCommits, ownCommits, base) {
   return describeChanges(rangeCommits, ownCommits, base).reason;
 }
@@ -282,27 +223,24 @@ let stateName = 'github-watcher';
 
 const handledFile = () => path.join(stateDir(), 'github-handled.json');
 
-export function readHandled(file = handledFile()) {
-  return (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? {};
-}
+const readHandled = (file = handledFile()) => readJsonFile(file, {});
 
-export function markHandled(key, sha, file = handledFile()) {
+function markHandled(key, sha, file = handledFile()) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ ...readHandled(file), [key]: sha }, null, 2));
 }
 
 const stateFile = () => path.join(stateDir(), `${stateName}.json`);
 
-export function readState(file = stateFile()) {
-  return (fs.existsSync(file) ? parsed(fs.readFileSync(file, 'utf8')) : null) ?? { feedbackSeen: {}, announcedHeads: {} };
-}
+const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedHeads: {} });
 
-const writeState = (state, file = stateFile()) => {
+const writeState = state => {
+  const file = stateFile();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(state, null, 2));
 };
 
-export function explainReview(target, { profile = readProfile(), config = readConfig(configPath(), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
+export function explainReview(target, { profile = readProfile(), config = readConfig(configPath('github'), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:changes|files)?)?$/.exec(target);
   if (!match) throw new Error('Expected a GitHub pull request URL');
   const repo = config?.repos.find(item => item.toLowerCase() === match[1].toLowerCase());
@@ -382,7 +320,7 @@ const reviewClaims = (host, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
-const featureFields = { ciClaim: 'ciClaims', reviewCI: 'reviewCI', pendingHead: 'waitingCI', cancellations: 'cancellations', reviewHold: 'reviewHolds', readiness: 'readiness' };
+const featureFields = { ciClaim: 'ciClaims', pendingHead: 'waitingCI', reviewHold: 'reviewHolds' };
 
 export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
@@ -419,7 +357,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
   for (const repo of config.repos) {
     const host = githubAdapter(gh, repo);
-    const features = reviewFeatures(host, config);
+    const features = reviewFeatures(host, config, 'github');
     const pulls = host.openRequests();
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
@@ -430,11 +368,13 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           cancellations: nextState.cancellations?.[key], reviewHold: prior?.reviewer, commentHead: prior?.sha, readiness: nextState.readiness?.[key],
         };
         const result = await features[id]({
-          evidence, key, me, now: now(), previous, config, claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers, ...options,
+          host, pull, reporter, evidence, key, me, now: now(), previous, config,
+          claimHours: config.reviewClaimHours, ignoreReviewers: config.ignoreReviewers, ...options,
         });
         const { state: patch = {}, error, notices } = result;
         if (error) await reporter?.reportOnce(`${errorKey}:${key}@${evidence.sha}`, error, { service: 'github' });
-        for (const [field, value] of Object.entries(patch)) nextState[featureFields[field]][key] = value;
+        for (const [field, value] of Object.entries(patch)) nextState[featureFields[field] ?? field][key] = value;
+        for (const update of result.updates ?? []) updates.push({ repo, pull, ...update });
         if (notices) attention.push({ repo, pull, reasons: notices });
         return result;
       };
@@ -451,20 +391,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
           feedback.push({ repo, pull, items: fresh });
         }
-        const events = timelineReasons(host.timeline(pull.number), nextState.eventsSeen[key] ?? lookbackStart);
-        if (events.length > 0) {
-          for (const entry of events) {
-            if (!entry.removal) continue;
-            try {
-              const details = host.removal(pull, entry.removal);
-              if (details) entry.reason += `: ${details}`;
-            } catch (error) {
-              await reporter?.reportOnce(`merge-queue:${key}:${entry.at}`, error, { service: 'github' });
-            }
-          }
-          nextState.eventsSeen[key] = events.at(-1).at;
-          attention.push({ repo, pull, reasons: events.map(entry => entry.reason) });
-        }
+        const { events } = await runFeature('timeline', { since: nextState.eventsSeen[key] ?? lookbackStart, headlineOf });
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);
@@ -491,14 +418,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         for (const text of edits.changes) {
           updates.push({ repo, pull, kind: 'edited', text });
         }
-        if (config.watchReviewThreads && host.capabilities.has('threads')) {
-          const threads = host.threads(pull.number);
-          const moved = reviewThreadChanges(threads, nextState.threadsSeen[key] ?? {});
-          nextState.threadsSeen[key] = moved.next;
-          for (const text of moved.changes) {
-            updates.push({ repo, pull, kind: 'thread', text });
-          }
-        }
+        if (features.threads) await runFeature('threads', { seen: nextState.threadsSeen[key] ?? {} });
         continue;
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
@@ -554,12 +474,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const reminder = nextState.announcedHeads[key] === pull.head.sha && sameAction;
       const announce = !reminder || !announcedRecently(key);
       const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
-      const requested = notifyReview && decision.direct && decision.action !== 'queue';
       let claimedBy;
       const claims = () => (claimedBy ??= reviewClaims(host, pull, me, now(), config));
-      if (requested && recent) {
-        await notifyReview({ repo, pull, now: now(), claims });
-      }
+      await features.tabs?.({ notifyReview, repo, pull, recent, decision, now, claims });
       if (announce) {
         let described = reason;
         if (lastReviewed && !released && !reminder) {
@@ -605,60 +522,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.size ? { holds: [...holds.values()] } : {}) };
 }
 
-export const isRecent = (pull, nowIso, hours) =>
+const isRecent = (pull, nowIso, hours) =>
   Date.parse(nowIso) - Date.parse(pull.updated_at ?? pull.created_at ?? 0) <= hours * 60 * 60 * 1000;
-
-const pullUrl = (repo, pull) => `https://github.com/${repo}/pull/${pull.number}/changes`;
-
-function reviewTabSchedule(hours) {
-  if (hours == null) {
-    return () => false;
-  }
-  const { start, end, timeZone } = hours;
-  const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
-  if (!clock.test(start) || !clock.test(end)) {
-    return () => true;
-  }
-  try {
-    const formatter = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
-    return now => {
-      const time = formatter.format(new Date(now));
-      return start < end ? time >= start && time < end : time >= start || time < end;
-    };
-  } catch {
-    return () => true;
-  }
-}
-
-export function reviewTabNotifier({ config, store, profile, env = process.env, platform = process.platform, run = execFileSync, reporter }) {
-  const ci = env.CI || env.GITHUB_ACTIONS || env.BUILDKITE || env.JENKINS_URL || env.TF_BUILD;
-  if (config.openReviewTabs !== true || ci || (modeFor(profile, 'review') ?? 'wake') !== 'wake') {
-    return;
-  }
-  const tabs = stateFiles({ dir: store.dir });
-  const quietAt = reviewTabSchedule(config.openReviewTabsQuietHours);
-  return async ({ repo, pull, now, claims }) => {
-    const key = pullKey(repo, pull.number);
-    if (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull))) {
-      return;
-    }
-    const id = createHash('sha256').update(`${key.toLowerCase()}:${pull.head.sha}`).digest('hex');
-    if (!tabs.claimOnce('github-review-tab', id, now) || quietAt(now)) {
-      return;
-    }
-    if (activeBound(store.bound(), now)[key] || store.claims()[key] || claims().length) {
-      return;
-    }
-    const url = pullUrl(repo, pull);
-    const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
-    const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];
-    try {
-      run(command, args, { stdio: 'ignore', timeout: 5000 });
-    } catch (error) {
-      await reporter.reportOnce(`review-tab:${id}`, error, { service: 'github' });
-    }
-  };
-}
 
 export function wakeMessage({ feedback = [], toReview = [], attention = [], closed = [], notices = [], updates = [] }) {
   const lines = [];
@@ -717,9 +582,7 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
   return lines.join('\n');
 }
 
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-export const currentBranch = (cwd, run = execFileSync) => {
+const currentBranch = (cwd, run = execFileSync) => {
   try {
     const branch = run('git', ['-C', cwd, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     return branch && branch !== 'HEAD' ? branch : null;
@@ -750,7 +613,7 @@ const offSummary = (field, entry) => {
 
 const defaultMode = (kind, scope) => (scope && ['closed', 'thread', 'edited'].includes(kind) ? 'batch' : 'wake');
 
-export function classify(share, { scope, profile }) {
+function classify(share, { scope, profile }) {
   if (!profile && !share.toReview?.some(entry => entry.decision?.action === 'queue')) {
     return { ...splitBatched(share, scope), off: [] };
   }
@@ -861,7 +724,7 @@ const repoOfFolder = folders => cwd => sessionRepo(cwd) ?? folderRepo(cwd, folde
 
 if (runsAsScript && process.argv[2] === 'post') {
   const input = readHookInput();
-  if (/^(Bash|shell|local_shell|exec_command)$/i.test(input.tool_name ?? '')) {
+  if (shellTools.test(input.tool_name ?? '')) {
     recordToolUse(input, {
       store: routingStore(stateDir()),
       now: () => new Date().toISOString(),
@@ -915,15 +778,7 @@ if (runsAsScript && process.argv[2] === 'setup') {
   process.exit();
 }
 
-if (runsAsScript && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (runsAsScript && process.argv[2] === 'mute') runMute();
 
 if (runsAsScript && process.argv[2] === 'digest') {
   const lines = digestLines(stateDir());
@@ -960,7 +815,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const profile = readProfile();
-  const found = await watcherConfig(configPath(), profile, reporter);
+  const found = await watcherConfig(configPath('github'), profile, reporter);
   if (!found) {
     process.exit(0);
   }

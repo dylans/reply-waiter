@@ -4,7 +4,7 @@ import { pollReader } from './review-poll.mjs';
 
 export const login = item => item.user?.login ?? '';
 
-export const reviewThreadsQuery =
+const reviewThreadsQuery =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { nodes { id isResolved path } } } } }';
 
 export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {

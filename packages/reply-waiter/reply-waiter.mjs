@@ -1,21 +1,15 @@
 #!/usr/bin/env node
+import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { stateDir, giveUpAfterMs } from './watcher-runtime.mjs';
+import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
-  adoptWatches,
-  endWatch,
-  letGo,
-  markSeen,
-  nextThreadEvent,
-  queueBatch,
-  queueDelivery,
-  startWatch,
-  takeOverdue,
-  threadStore,
+  adoptWatches, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
+  takeOverdue, threadStore,
 } from './thread-routing.mjs';
-import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
@@ -26,14 +20,12 @@ import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, ama
 import { claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
-const giveUpAfterMs = 24 * 60 * 60 * 1000;
 const linearUrl = 'https://api.linear.app/graphql';
 const notionUrl = 'https://api.notion.com/v1/comments';
 const notionVersion = '2022-06-28';
 const wakeLongPollSeconds = 25;
 const gitlabNoteUrl =
   /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/;
-const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
 const figmaUrl = 'https://api.figma.com/v1/files';
 const figmaFileKey = /figma\.com\/(?:v1\/files|design|file|board|proto|slides)\/([A-Za-z0-9]{10,})/;
 const figmaPostTool = /^mcp__.*figma.*__(?=.*comment)(?!.*(get|list|read|delete|reaction))/i;
@@ -47,43 +39,6 @@ const gmailSendTool = /^mcp__.*gmail.*__(?=.*(send|reply))(?!.*(draft|search|rea
 const calendarCreateTool = /^mcp__.*calendar.*__create_event$/i;
 const googleTokenUrl = 'https://oauth2.googleapis.com/token';
 const wakeRetryMs = 5 * 1000;
-
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const visitAll = (value, visit) => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    const inner =
-      trimmed.startsWith('{') || trimmed.startsWith('[')
-        ? parsed(trimmed)
-        : null;
-    if (inner !== null) {
-      visitAll(inner, visit);
-    } else {
-      visit(value);
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    value.forEach(item => visitAll(item, visit));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    visit(value);
-    Object.values(value).forEach(item => visitAll(item, visit));
-  }
-};
-
-const argsOf = input =>
-  typeof input.tool_input === 'string'
-    ? (parsed(input.tool_input) ?? {})
-    : (input.tool_input ?? {});
 
 const linearComment = input => {
   const args = argsOf(input);
@@ -159,11 +114,6 @@ const notionComment = input => {
     postedAt: new Date().toISOString(),
     where: args.page_id,
   };
-};
-
-const commandOf = input => {
-  const command = argsOf(input).command ?? argsOf(input).cmd;
-  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
 };
 
 const gitlabComment = input => {
@@ -558,7 +508,7 @@ export async function slackReplies(thread, token, fetchImpl = fetch) {
   return replies;
 }
 
-export async function googleAccessToken(credential, fetchImpl = fetch) {
+async function googleAccessToken(credential, fetchImpl = fetch) {
   const { client_id, client_secret, refresh_token } = JSON.parse(credential);
   const response = await fetchImpl(googleTokenUrl, {
     method: 'POST',
@@ -713,8 +663,6 @@ export function repliesFor(thread, credential, fetchImpl = fetch) {
   }
   return notionReplies(thread, credential, fetchImpl);
 }
-
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const lostAccess = error => / 40[134]$/.test(error.message);
 
@@ -997,7 +945,7 @@ export function wakeMessage(thread, reply) {
   ].join('\n');
 }
 
-export function handoverMessage({ thread, reply }) {
+function handoverMessage({ thread, reply }) {
   const where = thread.where ? ` on ${thread.where}` : '';
   return [
     `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}, in a thread that a session which has ended or gone quiet was waiting on:`,
@@ -1005,10 +953,6 @@ export function handoverMessage({ thread, reply }) {
     'That session can no longer act on it. Carry on with it if it fits what you are doing; otherwise tell the person.',
   ].join('\n');
 }
-
-const stateDir = () =>
-  process.env.REPLY_WAITER_STATE_DIR ??
-  path.join(os.homedir(), '.cache', 'reply-waiter');
 
 const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 
@@ -1040,7 +984,7 @@ const remembered = credentialFor => {
 
 const defaultEventMode = kind => (kind === 'thread' ? 'batch' : 'wake');
 
-export function eventsMessage(entries, { handedOver = false } = {}) {
+function eventsMessage(entries, { handedOver = false } = {}) {
   const service = serviceName[entries[0].thread.service];
   return [
     handedOver
@@ -1051,7 +995,7 @@ export function eventsMessage(entries, { handedOver = false } = {}) {
   ].join('\n');
 }
 
-export function muteLine(entries) {
+function muteLine(entries) {
   const kinds = [...new Set(entries.map(entry => entry.reply.kind).filter(Boolean))];
   return kinds.length > 0
     ? `Not worth a wake? Run node ~/.claude/hooks/reply-waiter.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
@@ -1206,15 +1150,7 @@ export async function runThreadHook({
 
 const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
 
-if (isMainModule(import.meta.url) && process.argv[2] === 'mute') {
-  try {
-    process.stdout.write(`${muteKind(process.argv[3] ?? '')}\n`);
-    process.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`);
-    process.exit(1);
-  }
-}
+if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url) && process.argv[2] === 'digest') {
   const lines = digestSummary(path.join(stateDir(), 'digest.jsonl'));

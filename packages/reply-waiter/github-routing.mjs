@@ -1,21 +1,12 @@
 import path from 'node:path';
+import { commandOf, stringsIn } from './hook-input.mjs';
 import {
-  claimIdleMs,
-  claimItem,
-  expireClaims as expireEngineClaims,
-  handOff,
-  isLive as isLiveSession,
-  mailbox,
-  readJsonFile,
-  shareShape,
-  stateFiles,
-  touchSession as touchEngineSession,
-  unreadAfterMs,
-  writeJsonFile,
+  claimItem, expireClaims as expireEngineClaims, handOff, isLive, mailbox, readJsonFile, shareShape,
+  stateFiles, touchSession as touchEngineSession, unreadAfterMs, writeJsonFile,
 } from './wake-engine/index.mjs';
 import { claimLine } from './review-claims.mjs';
 
-export { claimIdleMs, unreadAfterMs };
+export { unreadAfterMs };
 
 const fileKey = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
@@ -59,17 +50,15 @@ export function touchSession(sessions, session, { at, repo, branch }) {
   return { ...touched, [session]: { ...touched[session], commented: touched[session].commented ?? [] } };
 }
 
-export const isLive = (sessions, session, now, since) => isLiveSession(sessions, session, now, since);
-
 export const applyClaim = (claims, { key, session, branch, at }) => claimItem(claims, key, { session, branch, at });
 
-export const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
+const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
   handOff(claims, { session, at, matches: (key, claim) => Boolean(claim.branch) && claim.branch === branch && key.startsWith(`${repo}#`) });
 
 export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
   expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
 
-export function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope }) {
+function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope }) {
   const claim = claims[key];
   if (claim && isLive(sessions, claim.session, now, claim.at)) {
     return claim.session;
@@ -172,43 +161,11 @@ export function pullsIn(text) {
   return [...seen.values()];
 }
 
-const visitStrings = (value, visit) => {
-  if (typeof value === 'string') {
-    visit(value);
-  } else if (Array.isArray(value)) {
-    value.forEach(item => visitStrings(item, visit));
-  } else if (value && typeof value === 'object') {
-    Object.values(value).forEach(item => visitStrings(item, visit));
-  }
-};
-
-const outputOf = input => {
-  const parts = [];
-  visitStrings(input.tool_response, text => parts.push(text));
-  return parts.join('\n');
-};
-
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const argsOf = input =>
-  typeof input.tool_input === 'string' ? (parsed(input.tool_input) ?? {}) : (input.tool_input ?? {});
-
-export const commandOf = input => {
-  const command = argsOf(input).command ?? argsOf(input).cmd;
-  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
-};
-
 const claimedLine = /^claimed ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#(\d+)$/m;
 
 export function toolActions(input) {
   const command = commandOf(input);
-  const output = outputOf(input);
+  const output = stringsIn(input.tool_response).join('\n');
   const claimed = claimedLine.exec(output);
   if (/github-watcher\.mjs\s+claim\b/.test(command)) {
     return claimed ? [{ kind: 'claim', repo: claimed[1], number: Number(claimed[2]) }] : [];

@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import * as engine from './wake-engine/index.mjs';
 
-export { parseDsn, scrub, stackFrames, envelope, keychainItem, reportUncaught } from './wake-engine/index.mjs';
+export { parseDsn, scrub, stackFrames, envelope, reportUncaught } from './wake-engine/index.mjs';
 
 export const dsnEnv = 'REPLY_WAITER_SENTRY_DSN';
-export const environmentEnv = 'REPLY_WAITER_SENTRY_ENVIRONMENT';
+const environmentEnv = 'REPLY_WAITER_SENTRY_ENVIRONMENT';
 export const dsnKeychainItem = 'reply-waiter-sentry-dsn';
 const logger = 'reply-waiter';
 const names = { dsnEnv, environmentEnv, keychainService: dsnKeychainItem };

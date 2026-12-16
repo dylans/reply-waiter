@@ -1,40 +1,12 @@
-export const atlassianKeychainItem = 'reply-waiter-atlassian';
+import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 
-const shellTools = /^(Bash|shell|local_shell|exec_command)$/i;
+const atlassianKeychainItem = 'reply-waiter-atlassian';
+
 const jiraCommentsUrl = /(https?:\/\/[^\s'"]+?)\/rest\/api\/[23]\/issue\/([^\s/'"?]+)\/comment(?![\w/-])/;
 const jiraCommentSelf = /^(https?:\/\/.+?)\/rest\/api\/[23]\/issue\/([^/]+)\/comment\/[^/]+$/;
 const confluenceCommentsUrl = /(https?:\/\/[^\s'"]+?)\/wiki\/api\/v2\/(footer|inline)-comments(?![\w/-])/;
 const writesData = /\bPOST\b|(^|\s)(-d|--data(-[a-z]+)?|--json|-F|--form)(\s|=|$)/;
 const cloudIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const parsed = text => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const visitAll = (value, visit) => {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    const inner = trimmed.startsWith('{') || trimmed.startsWith('[') ? parsed(trimmed) : null;
-    if (inner !== null) {
-      visitAll(inner, visit);
-    } else {
-      visit(value);
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    value.forEach(item => visitAll(item, visit));
-    return;
-  }
-  if (value && typeof value === 'object') {
-    visit(value);
-    Object.values(value).forEach(item => visitAll(item, visit));
-  }
-};
 
 const firstObject = (value, matches) => {
   let found = null;
@@ -44,14 +16,6 @@ const firstObject = (value, matches) => {
     }
   });
   return found;
-};
-
-const argsOf = input =>
-  typeof input.tool_input === 'string' ? (parsed(input.tool_input) ?? {}) : (input.tool_input ?? {});
-
-const commandOf = input => {
-  const command = argsOf(input).command ?? argsOf(input).cmd;
-  return Array.isArray(command) ? command.join(' ') : typeof command === 'string' ? command : '';
 };
 
 const toolParts = tool => {
@@ -200,7 +164,7 @@ const atlassianRequest = async (url, credential, fetchImpl, product, init = {}) 
   return response.json();
 };
 
-export function documentText(node) {
+function documentText(node) {
   if (typeof node === 'string') {
     return node;
   }
@@ -222,7 +186,7 @@ export function documentText(node) {
 
 const entities = { '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
 
-export const storageText = html =>
+const storageText = html =>
   String(html ?? '')
     .replace(/<\/(p|li|div|h\d)>|<br\s*\/?>/gi, '\n')
     .replace(/<[^>]+>/g, '')

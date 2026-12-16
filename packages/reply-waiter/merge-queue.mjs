@@ -105,3 +105,29 @@ export function removalDetails(gh, repo, pull, event) {
   descriptions.push('attribution unknown');
   return descriptions.join('; ');
 }
+
+export const timeline = { requires: ['timeline'], poll };
+
+async function poll({ host, pull, key, reporter, evidence: { since, headlineOf } }) {
+  const events = [];
+  const fresh = host.timeline(pull.number).filter(event => (event.created_at ?? '') > since);
+  for (const event of fresh.sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    const at = event.created_at;
+    if (event.event === 'review_dismissed') {
+      const message = headlineOf(event.dismissed_review?.dismissal_message);
+      const what = event.dismissed_review?.state === 'APPROVED' ? 'an approval' : 'a review';
+      events.push({ at, reason: `${what} was dismissed${message ? ` (${message})` : ''}` });
+    } else if (event.event === 'removed_from_merge_queue') {
+      let reason = 'removed from the merge queue';
+      try {
+        const details = host.removal(pull, event);
+        if (details) reason += `: ${details}`;
+      } catch (error) {
+        await reporter?.reportOnce(`merge-queue:${key}:${at}`, error, { service: 'github' });
+      }
+      events.push({ at, reason, removal: event });
+    }
+  }
+  if (!events.length) return { events };
+  return { events, state: { eventsSeen: events.at(-1).at }, notices: events.map(entry => entry.reason) };
+}

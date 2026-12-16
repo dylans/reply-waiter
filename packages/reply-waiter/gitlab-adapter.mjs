@@ -1,6 +1,12 @@
 import { gitlabEyes } from './review-claims.mjs';
 import { allPages, pollReader, trackedRequests } from './review-poll.mjs';
 
+export const projectKey = project => `${project.host}/${project.project}`;
+
+export const usernamesOf = people => (people ?? []).map(person => person?.username).filter(Boolean);
+
+export const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
+
 const versionAt = (versions, comment) => versions.filter(item => Date.parse(item.created_at) <= Date.parse(comment.created_at))
   .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
 
