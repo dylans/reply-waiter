@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.15.0
+
+### Minor Changes
+
+- 20364b9: Enable individual watchers for Codex at turn end or through the queue. Claude Code remains the default. Both agents share ownership and polling state. The wake engine now serializes mailbox updates with a file lock.
+
 ## 0.14.3
 
 ### Patch Changes
