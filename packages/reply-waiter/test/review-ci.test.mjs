@@ -465,3 +465,22 @@ test('a cached claim with a different release marker is rechecked before CI deli
   assert.equal(calls.includes('issues/1/reactions'), true);
   assert.equal(result.state.ciClaims[key].active, false);
 });
+
+test('review CI reports maintainer approval once, then waits for a real conclusion on the same head', async () => {
+  const { github, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  const job = { name: 'Build', status: 'completed', conclusion: 'action_required', details_url: 'https://example.org/job/1' };
+  routes['commits/' + sha + '/check-runs'] = [job];
+  const blocked = await github(pendingPull);
+  assert.match(blocked.updates[0].text, /waiting for maintainer approval.*Build.*https:\/\/example.org\/job\/1/);
+  assert.doesNotMatch(blocked.updates[0].text, /red|green|checks finished/);
+  const again = await github(JSON.parse(JSON.stringify(blocked.state)));
+  assert.deepEqual(again.updates, []);
+  job.conclusion = 'success';
+  const done = await github(again.state);
+  assert.match(done.updates[0].text, /checks finished.*green/);
+  assert.deepEqual((await github(done.state)).updates, []);
+  job.conclusion = 'action_required';
+  routes['pulls/1'] = [{ head: { sha: 'next' } }];
+  assert.deepEqual((await github(pendingPull)).updates, []);
+});

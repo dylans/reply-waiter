@@ -90,6 +90,12 @@ test('GitHub names missing conditions and announces a ready head once', async ()
     assert.equal((await run({})).updates.length, 0);
   }
   pr.latestOpinionatedReviews.nodes = [{ state: 'APPROVED', author: { __typename: 'User', login: 'other' } }];
+  Object.assign(contexts.nodes[0], { conclusion: 'ACTION_REQUIRED', name: 'Build', detailsUrl: 'https://example.org/check' });
+  const blocked = await run({});
+  assert.deepEqual(blocked.updates, []);
+  assert.match(blocked.readinessDigest[0].summary, /waiting for maintainer approval.*Build.*https:\/\/example.org\/check/);
+  assert.doesNotMatch(blocked.readinessDigest[0].summary, /green checks/);
+  contexts.nodes[0].conclusion = 'SUCCESS';
   const good = await run(first.state);
   assert.match(good.updates[0].text, /ready to queue: #1 Change/);
   assert.deepEqual((await run(good.state)).updates, []);

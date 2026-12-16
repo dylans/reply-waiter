@@ -596,3 +596,34 @@ test('GitLab baselines cancellations and keeps the notice signature across a fai
   assert.deepEqual(errors, [['cancelled:1@' + sha, 'unavailable']]);
   assert.deepEqual((await gitlab(failed.state)).events, []);
 });
+
+test('approval waits have a check link and never count as failures, active siblings or retry candidates', async t => {
+  const { github, posts, addJob, checks } = retryFixture(t);
+  addJob(11, 'Unit Tests', 'action_required');
+  addJob(12, 'Unit Tests', 'cancelled');
+  const blocked = await github({}, { autoRerun });
+  const text = githubWake(blocked, {});
+  assert.match(text, /waiting for maintainer approval.*Unit Tests.*https:\/\/github.com\/example\/app\/actions\/runs\/10\/job\/11/);
+  assert.doesNotMatch(text, /failing checks|cancelled duplicate|requested rerun|all checks passed/);
+  assert.deepEqual(posts, []);
+  assert.deepEqual((await github(blocked.state, { autoRerun })).attention, []);
+  checks[0].conclusion = 'success';
+  checks.pop();
+  const done = await github(blocked.state, { flagCancelledRuns: false });
+  assert.match(githubWake(done, {}), /all checks passed/);
+});
+
+test('a reviewer watching cancellations gets one approval link even with review CI switched off', async () => {
+  const { github, routes } = fixture();
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
+  routes['commits/' + sha + '/check-runs'] = [
+    { name: 'Tests', conclusion: 'action_required', details_url: 'https://example.org/job/4' },
+    { name: 'Tests', conclusion: 'cancelled' },
+  ];
+  const first = await github();
+  assert.match(githubWake(first), /waiting for maintainer approval.*Tests.*https:\/\/example.org\/job\/4/);
+  assert.doesNotMatch(githubWake(first), /cancelled duplicate|rerun with|failing checks/);
+  assert.deepEqual((await github(first.state)).attention, []);
+  const both = await github({}, { watchReviewCI: true });
+  assert.equal(githubWake(both).match(/waiting for maintainer approval/g)?.length, 1);
+});

@@ -133,3 +133,10 @@ test('no enrichment calls for ordinary timeline events and no check claims for m
   assert.deepEqual((await manual.poll()).attention[0].reasons, ['removed from the merge queue']);
   assert.equal(manual.calls.length, 1);
 });
+
+test('merge-group checks awaiting approval link to the check rather than reporting a failure', async () => {
+  const { poll } = fixture({ checks: [{ ...failure, conclusion: 'ACTION_REQUIRED', detailsUrl: 'https://example.org/job/2' }] });
+  const message = wakeMessage(await poll());
+  assert.match(message, /waiting for maintainer approval.*https:\/\/example.org\/job\/2/);
+  assert.doesNotMatch(message, /failed/);
+});

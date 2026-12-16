@@ -7,7 +7,7 @@ async function poll({ evidence, me, now, claimHours, previous = {} }) {
   const { sha, ref, target, reviewing, approvedSince, checks, currentHead } = evidence;
   const gitlab = target.service === 'gitlab';
   const reviewCI = previous.reviewCI ?? [];
-  const wasPending = previous.pendingHead === sha;
+  const wasPending = (previous.pendingHead?.sha ?? previous.pendingHead) === sha;
   const state = gitlab ? { reviewCI } : {};
   try {
     if (reviewCI.includes(sha)) return { state };
@@ -23,6 +23,12 @@ async function poll({ evidence, me, now, claimHours, previous = {} }) {
       if (wasPending) state.pendingHead = sha;
     }
     const result = await checks();
+    if (result.approval) {
+      const pendingHead = { sha, approval: result.approval };
+      const changed = !wasPending || previous.pendingHead.approval !== result.approval;
+      if (changed && await currentHead() !== sha) return { state };
+      return { state: { ...state, pendingHead }, notice: changed ? `${ref} at ${sha.slice(0, 8)}: ${result.approval}` : undefined };
+    }
     if (result.pending) return { state: { ...state, pendingHead: sha } };
     if (result.moved || await currentHead() !== sha) return { state };
     if (gitlab) state.waitingCI = false;
@@ -30,7 +36,7 @@ async function poll({ evidence, me, now, claimHours, previous = {} }) {
     state.reviewCI = [...reviewCI, sha];
     return { state, notice: wasPending ? finishedChecks(ref, sha, result.failures) : undefined };
   } catch (error) {
-    if (wasPending && !gitlab) state.pendingHead = sha;
+    if (wasPending && !gitlab) state.pendingHead = previous.pendingHead;
     return { state, error };
   }
 }

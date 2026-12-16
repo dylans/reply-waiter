@@ -612,19 +612,46 @@ export async function notionReplies(thread, token, fetchImpl = fetch) {
   return replies;
 }
 
+const replyBodyBytes = 3600;
+const maxReplyPreviews = 150;
+
+function replyBatchBody(replies) {
+  const parts = replies.map((reply, index) => {
+    const body = (reply.body ?? '').trim();
+    if (!index) return body;
+    if (!reply.action && reply.inThread !== false) return `${reply.author}: ${body}`;
+    return `${reply.author} ${actionOf(reply)}:\n${body}`;
+  });
+  const body = parts.join('\n\n');
+  if (Buffer.byteLength(body) <= replyBodyBytes) return body;
+  if (parts.length > maxReplyPreviews) {
+    const omitted = parts.length - maxReplyPreviews + 1;
+    parts.splice(1, omitted, `[${omitted} omitted]`);
+  }
+  let remaining = replyBodyBytes - 2 * (parts.length - 1);
+  const sizes = parts.map(part => Buffer.byteLength(part)).sort((a, b) => a - b);
+  let budget = 0;
+  for (const [index, size] of sizes.entries()) {
+    budget = Math.floor(remaining / (parts.length - index));
+    if (size > budget) break;
+    remaining -= size;
+  }
+  return parts.map(part => {
+    if (Buffer.byteLength(part) <= budget) return part;
+    const bytes = Buffer.from(part).subarray(0, budget - 3);
+    return new TextDecoder().decode(bytes, { stream: true }) + '…';
+  }).join('\n\n');
+}
+
 export function firstReply(replies, thread, agentCommentIds) {
   const postedAt = Date.parse(thread.postedAt);
-  return (
-    replies
-      .filter(
-        reply =>
-          !reply.byApp &&
-          Date.parse(reply.createdAt) > postedAt &&
-          !agentCommentIds.some(id => sameId(id, reply.id)),
-      )
-      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0] ??
-    null
-  );
+  const incoming = replies
+    .filter(reply => !reply.byApp && Date.parse(reply.createdAt) > postedAt && !agentCommentIds.some(id => sameId(id, reply.id)))
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  if (!incoming.length) return null;
+  const first = incoming[0];
+  if (incoming.length === 1 && Buffer.byteLength(first.body ?? '') <= replyBodyBytes) return first;
+  return { ...first, body: replyBatchBody(incoming) };
 }
 
 export async function repliesFor(thread, credential, fetchImpl = fetch) {

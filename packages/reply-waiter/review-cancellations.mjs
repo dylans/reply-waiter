@@ -119,16 +119,18 @@ async function poll({ evidence, me, now, claimHours, previous = {}, claimChecked
       if (!claimChecked) state.ciClaim = await claimGate(evidence, previous.ciClaim, claimOptions);
       if (!(state.ciClaim ?? previous.ciClaim)?.active) return { state };
     }
-    const { jobs, pending } = await cancellationJobs();
+    const { jobs, pending, approval } = await cancellationJobs();
     if (pending !== undefined) state.trackRuns = pending;
     const policy = me && sha && !baseline && evidence.retryJob && retryPolicy(config);
     const { retried, error } = policy ? await retryJobs(jobs, policy, evidence, claimOptions, state) : { retried: new Map() };
     const notices = [...retried.values()];
     if (config.flagCancelledRuns) {
       const messages = cancellationNotices(jobs, target.service, target.repo ?? target.project);
-      state.cancellations = JSON.stringify([sha, ...messages.values()]);
+      const waiting = approval && !own && !config.watchReviewCI;
+      state.cancellations = JSON.stringify([sha, ...messages.values(), ...(waiting ? [approval] : [])]);
       if (state.cancellations !== previous.cancellations) {
         for (const [job, message] of messages) if (!retried.has(job)) notices.push(message);
+        if (waiting) notices.push(approval);
       }
     }
     return { state, error, notices: notices.length ? notices : undefined };

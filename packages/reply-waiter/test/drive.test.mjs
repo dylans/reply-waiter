@@ -262,3 +262,23 @@ test('a sign-in saved before Drive was added gets a one-time notice to sign in a
   assert.equal(await runHook(docsPost('AAAA2'), env), 0);
   assert.equal(fs.readdirSync(stateDir).some(name => name.startsWith('watch-')), false);
 });
+
+test('one Claude wake and mailbox entry carry both the reply and a follow-up resolution', async () => {
+  const store = freshStore();
+  const correction = {
+    id: 'AAAA5', createdTime: '2026-12-05T05:30:20Z', author: { displayName: 'Lee' }, action: 'resolve', content: 'Correction, use 41.',
+  };
+  const comment = { ...recordedComment, replies: [...recordedComment.replies, correction] };
+  const result = await runThreadHook({
+    session: 'a', thread, store,
+    now: () => Date.parse('2026-12-05T05:31:00Z'),
+    pause: async () => assert.fail('a second poll was needed'),
+    credentialFor: () => credential,
+    agentCommentIds: () => ['AAAA1', 'AAAA2'],
+    fetchActivity: async polled => ({ replies: await driveReplies(polled, credential, google(comment).fetchImpl) }),
+  });
+  assert.match(result.message, /Sam replied.*Yes, it matches.*Lee resolved your comment.*Correction, use 41\./s);
+  const { replies } = store.box.peek('thread-pending', 'a');
+  assert.equal(replies.length, 1);
+  assert.match(replies[0].reply.body, /Yes, it matches.*Correction, use 41\./s);
+});

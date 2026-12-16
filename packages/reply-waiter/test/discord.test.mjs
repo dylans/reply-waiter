@@ -135,7 +135,7 @@ test('in a regular channel, only a reply to the agent or a mention wakes; chatte
   assert.equal(calls[0].authorization, 'Bot secret');
   assert.match(calls.at(-1).url, new RegExp(`/channels/${channel}/messages\\?after=${agentMessage}&limit=100$`));
   const reply = firstReply(replies, thread, [agentMessage]);
-  assert.equal(wakeMessage(thread, reply), `Discord: Alex replied to your message on ${thread.where}:\nShip build 42\nCarry on with the work that was waiting on this reply.`);
+  assert.equal(wakeMessage(thread, reply), `Discord: Alex replied to your message on ${thread.where}:\nShip build 42\n\nSam mentioned you:\nalso <@agent> check the logs\nCarry on with the work that was waiting on this reply.`);
 });
 
 test('in a thread channel, any message from someone else wakes, and the account the agent posted as never does', async () => {

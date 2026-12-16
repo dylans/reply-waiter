@@ -534,3 +534,7 @@ test('the post hook runs from the command line and stays quiet for a command tha
   });
   assert.deepEqual(result, { code: 0, stdout: '' });
 });
+
+test('a deployment workflow awaiting maintainer approval stays pending', () => {
+  assert.equal(githubActionsStatus([{ name: 'Deploy', status: 'completed', conclusion: 'action_required' }]).state, 'pending');
+});

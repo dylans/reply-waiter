@@ -16,7 +16,7 @@ import {
   routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
   unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
-import { githubAdapter, login } from './github-adapter.mjs';
+import { approvalNotice, githubAdapter, login, needsApproval } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
@@ -93,7 +93,7 @@ export function makeGh(config, run = execFileSync) {
 
 function checksTurnedGreen(runs, head, seen) {
   const failing = runs.some(run => failingConclusions.includes(run.conclusion));
-  const pending = runs.some(run => run.conclusion == null);
+  const pending = runs.some(run => run.conclusion == null || needsApproval(run));
   return turnedGreen(seen, { head, failing, pending, passed: runs.length > 0 && !failing && !pending });
 }
 
@@ -111,10 +111,22 @@ function editsOnSameHead(pull, seen) {
 
 const timeOf = item => item.submitted_at ?? item.created_at ?? '';
 
+const feedbackId = item => item.node_id ?? `${item.submitted_at ? 'review' : item.path ? 'inline' : 'comment'}:${item.id}`;
+
 export function feedbackSince(items, { me, since, ignore }) {
+  const at = typeof since === 'string' ? since : since.at;
+  const seen = since.ids && new Set(since.ids);
   return items
-    .filter(item => login(item) !== me && !ignore.includes(login(item)) && timeOf(item) > since)
+    .filter(item => login(item) !== me && !ignore.includes(login(item)))
+    .filter(item => timeOf(item) > at || (timeOf(item) === at && seen && !seen.has(feedbackId(item))))
     .sort((a, b) => timeOf(a).localeCompare(timeOf(b)));
+}
+
+function feedbackCursor(items, fresh, previous) {
+  const at = fresh.length ? timeOf(fresh.at(-1)) : previous;
+  const ids = new Set(previous.at === at ? previous.ids : []);
+  for (const item of items) if (timeOf(item) === at) ids.add(feedbackId(item));
+  return { at, ids: [...ids] };
 }
 
 const headlineLimit = 100;
@@ -168,7 +180,7 @@ export function newCommitsReason(rangeCommits, ownCommits, base) {
   return describeChanges(rangeCommits, ownCommits, base).reason;
 }
 
-const failingConclusions = ['failure', 'timed_out', 'action_required'];
+const failingConclusions = ['failure', 'timed_out'];
 
 export function attentionFor(detail, checkRuns) {
   const reasons = [];
@@ -179,6 +191,8 @@ export function attentionFor(detail, checkRuns) {
   if (failing.length > 0) {
     reasons.push(`failing checks: ${failing.join(', ')}`);
   }
+  const approval = approvalNotice(checkRuns);
+  if (approval) reasons.push(approval);
   return reasons;
 }
 
@@ -389,10 +403,10 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         const comments = host.comments(pull.number);
         const items = [...reviews, ...host.reviewComments(pull.number), ...comments];
         const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
-        if (fresh.length > 0) {
-          nextState.feedbackSeen[key] = timeOf(fresh.at(-1));
-          feedback.push({ repo, pull, items: fresh });
+        if (fresh.length || typeof state.feedbackSeen?.[key] === 'string') {
+          nextState.feedbackSeen[key] = feedbackCursor(items, fresh, since);
         }
+        if (fresh.length) feedback.push({ repo, pull, items: fresh });
         const { events } = await runFeature('timeline', { since: nextState.eventsSeen[key] ?? lookbackStart, headlineOf });
         if (!pull.draft) {
           const detail = host.request(pull.number);
@@ -879,7 +893,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         const wake = wakeMessage(own, config);
         const hint = profile && wake ? muteLine(own) : null;
         const message = wake && hint ? `${wake}\n${hint}` : wake;
-        const repeated = message !== null && message === result.state.lastMessage;
+        const repeated = !own.feedback.length && message === result.state.lastMessage;
         writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
         if (message && !repeated) {
           releaseLock(lock);

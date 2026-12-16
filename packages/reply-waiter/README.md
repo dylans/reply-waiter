@@ -31,14 +31,15 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - It runs after each Linear `save_comment` or Notion `notion-create-comment` call, through Claude Code's `asyncRewake`.
 - It finds the comment's thread and checks it every 30 seconds through the Linear or Notion API.
 - A reply means a newer comment in that thread that the agent didn't post and an app didn't post. The hook keeps a list of every comment the agent posts in the session, so the agent's own follow-ups never count.
-- On a reply, the hook exits with code 2 and prints who replied and what they said, which wakes the session.
+- When a poll finds replies, the hook wakes the session once with all qualifying replies in chronological order. If someone answers “Yes” and then “Correction, wait” before the next poll, both appear in that wake. Claude Code receives them through exit code 2.
+- The combined reply text has a 3,600-byte budget. Long replies share the available space and end in … when shortened. If an oversized batch exceeds 150 replies, the wake keeps the first and most recent replies and flags the omitted ones. Open the thread for the full text.
 - It gives up after 24 hours, or when the key stops working.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
 
 ### Nothing goes unread
 
-This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Discord, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Jira and Confluence.
+This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Discord, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Amadan, Jira and Confluence.
 
 - Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
@@ -121,7 +122,7 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 The hook starts a watch when the CLI confirms the post (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`). Reading a discussion with `amadan discuss show` does not start a watch. Amadan's separate `amadan pr reply` threads are not covered.
 
-Codex delivers the first new reply at the end of the turn or through [queue mode](#queue-mode-opt-in). A post tagged with the same agent session ID cannot wake that session.
+Codex delivers new replies together at the end of the turn or through [queue mode](#queue-mode-opt-in). A post tagged with the same agent session ID cannot wake that session.
 
 **Claude Code** also watches branch activity and offers an optional inbox. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
 
@@ -189,8 +190,8 @@ Only text authored by the configured owner can wake a session. Bot and app messa
 
 The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`).
 
-- **Jira:** comments aren't threaded, so the hook reads the issue's comments newest first (`GET /rest/api/3/issue/<KEY>/comment?orderBy=-created`) and wakes on the first newer comment that the agent didn't post and an app account didn't post.
-- **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and wakes on the first reply from someone else. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
+- **Jira:** comments aren't threaded, so the hook reads the issue's comments newest first (`GET /rest/api/3/issue/<KEY>/comment?orderBy=-created`) and includes newer comments from people other than the agent. It skips app accounts.
+- **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and includes replies from other people. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
 
 Jira and Confluence always poll; they don't go through a Wake server. Replies are the `reply` kind, so they wake under every preset.
 
@@ -210,17 +211,17 @@ The bot needs View Channels and Read Message History in the channel, and the Mes
 
 ### Gmail
 
-The agent sends or replies with a Gmail tool (drafts are skipped). The hook watches that email's thread and wakes the session on the first message from anyone else, with its sender. The read-only metadata scope does not include message bodies, so the wake names the sender and the agent reads the email itself. Gmail threads always poll.
+The agent sends or replies with a Gmail tool (drafts are skipped). The hook watches that email's thread and lists the senders of new messages from anyone else. The read-only metadata scope does not include message bodies, so the wake names the sender and the agent reads the email itself. Gmail threads always poll.
 
 ### Google Calendar
 
-The agent creates an event with guests through a Calendar `create_event` tool. The hook watches the guests' answers and wakes the session on the first accept, decline or maybe, with any note the guest added. The organizer and guests who haven't answered are ignored. Events without guests are not watched.
+The agent creates an event with guests through a Calendar `create_event` tool. The hook watches the guests' answers and reports accepts, declines and tentative responses with any notes the guests added. The organizer and guests who haven't answered are ignored. Events without guests are not watched.
 
 ### Google Docs, Sheets and Slides
 
 The agent comments or replies on a Doc, Sheet or Slides file through a Google Drive, Docs, Sheets, Slides or Workspace MCP tool whose name contains `comment` (reads, lists, resolves and deletes are skipped), or with a `curl` or `fetch` POST to `googleapis.com/drive/v3/files/<id>/comments` or `…/comments/<comment>/replies`. The hook takes the file from the tool's arguments (`document_id`, `spreadsheet_id`, `presentation_id`, `file_id` or a Docs link) and the comment from the response, then reads that one comment with `GET drive/v3/files/<id>/comments/<comment>?includeDeleted=false` every 30 seconds.
 
-It wakes the session on the first reply in that thread from someone other than the agent, and on someone resolving or reopening the comment, with the note they left. Deleted replies are ignored. Like other replies, these always wake; presets do not apply. Drive comments always poll.
+It wakes the session on replies from other people in that thread. Resolutions and reopenings include any note the person left. Deleted replies are ignored. Like other replies, these always wake; presets do not apply. Drive comments always poll.
 
 Reading comments needs `drive.readonly`. `drive.file` reaches only files this sign-in created or opened, and `drive.metadata.readonly` does not cover comments, so neither works for a file the agent commented on through another connector. Google lists `drive.readonly` as a restricted scope, as it does `gmail.metadata`, so the same Desktop client works. If the client's consent screen is in Testing mode, Google expires its refresh tokens after 7 days; sign in again when the waiter stops answering.
 
@@ -234,16 +235,16 @@ The agent posts a Teams channel message, replies in a channel thread, posts in a
 
 | The agent called | The hook reads | It wakes on |
 |---|---|---|
-| `POST /teams/{team}/channels/{channel}/messages`, or `…/messages/{id}/replies` | `GET /teams/{team}/channels/{channel}/messages/{root}/replies` | the first reply in that thread from a person, not the agent and not an app or system message |
-| `POST /chats/{chat}/messages` | `GET /chats/{chat}/messages`, newest first, until it reaches the agent's message | the first message in the chat after the agent's |
-| `POST /me/sendMail` | Sent Items for that subject, to find the conversation, then `GET /me/messages?$filter=conversationId eq '…'` | the first email in the conversation from anyone but you |
+| `POST /teams/{team}/channels/{channel}/messages`, or `…/messages/{id}/replies` | `GET /teams/{team}/channels/{channel}/messages/{root}/replies` | new replies in that thread from people other than the agent |
+| `POST /chats/{chat}/messages` | `GET /chats/{chat}/messages`, newest first, until it reaches the agent's message | new chat messages after the agent's |
+| `POST /me/sendMail` | Sent Items for that subject, to find the conversation, then `GET /me/messages?$filter=conversationId eq '…'` | new emails in the conversation from anyone but you |
 | `POST /me/messages/{id}/reply`, `replyAll` or `forward` | that email's conversation, as above | the same |
 
 `sendMail` answers with no body, so for a new email the hook finds the conversation by the subject in Sent Items, sent in the last few minutes. Mail is read with `Mail.ReadBasic`, which leaves out message bodies, so an Outlook wake names the sender and subject and the agent reads the email itself. Teams and Outlook always poll; Graph change notifications through a Wake server can come later.
 
 #### SharePoint page comments
 
-The agent comments on a modern SharePoint page, or replies to a comment, with `curl` to the page's SharePoint REST comments path, `POST https://<tenant>.sharepoint.com/sites/<site>/_api/web/lists(…)/items(<id>)/Comments` or `…/Comments(<id>)/replies`, or with a SharePoint MCP tool that comments or replies and names that path in its arguments or response. The hook reads `GET …/Comments(<root>)/replies` every 30 seconds and wakes on the first reply that the agent didn't post. SharePoint has one level of replies, so the thread is the top-level comment.
+The agent comments on a modern SharePoint page, or replies to a comment, with `curl` to the page's SharePoint REST comments path, `POST https://<tenant>.sharepoint.com/sites/<site>/_api/web/lists(…)/items(<id>)/Comments` or `…/Comments(<id>)/replies`, or with a SharePoint MCP tool that comments or replies and names that path in its arguments or response. The hook reads `GET …/Comments(<root>)/replies` every 30 seconds and includes replies the agent didn't post. SharePoint has one level of replies, so the thread is the top-level comment.
 
 This REST path is the one SharePoint's own pages use, but Microsoft Learn doesn't document it, and Microsoft Graph has no page comments API. It could change without notice.
 
@@ -289,8 +290,8 @@ Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
 
 - After a comment, `post` notes the thread and starts one background worker for that session, then returns.
 - `Stop` returns at once. The session goes idle as usual.
-- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, which starts a new turn in that exact session. The message names the service, thread and reply id.
-- Each reply is sent at most once per session. A queue that exits 0 counts as sent even if it printed a warning, so a warning is never retried. A queue that fails keeps the thread watched and is tried again.
+- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, targeting that session. The message names the service, thread and first reply ID.
+- The first reply ID identifies the batch for deduplication. Exit code 0 counts as queued even with a warning. A queue that fails keeps the thread watched and is tried again.
 - `REPLY_WAITER_CODEX_RESUME=1` adds `--resume`, for sessions that aren't loaded; it needs a Codex CLI that has that flag. `REPLY_WAITER_CODEX_BIN` overrides the `codex` path.
 
 Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
@@ -323,7 +324,7 @@ Run the matching command from the kit and follow its hook setup instructions.
 `github-watcher.mjs` runs in the background after each turn (`Stop`, with `asyncRewake`) and checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
 - someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
-- one of your open pull requests conflicts with its base branch or has a failing check. Each head is reported once, and again only if a later push still needs attention;
+- one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
 - an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
 - one of your pull requests is merged or closed without merging;
 - the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
@@ -332,6 +333,8 @@ Run the matching command from the kit and follow its hook setup instructions.
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). New commits are described as "only a merge from main" or counted ("2 new commits and a merge from main"). Drafts and the authors you list are skipped, and each head is reported once.
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
+
+GitHub can timestamp two comments to the same second. The watcher remembers which feedback IDs it saw at the latest timestamp, so a later poll can deliver the second comment even if the text matches. On upgrade from a timestamp-only cursor, it silently records the IDs already present at that second.
 
 ### Merge queue removals
 
@@ -457,6 +460,8 @@ node ~/.claude/hooks/github-watcher.mjs handled acme/app#123 0123456789abcdef012
 #### Report finished checks on changes you review
 
 Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. An active eyes claim or a pending or commented GitHub review on the current head qualifies. On GitLab, claim the merge request or comment as an assigned reviewer. The watcher records already-complete heads silently. It sends one result when a previously incomplete head finishes all named statuses and checks or matching pipelines. A review hold suppresses the notice without replaying it later. GitLab follows pending pipelines even without a recent edit. Releasing a claim with the CLI keeps the same head eligible for six hours unless you approve it. If an active claim disappears outside the CLI, the watcher follows that head for up to six hours from the last observation, unless you approve it. An expired reaction still present does not qualify. Active claims are cached for ten minutes per head. Until the watcher records a completed head, it rechecks missing claims on each review CI poll that sees the request. An approval since the eyes reaction was added ends claim-based notices, even if it preceded the latest poll or release.
+
+A GitHub check marked `action_required` gets a separate “waiting for maintainer approval” notice with a link. The watcher keeps the head pending until the check finishes. A required check in this state blocks readiness. It cannot trigger an automatic retry or make a cancelled job look like a duplicate.
 
 #### Flag cancelled duplicate checks
 
@@ -825,6 +830,7 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 - Linear and Notion still need a live check that a person's reply wakes the waiting session.
 - Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
+- `codex queue` in Codex CLI 0.177.4 offers no delivery receipt or `--json` output. Exit code 0 cannot confirm the session read the message.
 - Codex still needs a live check of default `block` delivery and of the tool input and response fields for a real comment thread.
 - The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
 

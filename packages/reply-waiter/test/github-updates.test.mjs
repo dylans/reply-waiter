@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -280,4 +282,94 @@ test('a daytime quiet range excludes its end and Windows opens the changes URL',
   request.head.sha = 'b';
   await scan(session({ platform: 'win32' }), start, { now: () => new Date(2026, 11, 8, 10, 45).toISOString() });
   assert.deepEqual(calls, [['rundll32.exe', 'url.dll,FileProtocolHandler', 'https://github.com/acme/app/pull/7/changes']]);
+});
+
+test('same-second feedback survives restart, missing items, and overlapping comment and review ids', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const comment = { id: 7, user: { login: 'reader' }, created_at: at, body: 'One more thing' };
+  const comments = [comment];
+  const reviews = [];
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'h1')],
+    'repos/acme/app/issues/1/comments': comments,
+    'repos/acme/app/pulls/1/reviews': reviews,
+  };
+  const first = await poll(routes, start, 1);
+  assert.deepEqual(first.feedback[0].items, [comment]);
+  const second = { ...comment, id: 8 };
+  comments.splice(0, 1, second);
+  const next = await poll(routes, JSON.parse(JSON.stringify(first.state)), 2);
+  assert.deepEqual(next.feedback.flatMap(group => group.items), [second]);
+  comments.push(comment);
+  reviews.push({ id: 7, user: comment.user, submitted_at: at, state: 'APPROVED' });
+  const review = await poll(routes, next.state, 3);
+  assert.deepEqual(review.feedback[0].items, reviews);
+  assert.deepEqual((await poll(routes, review.state, 4)).feedback, []);
+  const newer = { ...comment, id: 9, created_at: '2026-12-08T10:05:00Z' };
+  comments.push(newer);
+  const advanced = await poll(routes, review.state, 5);
+  assert.deepEqual(advanced.feedback[0].items, [newer]);
+  assert.equal(advanced.state.feedbackSeen['acme/app#1'].ids.length, 1);
+});
+
+test('a legacy timestamp silently baselines existing feedback and admits later ids in that second', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const old = { id: 11, user: { login: 'reader' }, created_at: at };
+  const comments = [old];
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/issues/1/comments': comments };
+  const baseline = await poll(routes, { ...start, feedbackSeen: { 'acme/app#1': at } }, 1);
+  assert.deepEqual(baseline.feedback, []);
+  comments.push({ ...old, id: 12 }, { ...old, id: 13, user: { login: 'me' } }, { ...old, id: 14, user: { login: 'bot' } });
+  const next = await poll(routes, baseline.state, 2, { ignoreCommenters: ['bot'] });
+  assert.deepEqual(next.feedback.flatMap(group => group.items), [comments[1]]);
+});
+
+test('successive hook runs wake on distinct same-second comments even with identical summaries', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'github-feedback-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'github.json');
+  fs.writeFileSync(file, JSON.stringify({ ...config, folders: { [dir]: 'acme/app' } }));
+  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh
+case "$4" in
+  user) echo '[{"login":"me"}]' ;;
+  */pulls\\?*) echo '[[${JSON.stringify(pull(1, 'h1'))}]]' ;;
+  */issues/1/comments*) echo "$COMMENTS" ;;
+  *) echo '[]' ;;
+esac
+`, { mode: 0o700 });
+  const hook = fileURLToPath(new URL('../github-watcher.mjs', import.meta.url));
+  const comments = [];
+  const createdAt = new Date().toISOString();
+  const messages = [1, 2].map(id => {
+    comments.push({ id, user: { login: 'reader' }, created_at: createdAt, body: 'Another note' });
+    const result = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ session_id: 's', cwd: dir }),
+      encoding: 'utf8',
+      cwd: dir,
+      timeout: 5000,
+      env: {
+        PATH: dir + path.delimiter + process.env.PATH, HOME: dir, REPLY_WAITER_STATE_DIR: dir,
+        REPLY_WAITER_GITHUB_CONFIG: file, COMMENTS: JSON.stringify([comments]),
+      },
+    });
+    assert.equal(result.status, 2, result.error?.message ?? result.stderr);
+    return result.stderr;
+  });
+  assert.match(messages[0], /new feedback/);
+  assert.equal(messages[1], messages[0]);
+});
+
+test('an approval wait stays separate from a real failure and cannot turn the head green', async () => {
+  const jobs = [
+    { name: 'Lint', conclusion: 'failure' },
+    { name: 'Build', conclusion: 'action_required', html_url: 'https://example.org/build' },
+  ];
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/commits/h1/check-runs': jobs };
+  const mixed = await poll(routes, start, 1);
+  assert.deepEqual(mixed.attention[0].reasons, ['failing checks: Lint', 'waiting for maintainer approval: Build (https://example.org/build)']);
+  jobs[0].conclusion = 'success';
+  const waiting = await poll(routes, mixed.state, 2);
+  assert.deepEqual(kinds(waiting), []);
+  jobs[1].conclusion = 'success';
+  assert.deepEqual(kinds(await poll(routes, waiting.state, 3)), ['green #1']);
 });
