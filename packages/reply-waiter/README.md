@@ -713,3 +713,7 @@ node github-watcher.mjs handled acme/app#123 <head sha>
 ### Report finished checks on changes you review
 
 Set `watchReviewCI` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. An active eyes claim or a pending or commented GitHub review on the current head qualifies. On GitLab, claim the merge request or comment as an assigned reviewer. Each head gets one result after all named statuses and checks or matching pipelines finish. GitLab follows pending pipelines even without a recent edit. Releasing a claim with the CLI keeps the same head eligible for six hours unless you approve it. Claim checks are cached for ten minutes per head.
+
+### Flag cancelled duplicate checks
+
+Set `flagCancelledRuns` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. For your changes and changes you review, the notice distinguishes isolated cancellations from duplicate runs on the same head. Retry commands are suggestions only. A newer GitLab pipeline superseding a canceled pipeline suppresses the older cancellation.

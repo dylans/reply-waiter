@@ -31,7 +31,7 @@ import {
 import { reviewCandidate, cachedClaim } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
+import { cancellationNotices, releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -59,6 +59,7 @@ export function readConfig(file = configPath(), profile = null) {
   return {
     repos,
     watchReviewCI: config.watchReviewCI === true,
+    flagCancelledRuns: config.flagCancelledRuns === true,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -380,6 +381,14 @@ const reviewClaims = (gh, repo, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
+function cancelledChecks(gh, repo, sha) {
+  const runs = gh(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`).flatMap(page => page.check_runs ?? [page]);
+  return cancellationNotices(runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => ({
+    name: run.name, result: run.conclusion ?? run.status,
+    id: /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run.details_url ?? run.html_url)?.[1],
+  })), 'github', repo);
+}
+
 function reviewedChecks(gh, repo, pull) {
   const sha = pull.head.sha;
   const base = `repos/${repo}/commits/${sha}`;
@@ -409,6 +418,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
+    ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, ciClaims: { ...state.ciClaims } } : {}),
     threadsSeen: { ...state.threadsSeen },
     editsSeen: { ...state.editsSeen },
@@ -424,7 +434,18 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
+      const checkCancellations = async () => {
+        try {
+          const notices = cancelledChecks(gh, repo, pull.head.sha);
+          const signature = JSON.stringify([pull.head.sha, ...notices]);
+          if (notices.length && signature !== nextState.cancellations[key]) attention.push({ repo, pull, reasons: notices });
+          nextState.cancellations[key] = signature;
+        } catch (error) {
+          await reporter?.reportOnce(`cancelled:${key}@${pull.head.sha}`, error, { service: 'github' });
+        }
+      };
       if (config.watchOwnPullRequests && login(pull) === me) {
+        if (config.flagCancelledRuns && !pull.draft) await checkCancellations();
         openNow.add(key);
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
@@ -489,7 +510,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
       const checkCI = config.watchReviewCI && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull))) && !nextState.reviewCI[key]?.includes(pull.head.sha);
-      if (!checkCI && skipQueue) continue;
+      const checkRuns = config.flagCancelledRuns && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull)));
+      if (!checkCI && !checkRuns && skipQueue) continue;
       const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
       const lastReviewed = lastReview(gh, repo, pull, me, reviews);
       let eyes;
@@ -513,6 +535,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         } catch (error) {
           await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
         }
+      }
+      if (checkRuns) {
+        const reviewed = reviews.some(review => review.commit_id === pull.head.sha && login(review) === me);
+        if (!reviewed && !checkCI) {
+          nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
+            activeClaim(reactions(), me, now(), config.reviewClaimHours));
+        }
+        if (reviewed || nextState.ciClaims[key]?.active) await checkCancellations();
       }
       if (skipQueue) continue;
       const reason = needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
@@ -666,7 +696,7 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
     }
   }
   if (attention.length > 0) {
-    lines.push('GitHub: your pull requests that need attention:');
+    lines.push(attention.some(entry => entry.reasons.some(reason => reason.startsWith('cancelled'))) ? 'GitHub: pull requests needing attention. Retry commands are for the user only. Never rerun automatically.' : 'GitHub: your pull requests that need attention:');
     for (const { repo, pull, reasons } of attention) {
       lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${reasons.join('; ')}`);
     }
