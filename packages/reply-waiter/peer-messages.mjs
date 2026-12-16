@@ -96,6 +96,7 @@ export function peerStore(dir = peerStateDir()) {
   };
   const registryFile = path.join(dir, 'peer-sessions.json');
   const sentFile = path.join(dir, 'peer-sent.json');
+  const loopsFile = path.join(dir, 'peer-loops.json');
   const inboxFile = session => path.join(dir, `peer-inbox-${safeName(session)}.json`);
   const receivedFile = session => path.join(dir, `peer-received-${safeName(session)}.json`);
   const inbox = session => listOf(readJsonFile(inboxFile(session), []));
@@ -170,10 +171,36 @@ export function peerStore(dir = peerStateDir()) {
         writeJsonFile(receivedFile(session), received(session).filter(entry => !ids.has(entry.id)));
         writeJsonFile(inboxFile(session), [...messages, ...inbox(session)]);
       }),
-    spend: ({ from, to, now, limits, record }) =>
+    humanTurn: session => locked(sentFile, () => {
+      const pairs = readJsonFile(loopsFile, {});
+      const keep = Object.entries(pairs).filter(([key]) => !JSON.parse(key).includes(session));
+      if (keep.length !== Object.keys(pairs).length) writeJsonFile(loopsFile, Object.fromEntries(keep));
+    }),
+    spend: ({ from, to, now, limits, record, loopLimit }) =>
       locked(sentFile, () => {
         const at = Date.parse(now);
         const all = readJsonFile(sentFile, {});
+        const pair = JSON.stringify([from, to].sort());
+        const pairs = readJsonFile(loopsFile, {});
+        const prior = pairs[pair];
+        const recentTurn = prior && at - prior.at <= 120000;
+        const count = recentTurn && prior.from === to ? prior.count + 1 : 0;
+        if (recentTurn && (prior.paused || count >= loopLimit)) {
+          const reason = `paused, ${prior.count + 1} messages with no human turn`;
+          if (record && !prior.paused) {
+            pairs[pair] = { ...prior, paused: true };
+            writeJsonFile(loopsFile, pairs);
+            for (const session of [from, to]) {
+              const notice = {
+                id: `pm-${randomBytes(4).toString('hex')}`, sentAt: now, ack: false,
+                from: { session: 'reply-waiter', tool: 'reply-waiter', folder: 'local' },
+                body: `Peer messages between ${from} and ${to} ${reason}. A human turn or a gap over 120 seconds resets the guard.`,
+              };
+              locked(inboxFile(session), () => writeJsonFile(inboxFile(session), [...inbox(session), notice]));
+            }
+          }
+          throw new Error(`Nothing was sent: ${reason}`);
+        }
         const key = pairKey(from, to);
         const recent = listOf(all[key]).filter(time => at - Date.parse(time) < dayMs);
         const lastHour = recent.filter(time => at - Date.parse(time) < hourMs);
@@ -184,6 +211,8 @@ export function peerStore(dir = peerStateDir()) {
           throw new Error(`Limit reached: ${limits.daily} messages a day from ${from} to ${to}. Nothing was sent.`);
         }
         if (record) {
+          pairs[pair] = { from, at, count };
+          writeJsonFile(loopsFile, pairs);
           writeJsonFile(sentFile, { ...all, [key]: [...recent, now] });
         }
       }),
@@ -415,7 +444,9 @@ export function sendPeer({
   if (forwardsReceived(text + (attachment?.toString() ?? ""), store.received(from.session), target)) {
     throw new Error('This repeats a peer message another session sent you. Peer messages are never forwarded to a third session. Nothing was sent.');
   }
-  store.spend({ from: from.session, to: target, now, limits, record: !dryRun });
+  const threshold = Number(env.REPLY_WAITER_PEER_LOOP);
+  const loopLimit = Number.isSafeInteger(threshold) && threshold > 0 ? threshold : 12;
+  store.spend({ from: from.session, to: target, now, limits, record: !dryRun, loopLimit });
   const recipient = sessions[target];
   const message = { id: `pm-${randomBytes(4).toString('hex')}`, from, body: text, ack: !expectReply && (ack || (!attachment && isAck(text))), sentAt: now,
     ...(re && { re }), ...(expectReply && { deadline: new Date(due).toISOString(), within: within ?? '4h' }) };
@@ -538,6 +569,12 @@ if (isMainModule(import.meta.url)) {
   exitWhenCodeChanges(import.meta.url, { lockDir: peerStateDir() });
   const input = readHookInput();
   const session = input.session_id;
+  if (input.hook_event_name === 'UserPromptSubmit' || process.argv[2] === 'human') {
+    if (session && typeof input.prompt === 'string' && input.prompt.trim() && !deliveredFrame.test(input.prompt)) {
+      peerStore().humanTurn(session);
+    }
+    process.exit(0);
+  }
   if (!session) {
     process.exit(0);
   }

@@ -498,3 +498,41 @@ test('secret names, symlink targets, tokens and embedded controls are refused',(
     assert.throws(()=>attach(file),/Nothing was sent/);
   }
 });
+test('only fast alternating replies trip the persistent loop guard and notify each peer once', () => {
+  const store = fixture({ a: {tool:'codex'}, b: {tool:'claude'}, c: {tool:'codex'} });
+  const sendAt = (fromSession, to, seconds, threshold = 2) => send(peerStore(store.dir), {
+    fromSession, to, body:'progress', env:{REPLY_WAITER_PEER_LOOP: String(threshold)}, limits:{hourly:100,daily:200},
+    now:new Date(Date.parse(t0)+seconds*1000).toISOString(),
+  });
+  sendAt('a','b',0);
+  sendAt('b','a',120);
+  assert.throws(()=>sendAt('a','b',121),/Nothing was sent: paused, 2/);
+  assert.throws(()=>sendAt('b','a',122),/paused/);
+  for (const session of ['a','b']) assert.equal(store.inbox(session).filter(m=>m.from.tool==='reply-waiter').length,1);
+  sendAt('a','c',123);
+  store.humanTurn('a');
+  sendAt('a','b',124);
+  sendAt('b','a',125);
+  store.humanTurn('b');
+  sendAt('a','b',126);
+  for(let i=0;i<50;i++) sendAt(i%2?'a':'b',i%2?'b':'a',250+i*121);
+  for(let i=0;i<20;i++) {
+    sendAt('a','b',7000+i*3);
+    sendAt('b','a',7001+i*3);
+    store.humanTurn('a');
+  }
+});
+
+test('prompt hook excludes peer frames and resets the default guard after twelve messages', async () => {
+  const store = fixture({ a: {tool:'codex'}, b: {tool:'claude'} });
+  const exchange = i => send(store,{fromSession:i%2?'a':'b',to:i%2?'b':'a',body:'build result',limits:{hourly:40,daily:100}});
+  for(let i=0;i<12;i++) exchange(i);
+  const prompt = text => new Promise((resolve,reject)=>{
+    const child=execFile(process.execPath,[peerHook,'human'],{env:{REPLY_WAITER_STATE_DIR:store.dir}},error=>error?reject(error):resolve());
+    child.stdin.end(JSON.stringify({session_id:'a',hook_event_name:'UserPromptSubmit',prompt:text}));
+  });
+  await prompt(frameMessages(store.inbox('a'),'codex'));
+  assert.throws(()=>exchange(12),/paused, 12/);
+  await prompt('Continue');
+  exchange(12);
+});
