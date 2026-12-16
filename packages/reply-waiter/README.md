@@ -795,11 +795,13 @@ Automatic retries are off by default. To enable them, add `autoRerun` to `github
 }
 ```
 
-- `cancelledDuplicates` retries a cancelled job only when a same-name job on the same head succeeded or is running. A queued job can trigger a duplicate alert but cannot authorize a retry.
-- `flakyJobs` retries failed jobs whose full name matches a case-sensitive pattern. `*` matches any text, including slashes. All other characters are literal.
+- `cancelledDuplicates` retries a cancelled job only after another job with the same name succeeds on the same commit. Running or queued jobs can trigger duplicate alerts only.
+- `flakyJobs` retries failed jobs whose full name matches a case-sensitive pattern. Name test jobs only. `*` matches any text, including slashes. All other characters are literal. A pattern containing only stars or whitespace disables automatic retries.
 - `maxPerHead` limits requests per job name and commit in a repository. The watcher saves each attempt before sending it, so sessions share the limit across restarts. A timeout or rejected request consumes an attempt. Raising the limit lets a new failed job ID qualify. It never retries the same ID twice.
 
-The watcher checks that the change is open, ready for review and still on the same commit immediately before each request. It only retries jobs on changes you authored, actively claimed or reviewed on that head. It skips merge queues and merge trains. Accepted requests appear in the alert with a link. GitLab also requires pipeline events to be enabled. Its first baseline and dry runs never submit retries.
+On GitHub, the watcher waits for the entire workflow run to finish before spending a retry, even when one test shard fails early. On GitLab, enable pipeline events. The first GitLab baseline and dry runs never submit retries.
+
+The watcher checks that the change is open, ready for review and still on the same commit immediately before each request. It only retries jobs on changes you authored, actively claimed or reviewed on that head. It skips merge queues and merge trains. Accepted requests appear in the alert with a link.
 
 Give GitHub Actions write access or use a GitLab token with permission to retry jobs only if you enable this option. [GitHub’s job endpoint](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run) also reruns jobs that depend on the selected job. [GitLab’s retry endpoint](https://docs.gitlab.com/api/jobs/#retry-a-job) targets a single job.
 

@@ -72,7 +72,8 @@ async function retryJob(gh, client, root, pull, job, reserve) {
   const { sha, ref } = pull.head;
   const url = `${root}/actions/runs/${job.id}`;
   const [run] = gh(url);
-  if (!ref || ref.startsWith('gh-readonly-queue/') || run?.head_sha !== sha || run.head_branch !== ref || String(run.id) !== job.id ||
+  if (run?.status !== 'completed') return;
+  if (!ref || ref.startsWith('gh-readonly-queue/') || run.head_sha !== sha || run.head_branch !== ref || String(run.id) !== job.id ||
       !['pull_request', 'push'].includes(run.event)) return;
   if (pull.head.repo?.id && run.head_repository?.id !== pull.head.repo.id) return;
   if (run.pull_requests?.length && !run.pull_requests.some(item => item.number === pull.number)) return;

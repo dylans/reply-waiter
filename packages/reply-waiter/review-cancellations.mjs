@@ -12,7 +12,7 @@ function retryPolicy(config) {
   const policy = { ...githubDefaults.autoRerun, ...config.autoRerun };
   const { maxPerHead, cancelledDuplicates, flakyJobs } = policy;
   if (!Number.isSafeInteger(maxPerHead) || maxPerHead < 1 || typeof cancelledDuplicates !== 'boolean' ||
-      !Array.isArray(flakyJobs) || !flakyJobs.every(item => typeof item === 'string' && item.trim())) return;
+      !Array.isArray(flakyJobs) || !flakyJobs.every(item => typeof item === 'string' && /[^*\s]/.test(item))) return;
   if (cancelledDuplicates || flakyJobs.length) return policy;
 }
 
@@ -83,7 +83,7 @@ function eligible(job, jobs, policy) {
   if (!job.jobId || !job.name) return false;
   if (['failure', 'failed'].includes(job.result)) return policy.flakyJobs.some(pattern => matchesName(job.name, pattern));
   return policy.cancelledDuplicates && ['cancelled', 'canceled'].includes(job.result) &&
-    jobs.some(other => other.current && other.name === job.name && ['success', 'in_progress', 'running'].includes(other.result));
+    jobs.some(other => other.current && other.name === job.name && other.result === 'success');
 }
 
 async function retryJobs(jobs, policy, evidence, claimOptions, state) {

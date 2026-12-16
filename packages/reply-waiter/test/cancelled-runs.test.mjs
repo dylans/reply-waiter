@@ -76,7 +76,7 @@ function retryFixture(t) {
   mr.author.username = me;
   mr.state = 'opened';
   mr.source_branch = 'feature';
-  const run = { id: 10, head_sha: sha, head_branch: 'feature', head_repository: { id: 32 }, event: 'pull_request' };
+  const run = { id: 10, head_sha: sha, head_branch: 'feature', head_repository: { id: 32 }, event: 'pull_request', status: 'completed' };
   const jobs = [];
   routes['actions/runs/10'] = [run];
   routes['actions/runs/10/jobs'] = [{ jobs }];
@@ -122,12 +122,43 @@ test('GitHub retries the matching job, rechecks the head last and persists the b
   assert.equal(posts.length, 2);
 });
 
-test('two watchers sharing a state directory cannot both retry the same failed job', async t => {
-  const { github, addJob, posts } = retryFixture(t);
+test('GitHub saves the retry for a failed shard until the workflow finishes', async t => {
+  const { github, run, posts, addJob, calls } = retryFixture(t);
+  addJob(11, 'Unit (1 of 2)', 'failure');
+  let state = {};
+  for (const status of ['in_progress', 'queued', undefined]) {
+    run.status = status;
+    const result = await github(state, { autoRerun });
+    assert.deepEqual(posts, []);
+    assert.doesNotMatch(githubWake(result, {}) ?? '', /requested rerun/);
+    state = result.state;
+  }
+  assert.equal(calls.includes('actions/runs/10/jobs'), false);
+  run.status = 'completed';
+  const finished = await github(state, { autoRerun });
+  assert.match(githubWake(finished, {}), /requested rerun of Unit \(1 of 2\)/);
+  await github(finished.state, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('a wildcard-only pattern disables automatic retries even alongside a valid pattern', async t => {
+  const { github, posts, addJob } = retryFixture(t);
+  addJob(11, 'Publish', 'failure');
+  addJob(12, 'Unit Tests', 'failure');
+  for (const pattern of ['*', '**', ' * * ', '   ']) {
+    await github({}, { autoRerun: { flakyJobs: ['Unit *', pattern] } });
+    assert.deepEqual(posts, [], pattern);
+  }
+});
+
+test('two GitHub reviewers sharing a state directory cannot both retry the same failed job', async t => {
+  const { github, addJob, posts, pull, routes } = retryFixture(t);
+  pull.user.login = 'author';
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'COMMENTED', commit_id: sha }];
   addJob(11, 'Unit Tests', 'failure');
   const results = await Promise.all([github({}, { autoRerun }), github({}, { autoRerun })]);
   assert.equal(posts.length, 1);
-  assert.equal(results.filter(result => githubWake(result, {}).includes('requested rerun')).length, 1);
+  assert.equal(results.filter(result => githubWake(result, {})?.includes('requested rerun')).length, 1);
 });
 
 test('GitHub checks the live head again for every job and preserves the first notice if the head moves', async t => {
@@ -143,7 +174,7 @@ test('GitHub checks the live head again for every job and preserves the first no
   assert.match(githubWake(result, {}), /requested rerun of Unit A/);
 });
 
-test('GitHub retries only cancelled duplicates with a successful or running sibling', async t => {
+test('GitHub reports running duplicates and retries the cancellation only after a sibling succeeds', async t => {
   const { github, addJob, checks, posts } = retryFixture(t);
   addJob(11, 'A', 'cancelled');
   addJob(12, 'B', 'cancelled');
@@ -155,15 +186,22 @@ test('GitHub retries only cancelled duplicates with a successful or running sibl
   checks.push({ name: 'C', head_sha: sha, status: 'in_progress', app: { slug: 'github-actions' } },
     { name: 'D', head_sha: 'past', conclusion: 'success', app: { slug: 'github-actions' } },
     { name: 'E', head_sha: sha, status: 'queued', app: { slug: 'github-actions' } });
-  await github({}, { autoRerun: { flakyJobs: ['*'] } });
+  await github({}, { autoRerun: { flakyJobs: ['A*'] } });
   assert.equal(posts.length, 0);
   const result = await github({}, { autoRerun });
-  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/13/rerun']);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
   const message = githubWake(result, {});
   assert.match(message, /requested rerun.*A/);
   assert.match(message, /cancelled: B/);
-  assert.doesNotMatch(message, /cancelled duplicate: [AC],/);
+  assert.doesNotMatch(message, /cancelled duplicate: A,/);
+  assert.match(message, /cancelled duplicate: C, run 10/);
   assert.match(message, /cancelled duplicate: E, run 10/);
+  const sibling = checks.find(check => check.status === 'in_progress');
+  sibling.status = 'completed';
+  sibling.conclusion = 'success';
+  const next = await github(result.state, { autoRerun });
+  assert.match(githubWake(next, {}), /requested rerun of C/);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/13/rerun']);
 });
 
 test('GitHub refuses moved heads, queue runs, stale jobs, unrelated branches and inactive settings', async t => {
@@ -251,13 +289,39 @@ test('GitHub writes use the single job endpoint without pagination', () => {
   assert.deepEqual(calls, [['gh', ['api', '--method', 'POST', '--silent', 'repos/example/app/actions/jobs/11/rerun']]]);
 });
 
+test('two GitLab watchers reach the final head read before either reserves and only one submits the retry', async t => {
+  const { gitlab, calls, routes, posts } = retryFixture(t);
+  routes['merge_requests/1/pipelines'] = [{ id: 10, sha, ref: 'feature', status: 'failed' }];
+  routes['pipelines/10/jobs'] = [{ id: 11, name: 'Unit Tests', status: 'failed' }];
+  const results = await Promise.all([gitlab(undefined, { autoRerun }), gitlab(undefined, { autoRerun })]);
+  assert.deepEqual(calls.filter(call => call === 'merge_requests/1' || call === 'POST'), ['merge_requests/1', 'merge_requests/1', 'POST']);
+  assert.equal(posts.length, 1);
+  assert.equal(results.filter(result => result.events.some(event => event.detail.startsWith('requested rerun'))).length, 1);
+});
+
+test('GitLab reports a running sibling and retries only after it succeeds', async t => {
+  const { gitlab, routes, posts } = retryFixture(t);
+  const pipeline = { id: 10, sha, ref: 'feature', status: 'running' };
+  const sibling = { id: 12, name: 'Unit Tests', status: 'running' };
+  routes['merge_requests/1/pipelines'] = [pipeline];
+  routes['pipelines/10/jobs'] = [{ id: 11, name: 'Unit Tests', status: 'canceled' }, sibling];
+  const first = await gitlab(undefined, { autoRerun });
+  assert.match(gitlabWake(first.events), /cancelled duplicate: Unit Tests/);
+  assert.deepEqual(posts, []);
+  pipeline.status = 'success';
+  sibling.status = 'success';
+  const next = await gitlab(first.state, { autoRerun });
+  assert.match(gitlabWake(next.events), /requested rerun of Unit Tests/);
+  assert.deepEqual(posts, ['https://gitlab.com/api/v4/projects/example%2Fapp/jobs/11/retry']);
+});
+
 test('GitLab retries eligible jobs on the head, excludes merge trains, and never writes during a dry run', async t => {
   const { routes, lookup, posts, post, calls, mr } = retryFixture(t);
   const pipeline = { id: 10, sha, ref: 'refs/merge-requests/1/head', status: 'failed' };
   routes['merge_requests/1/pipelines'] = [pipeline];
   routes['pipelines/10/jobs'] = [
     { id: 11, name: 'Unit Tests', status: 'failed' }, { id: 12, name: 'Docs', status: 'failed' },
-    { id: 13, name: 'Build', status: 'canceled' }, { id: 14, name: 'Build', status: 'running' },
+    { id: 13, name: 'Build', status: 'canceled' }, { id: 14, name: 'Build', status: 'success' },
   ];
   const config = { projects: [project], events: { pipeline: true }, autoRerun };
   const options = {
