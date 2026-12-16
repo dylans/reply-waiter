@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.14.3
+
+### Patch Changes
+
+- 5119d28: Deliver replies from the same poll together in chronological order. Keep distinct GitHub comments that share a timestamp and report checks waiting for maintainer approval separately from failures.
+
 ## 0.14.2
 
 ### Patch Changes
