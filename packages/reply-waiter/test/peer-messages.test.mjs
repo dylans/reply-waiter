@@ -442,7 +442,7 @@ test('file-only sends verify private copies, cap previews, detect tampering and 
 
 test('unsafe or oversized files never enter the inbox', () => {
   const store = fixture({ other: { tool: 'claude' } });
-  for (const [name, content] of [['.env.test','a'],['id_rsa','a'],['a.pem','a'],['notes','PRIVATE KEY'],['notes','ghp_exampletoken'],['notes', Buffer.from([255])],['notes','a'.repeat(262145)]]) {
+  for (const [name, content] of [['.env.test','a'],['id_rsa','a'],['a.pem','a'],['notes','PRIVATE KEY'],['notes','ghp_' + 'a'.repeat(36)],['notes', Buffer.from([255])],['notes','a'.repeat(262145)]]) {
     const file = path.join(store.dir, name);
     fs.writeFileSync(file, content);
     assert.throws(() => send(store, { to: 'other', fromSession: 'one', file }), /Nothing was sent/);
@@ -454,8 +454,8 @@ test('a token prefix inside an ordinary word does not make the file secret', () 
   const store = fixture({ other: { tool: 'claude' } });
   const file = path.join(store.dir, 'notes');
   const attach = () => send(store, { to: 'other', fromSession: 'one', file });
-  fs.writeFileSync(file, 'Run the task-runner before release.');
-  assert.equal(attach().message.attachment.preview, 'Run the task-runner before release.');
+  fs.writeFileSync(file, 'Run the task-runner with ASIAN-PACIFIC, laughs_counter_total and highs_and_lows.');
+  assert.equal(attach().message.attachment.preview, 'Run the task-runner with ASIAN-PACIFIC, laughs_counter_total and highs_and_lows.');
   fs.writeFileSync(file, 'key=sk-exampletoken');
   assert.throws(attach, /Nothing was sent/);
   assert.equal(store.inbox('other').length, 1);
@@ -493,7 +493,7 @@ test('secret names, symlink targets, tokens and embedded controls are refused',(
   }
   fs.symlinkSync(path.join(store.dir,'server.key'),file+'.link');
   assert.throws(()=>attach(file+'.link'),/Nothing was sent/);
-  for(const value of ['a\u0001b','ASIAexampletoken','sk_live_exampletoken','rk_live_exampletoken','xapp-exampletoken','npm_'+'x'.repeat(36)]){
+  for(const value of ['a\u0001b','ASIA' + 'X'.repeat(16), 'AKIA' + '1'.repeat(16),'sk_live_exampletoken','rk_live_exampletoken','xapp-exampletoken','npm_'+'x'.repeat(36)]){
     fs.writeFileSync(file,value);
     assert.throws(()=>attach(file),/Nothing was sent/);
   }

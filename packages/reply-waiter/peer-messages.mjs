@@ -220,7 +220,7 @@ const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 256 * 1024;
 const sensitiveName = /^(?:\.env.*|id_(?:rsa|dsa|ecdsa|ed25519)|.*\.(?:pem|key|p12|pfx)|credentials\.json|\.npmrc|\.netrc|secrets\.ya?ml)$/i;
-const sensitiveText = /PRIVATE KEY|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xapp-|\bsk-|[sr]k_live_|AKIA|ASIA|AIza|eyJ[\w-]+\.)[\w-]{6,}|\bnpm_[A-Za-z0-9]{36}\b/;
+const sensitiveText = /PRIVATE KEY|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36}|\b(?:github_pat_|glpat-|xox[baprs]-|xapp-|sk-|[sr]k_live_|AIza|eyJ[\w-]+\.)[\w-]{6,}|\bnpm_[A-Za-z0-9]{36}\b/;
 
 function expireCopies(dir) {
   if (!fs.existsSync(dir)) return;
