@@ -29,10 +29,12 @@ export function digestSummary(file, { now = new Date().toISOString(), days = 7 }
     if (!entry || Date.parse(entry.at) < since) {
       continue;
     }
-    const day = entry.at.slice(0, 10);
-    byDay.set(day, [...(byDay.get(day) ?? []), `${entry.kind} ${entry.key}${entry.summary ? ` (${entry.summary})` : ''}`]);
+    const readiness = entry.kind === 'readiness';
+    const heading = entry.at.slice(0, 10) + (readiness ? ' readiness' : ' off');
+    const label = readiness ? entry.key : `${entry.kind} ${entry.key}`;
+    byDay.set(heading, [...(byDay.get(heading) ?? []), entry.summary ? `${label} (${entry.summary})` : label]);
   }
   return [...byDay]
     .sort(([a], [b]) => b.localeCompare(a))
-    .map(([day, items]) => `${day} off: ${items.join('; ')}`);
+    .map(([day, items]) => `${day}: ${items.join('; ')}`);
 }

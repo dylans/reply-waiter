@@ -727,3 +727,11 @@ Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable t
 ### Show commit subjects since review
 
 Set `showCommitSubjects` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. Review updates list up to eight subjects and a changed-file count. Base merges collapse into one line. GitLab selects the last merge request version available at your last comment and compares it with the current version. Rewritten heads are identified separately.
+
+### Notify authors when their changes are ready
+
+Set `watchReady` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, optionally set `readyReviewer` to the exact login of your automated reviewer. Leaving it unset skips this condition. Missing conditions appear in the digest. The watcher never queues or merges.
+
+- GitHub requires an approved review decision, a counting human approval and a mergeable, unblocked head. At least one required check must be reported and all must pass (including skipped and neutral runs). The latest configured reviewer result must be a review on this commit or its linked summary (`#issuecomment-N`) by the same reviewer. A timestamp alone never qualifies. Without a review on this commit, `readyReviewerCheck` can name a successful check on this exact head. Extra count limits require explicit counts in the check output.
+- `readyReviewerMax` defaults to `{"blocking":0}`. To require zero findings across all three categories, set `{"blocking":0,"suggestions":0,"questions":0}`. Missing required counts prevent a notice.
+- GitLab requires mergeable status, a successful head pipeline, satisfied approvals and no unresolved blocking discussions. When approval rules are unavailable, the digest uses the remaining approval count.

@@ -115,7 +115,7 @@ What nobody should be woken for, but someone should be able to find, goes into a
 | Export | What it does |
 |---|---|
 | `recordDigest(file, entries, at)` | Appends each `{ kind, key, summary }` with the time `at`. |
-| `digestSummary(file, { now, days = 7 })` | One line per day, newest first: `2026-12-08 off: kind key (summary); …`. |
+| `digestSummary(file, { now, days = 7 })` | Separate readiness and off lines per day, newest first: `2026-12-08 off: kind key (summary); …`. |
 
 ## Waking
 

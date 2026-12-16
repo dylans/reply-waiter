@@ -96,6 +96,7 @@ test('an event set to off never wakes, and the digest still lists it', () => {
     ...noEvents(),
     feedback: [{ repo: 'acme/app', pull: pull(6, 'me'), items: [{ user: { login: 'sam' }, state: 'APPROVED' }] }],
     closed: [{ repo: 'acme/app', pull: pull(5, 'me'), merged: true }],
+    readinessDigest: [{ kind: 'readiness', key: 'acme/app#6', summary: 'needs: green checks' }],
   };
 
   const own = deliver({ result, store, session: 'a', scope: true, now: '2026-12-08T10:00:00Z', profile: { preset: 'engineer', overrides: {} } });
@@ -103,7 +104,10 @@ test('an event set to off never wakes, and the digest still lists it', () => {
   assert.deepEqual(own.feedback.map(({ pull: { number } }) => number), [6]);
   assert.deepEqual(own.closed, []);
   assert.equal(store.takeBatch('a'), null);
-  assert.deepEqual(digestLines(store.dir, { now: '2026-12-08T12:00:00Z' }), ['2026-12-08 off: closed acme/app#5 (merged)']);
+  assert.deepEqual(digestLines(store.dir, { now: '2026-12-08T12:00:00Z' }), [
+    '2026-12-08 readiness: acme/app#6 (needs: green checks)',
+    '2026-12-08 off: closed acme/app#5 (merged)',
+  ]);
 });
 
 test('a review from someone outside the reviewed authors is off and goes to the digest', () => {

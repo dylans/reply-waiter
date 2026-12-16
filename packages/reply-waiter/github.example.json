@@ -3,6 +3,10 @@
   "watchReviewCI": false,
   "holdReviewRequests": false,
   "showCommitSubjects": false,
+  "watchReady": false,
+  "readyReviewerMax": { "blocking": 0 },
+  "readyReviewerCheck": null,
+  "readyReviewer": "review-bot[bot]",
   "repos": [
     "your-org/your-repo"
   ],

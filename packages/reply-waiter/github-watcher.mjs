@@ -30,7 +30,7 @@ import {
 } from './github-routing.mjs';
 import { reviewCandidate, cachedClaim } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
-import { humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
+import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { cancellationNotices, releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
@@ -63,6 +63,10 @@ export function readConfig(file = configPath(), profile = null) {
     ignoreReviewers: config.ignoreReviewers ?? [],
     holdReviewRequests: config.holdReviewRequests === true,
     showCommitSubjects: config.showCommitSubjects === true,
+    watchReady: config.watchReady === true,
+    readyReviewer: config.readyReviewer,
+    readyReviewerCheck: config.readyReviewerCheck,
+    readyReviewerMax: config.readyReviewerMax,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -404,11 +408,104 @@ function reviewedChecks(gh, repo, pull) {
   if (gh(`repos/${repo}/pulls/${pull.number}`)[0]?.head?.sha === sha) return finishedChecks(`#${pull.number}`, sha, failures);
 }
 
+export const readinessQuery = `query($owner:String!, $name:String!, $number:Int!, $after:String) {
+  repository(owner:$owner,name:$name) {
+    pullRequest(number:$number) {
+      state isDraft headRefOid reviewDecision
+      latestOpinionatedReviews(first:100,writersOnly:true) { nodes { state author { __typename login } } }
+      reviewRequests(first:100) { nodes { requestedReviewer { ... on Team { slug } } } }
+      commits(last:1) { nodes { commit {
+        oid statusCheckRollup { contexts(first:100, after:$after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on CheckRun { isRequired(pullRequestNumber:$number) status conclusion }
+            ... on StatusContext { isRequired(pullRequestNumber:$number) state }
+          }
+        } }
+      } } }
+    }
+  }
+}`;
+
+function withinLimits(text, limits) {
+  const body = String(text ?? '').replace(/[*_`]/g, '');
+  if (!/^[ \t|]*(?:🔴[ \t]*)?\d+[ \t]+blocking\b/im.test(body)) return false;
+  const counts = {};
+  for (const [, count, key] of body.toLowerCase().matchAll(/\b(\d+)\s+(blocking|suggestion|question)s?\b/g)) {
+    const field = key === 'blocking' ? key : key + 's';
+    counts[field] = Math.max(counts[field] ?? 0, Number(count));
+  }
+  return Object.entries(limits).every(([field, limit]) => Number.isSafeInteger(limit) && limit >= 0 && counts[field] <= limit);
+}
+
+function cleanReview(reviews, comments, runs, reviewer, checkName, sha, limits) {
+  const results = reviews.filter(item => item.commit_id === sha && login(item) === reviewer);
+  if (!results.length) {
+    if (!checkName) return false;
+    const run = runs.filter(item => item.head_sha === sha && item.name === checkName).sort((a,b) => b.id - a.id)[0];
+    if (run?.status !== 'completed' || run.conclusion !== 'success') return false;
+    const output = [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean).join('\n');
+    return /\d+\s+blocking/i.test(output) || Object.keys(limits).length > 1 ? withinLimits(output, limits) : true;
+  }
+  const time = item => Date.parse(item.submitted_at ?? item.created_at) || 0;
+  const latest = Math.max(...results.map(time));
+  return results.filter(item => time(item) === latest).every(item => {
+    if (!['COMMENTED', 'APPROVED'].includes(item.state)) return false;
+    const link = /#issuecomment-(\d+)\b/.exec(item.body ?? '');
+    if (!link) return withinLimits(item.body, limits);
+    const summary = comments.find(comment => String(comment.id) === link[1] && login(comment) === reviewer);
+    return Boolean(summary && withinLimits(summary.body, limits));
+  });
+}
+
+function queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs) {
+  const [owner, name] = repo.split('/');
+  const sha = pull.head.sha;
+  const needs = [];
+  const required = [];
+  const variables = { owner, name, number: pull.number };
+  let pr;
+  let head;
+  for (;;) {
+    const response = gh.graphql(readinessQuery, variables);
+    pr = response?.data?.repository?.pullRequest;
+    if (response?.errors?.length || !pr) throw new Error('Readiness unavailable');
+    head = pr.commits.nodes[0]?.commit;
+    if (pr.isDraft || pr.state !== 'OPEN' || pr.headRefOid !== sha || head?.oid !== sha || detail?.head?.sha !== sha) return ['current open head'];
+    const contexts = head.statusCheckRollup?.contexts;
+    if (!contexts) break;
+    required.push(...contexts.nodes.filter(check => check.isRequired));
+    if (!contexts.pageInfo.hasNextPage) break;
+    const cursor = contexts.pageInfo.endCursor;
+    if (!cursor || cursor === variables.after) throw new Error('Missing readiness cursor');
+    variables.after = cursor;
+  }
+  if (detail.mergeable_state === 'dirty' || detail.mergeable === false) needs.push('no conflicts');
+  else if (detail.mergeable !== true) needs.push('mergeability pending');
+  if (!required.length || !required.every(check => check.state === 'SUCCESS' ||
+      (check.status === 'COMPLETED' && ['SUCCESS','SKIPPED','NEUTRAL'].includes(check.conclusion)))) needs.push('green checks');
+  const reviewer = config.readyReviewer;
+  const human = pr.latestOpinionatedReviews.nodes.some(review => review.state === 'APPROVED' && review.author?.__typename === 'User' &&
+    review.author.login !== login(pull) && review.author.login !== reviewer);
+  if (pr.reviewDecision !== 'APPROVED' || !human) {
+    const teams = pr.reviewRequests.nodes.map(request => request.requestedReviewer?.slug).filter(Boolean);
+    needs.push(...(teams.length ? teams.map(team => team + ' approval') : ['human approval']));
+  }
+  else if (detail.mergeable_state === 'blocked') needs.push('merge requirements');
+  const limits = { blocking: 0, ...config.readyReviewerMax };
+  if (reviewer && !cleanReview(reviews, comments, runs, reviewer, config.readyReviewerCheck, sha, limits)) {
+    const summary = Object.entries(limits).map(([key, value]) => value + ' ' + key).join(', ');
+    needs.push(`${reviewer} review with ${summary}`);
+  }
+  return needs;
+}
+
 export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
   const toReview = [];
   const attention = [];
   const updates = [];
+  const readinessDigest = [];
   const firstRun = !state.started;
   const nextState = {
     lastMessage: state.lastMessage ?? null,
@@ -424,6 +521,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     ...(config.flagCancelledRuns ? { cancellations: { ...state.cancellations }, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, ciClaims: { ...state.ciClaims } } : {}),
     ...(config.holdReviewRequests ? { reviewHolds: {} } : {}),
+    ...(config.watchReady ? { readiness: { ...state.readiness } } : {}),
     threadsSeen: { ...state.threadsSeen },
     editsSeen: { ...state.editsSeen },
   };
@@ -453,10 +551,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         openNow.add(key);
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
+        const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
+        const comments = gh(`repos/${repo}/issues/${pull.number}/comments?per_page=100`);
         const items = [
-          ...gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`),
+          ...reviews,
           ...gh(`repos/${repo}/pulls/${pull.number}/comments?per_page=100`),
-          ...gh(`repos/${repo}/issues/${pull.number}/comments?per_page=100`),
+          ...comments,
         ];
         const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
         if (fresh.length > 0) {
@@ -483,6 +583,19 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (!pull.draft) {
           const detail = gh(`repos/${repo}/pulls/${pull.number}`)[0];
           const runs = gh(`repos/${repo}/commits/${pull.head.sha}/check-runs?per_page=100`).flatMap(page => page.check_runs ?? [page]);
+          if (config.watchReady && !state.readiness?.[key]?.announced.includes(pull.head.sha)) {
+            let needs;
+            try {
+              needs = queueNeeds(gh, repo, pull, detail, reviews, config, comments, runs);
+            } catch (error) {
+              await reporter?.reportOnce(`ready:${key}@${pull.head.sha}`, error, { service: 'github' });
+              needs = ['readiness data'];
+            }
+            const result = readiness(state.readiness?.[key], pull.head.sha, needs, key);
+            nextState.readiness[key] = result.state;
+            if (result.digest) readinessDigest.push(result.digest);
+            if (result.ready) updates.push({repo,pull,kind:'green',text:`ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.`});
+          }
           const reasons = attentionFor(detail, runs);
           const signature = `${pull.head.sha} ${reasons.join('; ')}`;
           if (reasons.length > 0 && nextState.attentionSeen[key] !== signature) {
@@ -640,6 +753,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       continue;
     }
     delete nextState.ownOpen[key];
+    if (nextState.readiness) delete nextState.readiness[key];
     const detail = gh(`repos/${own.repo}/pulls/${own.number}`)[0];
     if (detail?.state === 'closed') {
       closed.push({
@@ -652,7 +766,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const holds = Object.entries(nextState.reviewHolds ?? {}).filter(([key, hold]) =>
     hold.sha !== state.reviewHolds?.[key]?.sha || hold.reviewer !== state.reviewHolds?.[key]?.reviewer
   ).map(([key, hold]) => heldReview(key, hold.reviewer));
-  return { feedback, toReview, attention, closed, updates, state: nextState, ...(holds.length ? { holds } : {}) };
+  return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.length ? { holds } : {}) };
 }
 
 export const isRecent = (pull, nowIso, hours) =>
@@ -845,6 +959,7 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   const { kept: unbound, held } = holdBound(result, bound);
   const { kept, claimed } = holdClaimed(unbound, now);
   recordOff(store.dir, result.holds ?? [], now);
+  recordOff(store.dir, result.readinessDigest ?? [], now);
   recordOff(store.dir, claimed, now);
   recordOff(
     store.dir,

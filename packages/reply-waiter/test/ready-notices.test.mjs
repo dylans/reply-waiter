@@ -1,0 +1,238 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { check } from '../github-watcher.mjs';
+import { projectEvents } from '../gitlab-watcher.mjs';
+
+const now = '2026-12-14T12:00:00Z';
+const sha = 'abcdef123456';
+const me = 'reader';
+const repo = 'example/app';
+const project = { host: 'gitlab.com', project: repo };
+function fixture() {
+  const pull = { number: 1, user: { login: 'author' }, head: { sha }, base: { ref: 'main' }, title: 'Change' };
+  const mr = { iid: 1, sha, author: { username: 'author' }, reviewers: [{ username: me }], title: 'Change', created_at: now };
+  const routes = { 'pulls/1': [pull], 'merge_requests/1': mr };
+  const calls = [];
+  const lookup = (url) => {
+    const route = decodeURIComponent(url)
+      .split(repo + '/')
+      .at(-1)
+      .split('?')[0];
+    calls.push(route);
+    if (route === 'pulls') return [pull];
+    if (route === 'merge_requests') return [mr];
+    return routes[route] ?? [];
+  };
+  const github = (state = {}, options = {}) =>
+    check({
+      config: {
+        repos: [repo],
+        watchOwnPullRequests: true,
+        watchReviewQueue: true,
+        ignoreAuthors: [],
+        ignoreCommenters: [],
+        watchReady: true,
+        ...options,
+      },
+      state,
+      me,
+      gh: lookup,
+      now: () => now,
+    });
+  const gitlab = (state = { since: '2026-12-14T11:00:00Z' }, options = {}) =>
+    projectEvents({
+      project,
+      me,
+      state,
+      now,
+      get: lookup,
+      watchReady: true,
+      events: { review: true, opened: true, ready: true, pipeline: true },
+      ...options,
+    });
+  return { pull, mr, routes, calls, github, gitlab, lookup };
+}
+
+test('GitHub names missing conditions and announces a ready head once', async () => {
+  const { lookup, routes, pull } = fixture();
+  pull.user.login = me;
+  pull.mergeable = false;
+  const contexts = { nodes: [{ isRequired: true, status: 'COMPLETED', conclusion: 'FAILURE' }], pageInfo: { hasNextPage: false } };
+  const commit = { oid: sha, statusCheckRollup: { contexts } };
+  const pr = {
+    state: 'OPEN',
+    headRefOid: sha,
+    commits: { nodes: [{ commit }] },
+    reviewDecision: 'REVIEW_REQUIRED',
+    reviewRequests: { nodes: [{ requestedReviewer: { slug: 'team' } }] },
+    latestOpinionatedReviews: { nodes: [] },
+  };
+  lookup.graphql = () => ({ data: { repository: { pullRequest: pr } } });
+  const run = (state) =>
+    check({
+      config: { repos: [repo], watchOwnPullRequests: true, watchReady: true, readyReviewer: 'review-bot', ignoreCommenters: [] },
+      state,
+      me,
+      gh: lookup,
+      now: () => now,
+    });
+  const first = await run({});
+  assert.match(first.readinessDigest[0].summary, /no conflicts, green checks, team approval, review-bot review with 0 blocking/);
+  pull.mergeable = true;
+  pr.reviewDecision = 'APPROVED';
+  contexts.nodes[0].conclusion = 'SUCCESS';
+  routes['pulls/1/reviews'] = [{ user: { login: 'review-bot' }, state: 'COMMENTED', commit_id: sha, body: '0 blocking' }];
+  for (const author of [
+    { __typename: 'Bot', login: 'bot' },
+    { __typename: 'User', login: me },
+  ]) {
+    pr.latestOpinionatedReviews.nodes = [{ state: 'APPROVED', author }];
+    assert.equal((await run({})).updates.length, 0);
+  }
+  pr.latestOpinionatedReviews.nodes = [{ state: 'APPROVED', author: { __typename: 'User', login: 'other' } }];
+  const good = await run(first.state);
+  assert.match(good.updates[0].text, /ready to queue: #1 Change/);
+  assert.deepEqual((await run(good.state)).updates, []);
+  pull.head.sha = pr.headRefOid = commit.oid = 'next';
+  routes['pulls/1/reviews'][0].commit_id = 'next';
+  assert.equal((await run(good.state)).updates.length, 1);
+  pull.draft = true;
+  assert.deepEqual((await run({})).updates, []);
+});
+test('GitLab lists unmet merge conditions and emits one notification per ready head', async () => {
+  const { mr, gitlab, routes } = fixture();
+  mr.author.username = me;
+  mr.state = 'opened';
+  const approvals = { approved: false };
+  routes['merge_requests/1/approvals'] = approvals;
+  routes['merge_requests/1/approval_state'] = { rules: [{ name: 'team', approved: false, approvals_required: 1 }] };
+  routes['merge_requests/1/discussions'] = [{ notes: [{ resolvable: true, resolved: false }] }];
+  const first = await gitlab();
+  assert.match(first.readinessDigest[0].summary, /mergeable status, green checks, team approval, resolved discussions/);
+  approvals.approved = true;
+  mr.head_pipeline = { sha, status: 'success' };
+  mr.detailed_merge_status = 'mergeable';
+  routes['merge_requests/1/discussions'] = [];
+  const ready = await gitlab(first.state);
+  assert.match(ready.events[0].detail, /ready to merge: !1 Change/);
+  assert.deepEqual((await gitlab(ready.state)).events, []);
+  mr.sha = mr.head_pipeline.sha = 'next';
+  assert.equal((await gitlab(ready.state)).events.length, 1);
+  mr.draft = true;
+  assert.deepEqual((await gitlab()).events, []);
+});
+
+test('GitHub paginates required checks and binds the latest reviewer summary to the current head', async () => {
+  const { lookup, routes, pull } = fixture();
+  pull.user.login = me;
+  pull.mergeable = true;
+  const contexts = {
+    nodes: Array.from({ length: 100 }, () => ({ isRequired: false, state: 'SUCCESS' })),
+    pageInfo: { hasNextPage: true, endCursor: 'second' },
+  };
+  const commit = { oid: sha, statusCheckRollup: { contexts } };
+  const pr = {
+    state: 'OPEN',
+    headRefOid: sha,
+    commits: { nodes: [{ commit }] },
+    reviewDecision: 'APPROVED',
+    reviewRequests: { nodes: [] },
+    latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author: { __typename: 'User', login: 'human' } }] },
+  };
+  const last = {
+    nodes: [
+      { isRequired: true, status: 'COMPLETED', conclusion: 'NEUTRAL' },
+      { isRequired: true, status: 'COMPLETED', conclusion: 'SKIPPED' },
+    ],
+    pageInfo: { hasNextPage: false },
+  };
+  let pages = 0;
+  lookup.graphql = (_, variables) => {
+    pages++;
+    const copy = structuredClone(pr);
+    const rollup = copy.commits.nodes[0].commit.statusCheckRollup;
+    if (variables.after === 'second') rollup.contexts.pageInfo.endCursor = 'third';
+    if (variables.after === 'third') rollup.contexts = last;
+    return { data: { repository: { pullRequest: copy } } };
+  };
+  const run = (options = {}) =>
+    check({
+      config: {
+        repos: [repo],
+        watchOwnPullRequests: true,
+        watchReady: true,
+        readyReviewer: 'review-bot',
+        ignoreCommenters: [],
+        ...options,
+      },
+      state: {},
+      me,
+      gh: lookup,
+      now: () => now,
+    });
+  const comment = { id: 81, user: { login: 'review-bot' }, created_at: now, body: '🔴 **0 blocking** · 2 suggestions · 1 question' };
+  const companion = {
+    user: comment.user,
+    commit_id: sha,
+    state: 'COMMENTED',
+    body: 'summary at https://github.com/example/app/pull/1#issuecomment-81',
+  };
+  routes['issues/1/comments'] = [comment];
+  routes['pulls/1/reviews'] = [companion];
+  assert.equal((await run()).updates.length, 1);
+  assert.equal(pages, 3);
+  const strict = { readyReviewerMax: { blocking: 0, suggestions: 0, questions: 0 } };
+  assert.match((await run(strict)).readinessDigest[0].summary, /review-bot/);
+  assert.equal((await run({ readyReviewerMax: { suggestions: 2, questions: 1 } })).updates.length, 1);
+  companion.commit_id = 'old';
+  assert.match((await run()).readinessDigest[0].summary, /review-bot/);
+  assert.equal((await run({ readyReviewer: undefined })).updates.length, 1);
+  const checkRun = { name: 'Reviewer', status: 'completed', conclusion: 'success', head_sha: 'old' };
+  routes['commits/' + sha + '/check-runs'] = [checkRun];
+  const fallback = { readyReviewerCheck: 'Reviewer' };
+  assert.match((await run(fallback)).readinessDigest[0].summary, /review-bot/);
+  checkRun.head_sha = sha;
+  assert.equal((await run(fallback)).updates.length, 1);
+  assert.match((await run({ ...fallback, ...strict })).readinessDigest[0].summary, /review-bot/);
+  companion.commit_id = sha;
+  comment.id = 82;
+  assert.match((await run(fallback)).readinessDigest[0].summary, /review-bot/);
+  comment.id = 81;
+  for (const body of ['we want 0 blocking', '🔴 0 blocking\n12 blocking', '10 blocking']) {
+    comment.body = body;
+    assert.match((await run()).readinessDigest[0].summary, /review-bot/);
+  }
+  comment.body = '0 blocking';
+  pr.headRefOid = 'moved';
+  assert.match((await run()).readinessDigest[0].summary, /current open head/);
+  pr.headRefOid = sha;
+  last.nodes[0].conclusion = 'FAILURE';
+  assert.match((await run()).readinessDigest[0].summary, /green checks/);
+  last.nodes = [];
+  assert.match((await run()).readinessDigest[0].summary, /green checks/);
+  pull.mergeable = null;
+  pull.mergeable_state = 'blocked';
+  assert.match((await run()).readinessDigest[0].summary, /mergeability pending, green checks, merge requirements/);
+});
+
+test('GitLab free tier reports remaining approvals and ignores nonblocking discussions', async () => {
+  const { mr, gitlab, routes, lookup } = fixture();
+  Object.assign(mr, {
+    author: { username: me },
+    state: 'opened',
+    head_pipeline: { sha, status: 'success' },
+    detailed_merge_status: 'mergeable',
+  });
+  routes['merge_requests/1/approvals'] = { approved: false, approvals_left: 2 };
+  routes['merge_requests/1/discussions'] = [{ notes: [{ resolvable: true, resolved: false, blocking: false }] }];
+  const get = (url) => {
+    if (url.endsWith('/approval_state')) throw Object.assign(new Error('unavailable'), { status: 404 });
+    if (url.includes('/merge_requests?')) assert.match(url, /updated_after/);
+    return lookup(url);
+  };
+  const result = await gitlab(undefined, { get });
+  assert.equal(result.readinessDigest[0].summary, 'needs: 2 approvals');
+  routes['merge_requests/1/approvals'].approved = true;
+  const ready = await gitlab(result.state, { get: (url) => (url.includes('/merge_requests?') ? [] : get(url)) });
+  assert.equal(ready.events[0].kind, 'mergeReady');
+});
