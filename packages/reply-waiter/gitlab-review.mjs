@@ -1,3 +1,4 @@
+import { gitlabRequest } from './gitlab-adapter.mjs';
 import { matchesFiles, matchesReview, matchesSize } from './review-policy.mjs';
 
 function pipelineState(detail) {
@@ -10,13 +11,13 @@ function pipelineState(detail) {
   return 'pending';
 }
 
-async function readDiff(get, url, count) {
+async function readDiff(ref, count) {
   if (!/^[1-9]\d*$/.test(count) || Number(count) > 1000) throw new Error('Changed-file count unavailable');
   const files = [];
   let lines = 0;
   let complete = true;
   for (let page = 1; page <= Math.ceil(Number(count) / 100); page++) {
-    const rows = await get(`${url}/diffs?per_page=100&page=${page}`);
+    const rows = await ref.files(page);
     if (rows.length !== Math.min(100, Number(count) - (page - 1) * 100)) throw new Error('Incomplete changed-file list');
     for (const row of rows) {
       if (!row.old_path || !row.new_path) throw new Error('Missing file path');
@@ -29,7 +30,7 @@ async function readDiff(get, url, count) {
   return { files, lines: complete ? lines : undefined };
 }
 
-export async function gitlabReview({ rules, project, request, direct, draft, get, url }) {
+export async function gitlabReview({ rules, project, request, direct, draft, get, url, ref = gitlabRequest(get, url) }) {
   const facts = { repo: project, author: request.author?.username, labels: request.labels, request: direct ? 'direct' : 'none' };
   let detail;
   let diff;
@@ -37,11 +38,11 @@ export async function gitlabReview({ rules, project, request, direct, draft, get
     if (!matchesReview(when, facts) || (when.draft !== undefined && when.draft !== draft)) continue;
     const checkSize = when.minLines !== undefined || when.maxLines !== undefined;
     if (when.ci || when.paths || when.onlyPaths || checkSize) {
-      detail ??= await get(url);
+      detail ??= await ref.request();
       if (!detail?.sha || detail.sha !== request.sha) throw new Error('Merge request head changed');
       if (when.ci && when.ci !== pipelineState(detail)) continue;
       if (when.paths || when.onlyPaths || checkSize) {
-        diff ??= await readDiff(get, url, detail.changes_count);
+        diff ??= await readDiff(ref, detail.changes_count);
         if (!matchesFiles(when, diff.files)) continue;
         if (checkSize && !matchesSize(when, diff.lines)) continue;
       }
@@ -51,20 +52,19 @@ export async function gitlabReview({ rules, project, request, direct, draft, get
   }
 }
 
-export async function mergeNeeds(get, url, sha) {
-  const detail = await get(url);
+export function mergeNeeds(get, url, sha) {
+  return requestNeeds(gitlabRequest(get, url), sha);
+}
+
+export async function requestNeeds(ref, sha) {
+  const detail = await ref.request();
   if (detail.sha !== sha || detail.draft || detail.state !== 'opened') return ['current open head'];
   const needs = [];
   if (detail.detailed_merge_status !== 'mergeable') needs.push('mergeable status');
   if (detail.head_pipeline?.status !== 'success' || detail.head_pipeline.sha !== sha) needs.push('green checks');
-  const approvals = await get(`${url}/approvals`);
+  const approvals = await ref.approvals();
   if (approvals.approved !== true) {
-    let rules = [];
-    try {
-      rules = (await get(`${url}/approval_state`)).rules ?? [];
-    } catch (error) {
-      if (error.status !== 404) throw error;
-    }
+    const rules = (await ref.approvalRules()) ?? [];
     const missing = rules.filter((rule) => !rule.approved && rule.approvals_required > 0).map((rule) => rule.name + ' approval');
     const left = approvals.approvals_left;
     needs.push(...(missing.length ? missing : [left ? `${left} approval${left === 1 ? '' : 's'}` : 'approval']));
@@ -72,7 +72,7 @@ export async function mergeNeeds(get, url, sha) {
   if (detail.blocking_discussions_resolved === true) return needs;
   if (detail.blocking_discussions_resolved === false) return [...needs, 'resolved discussions'];
   for (let page = 1; ; page++) {
-    const threads = await get(`${url}/discussions?per_page=100&page=${page}`);
+    const threads = await ref.threads(page);
     if (threads.some((thread) => thread.notes.some((note) => note.resolvable && !note.resolved && note.blocking !== false))) {
       needs.push('resolved discussions');
       break;
