@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
+import { releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
@@ -117,11 +117,16 @@ const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 async function reviewedPipelines(get, base, request) {
   const url = `${base}/merge_requests/${request.iid}`;
   const { sha } = request;
-  const pipelines = (await allPages(get, `${url}/pipelines`)).filter(item => item.sha === sha);
+  const recent = new Map();
+  for (const item of await allPages(get, `${url}/pipelines`)) {
+    const key = JSON.stringify([item.ref, item.source]);
+    if (item.sha === sha && (!recent.has(key) || item.id > recent.get(key).id)) recent.set(key,item);
+  }
+  const pipelines = [...recent.values()];
   const detail = await get(url);
   if (detail.sha !== sha) return;
   if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
-  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped'].includes(item.status))) return;
+  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return;
   const names = [];
   for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
     const jobs = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
@@ -137,7 +142,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const since = state?.since ?? null;
   const updatedAfter = new Date(Date.parse(since ?? now) - overlapMs).toISOString();
   const requestQuery = new URLSearchParams({ state: 'opened', per_page: '100', order_by: 'updated_at', sort: 'desc' });
-  if (since && !watchReviewCI) {
+  if (since) {
     requestQuery.set('updated_after', updatedAfter);
   }
   const requests = (await get(`${base}/merge_requests?${requestQuery}`)) ?? [];
@@ -148,6 +153,14 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
   const known = state?.requests ?? {};
+  if (watchReviewCI) {
+    const listed = new Set(requests.map(request => String(request.iid)));
+    for (const [id, saved] of Object.entries(known)) {
+      if (!saved.waitingCI || listed.has(id)) continue;
+      const request = await get(`${base}/merge_requests/${id}`);
+      if (request.state === 'opened') requests.push(request);
+    }
+  }
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -174,14 +187,22 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
       failedPipeline: before?.failedPipeline ?? null,
     };
-    if (watchReviewCI && !authoredByMe && events.review && request.sha) {
+    if (watchReviewCI && !authoredByMe && !isDraft(request) && !ignored(request.author) && events.review && request.sha) {
       record.reviewCI = before?.reviewCI ?? [];
       if (!record.reviewCI.includes(request.sha)) {
         try {
           const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
-          if (commented || activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now)) {
+          const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
+          const released = at && !notes.some(note => note.author?.username === me && note.system && note.created_at >= at && /^approved this merge request/i.test(note.body));
+          record.ciClaim = before?.ciClaim;
+          if (!commented && !released && (record.ciClaim?.sha !== request.sha || Date.parse(now) - record.ciClaim.checked >= 600000)) {
+            record.ciClaim = {sha:request.sha,checked:Date.parse(now),active:activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)),me,now)};
+          }
+          if (commented || released || record.ciClaim?.active) {
+            record.waitingCI = true;
             const text = await reviewedPipelines(get, base, request);
             if (text) {
+              record.waitingCI = false;
               if (state) raise('review', ref, text);
               record.reviewCI = [...record.reviewCI, request.sha];
             }

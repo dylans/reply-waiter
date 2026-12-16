@@ -102,3 +102,71 @@ test('GitLab claim qualifies while unclaimed or moved heads stay quiet', async (
   routes['merge_requests/1'] = { sha: 'other' };
   assert.equal(await verdict(), undefined);
 });
+
+test('handled heads still wake with the review queue disabled and reactions are cached', async () => {
+  const { routes, calls, lookup } = fixture();
+  const run = (state) =>
+    check({
+      state,
+      me,
+      gh: lookup,
+      now: () => now,
+      handled: { 'example/app#1': sha },
+      config: { repos: [repo], ignoreAuthors: [], watchReviewQueue: false, watchReviewCI: true },
+    });
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
+  const first = await run({});
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  assert.match((await run(first.state)).updates[0].text, /green/);
+  assert.equal(calls.filter((item) => item.endsWith('reactions')).length, 1);
+});
+test('GitLab newest pipeline wins and a final head change prevents delivery', async () => {
+  const { gitlab, routes, lookup } = fixture();
+  routes['merge_requests/1/notes'] = [{ id: 1, author: { username: me } }];
+  routes['merge_requests/1/pipelines'] = [
+    { sha, id: 1, status: 'failed' },
+    { sha, id: 2, status: 'manual' },
+    { sha, id: 3, status: 'scheduled', ref: 'other' },
+  ];
+  assert.match((await gitlab()).events.find((e) => e.kind === 'review').detail, /green/);
+  let count = 0;
+  const result = await gitlab(undefined, {
+    get: (url) => (url.endsWith('/merge_requests/1') && ++count === 2 ? { sha: 'moved' } : lookup(url)),
+  });
+  assert.equal(count, 2);
+  assert.equal(
+    result.events.some((e) => e.kind === 'review'),
+    false,
+  );
+});
+test('released claim follows only that head until approval or expiry', async (t) => {
+  const { runReview, releasedAt, parseTarget } = await import('../review-claims.mjs');
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync((await import('node:os')).tmpdir() + '/rw-release-');
+  const prior = process.env.REPLY_WAITER_STATE_DIR;
+  process.env.REPLY_WAITER_STATE_DIR = dir;
+  t.after(() => {
+    if (prior) process.env.REPLY_WAITER_STATE_DIR = prior;
+    else delete process.env.REPLY_WAITER_STATE_DIR;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const url = 'https://github.com/example/app/pull/1';
+  const fetchImpl = async (route, options) => ({
+    ok: true,
+    status: options.method === 'DELETE' ? 204 : 200,
+    json: async () =>
+      route.endsWith('/user')
+        ? { login: me }
+        : route.includes('/reactions')
+          ? [{ id: 1, user: { login: me }, content: 'eyes' }]
+          : { head: { sha } },
+  });
+  await runReview(['release', url], { tokenOf: () => 'example', fetchImpl, now: () => now });
+  assert.equal(releasedAt(parseTarget(url), me, sha, '2026-12-14T18:00:00Z'), undefined);
+  assert.equal(releasedAt(parseTarget(url), me, 'moved', now), undefined);
+  const { github, routes } = fixture();
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  assert.match((await github()).updates[0].text, /green/);
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
+  assert.deepEqual((await github()).updates, []);
+});

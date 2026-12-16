@@ -1,3 +1,7 @@
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { readJsonFile, writeJsonFile } from './wake-engine/index.mjs';
 import { execFileSync } from 'node:child_process';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 
@@ -133,13 +137,32 @@ export async function claimReview(target, { token, fetchImpl = fetch }) {
   return 'claimed';
 }
 
-export async function releaseReview(target, { token, fetchImpl = fetch }) {
+function releaseFile(target, me) {
+  const key = target.service === 'github' ? `github/${target.repo}/${target.number}` : `${target.host}/${target.project}/${target.iid}`;
+  const id = createHash('sha256').update(key + '/' + me).digest('hex');
+  return path.join(process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter'), 'released-' + id + '.json');
+}
+
+export function releasedAt(target, me, sha, now) {
+  const entry = readJsonFile(releaseFile(target, me));
+  if (entry?.sha === sha && Date.parse(now) - Date.parse(entry.at) < 21600000) return entry.at;
+}
+
+export async function releaseReview(target, { token, fetchImpl = fetch, rememberAt }) {
   const client = clientFor(target, token, fetchImpl);
   const me = await client.me();
   const mine = (await client.eyes()).filter(eye => eye.login === me);
+  let sha;
+  if (mine.length && rememberAt) {
+    const detail = target.service === 'github'
+      ? await send(fetchImpl, `https://api.github.com/repos/${target.repo}/pulls/${target.number}`, {headers:{authorization:`Bearer ${token}`}})
+      : await send((url, init) => gitlabFetch(url, token, fetchImpl, init), `${target.host}/api/v4/projects/${encodeURIComponent(target.project)}/merge_requests/${target.iid}`, {headers:{}});
+    sha = detail.head?.sha ?? detail.sha;
+  }
   for (const eye of mine) {
     await client.remove(eye.id);
   }
+  if (sha) writeJsonFile(releaseFile(target, me), {sha, at: rememberAt});
   return mine.length > 0 ? 'released' : 'nothing to release';
 }
 
@@ -178,7 +201,7 @@ export async function runReview(args, { tokenOf = tokenFor, fetchImpl = fetch, n
     return claimReview(target, { token, fetchImpl });
   }
   if (action === 'release') {
-    return releaseReview(target, { token, fetchImpl });
+    return releaseReview(target, { token, fetchImpl, rememberAt: now() });
   }
   const at = now();
   const { claims } = await readClaims(target, { token, fetchImpl, now: at, hours });
