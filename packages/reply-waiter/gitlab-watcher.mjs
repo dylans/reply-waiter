@@ -4,8 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
+import { releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
+import { trackedRequests, cachedClaim } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -60,6 +62,7 @@ export function readConfig(file = configPath(), home = os.homedir()) {
   }
   const chosen = config.events ?? {};
   return {
+    watchReviewCI: config.watchReviewCI === true,
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? []).map(name => String(name).toLowerCase()),
@@ -112,7 +115,29 @@ const headline = body => {
 
 const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
 
-export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], rules = [], onError = () => {} }) {
+async function reviewedPipelines(get, base, request) {
+  const url = `${base}/merge_requests/${request.iid}`;
+  const { sha } = request;
+  const recent = new Map();
+  for (const item of await allPages(get, `${url}/pipelines`)) {
+    const key = JSON.stringify([item.ref, item.source]);
+    if (item.sha === sha && (!recent.has(key) || item.id > recent.get(key).id)) recent.set(key,item);
+  }
+  const pipelines = [...recent.values()];
+  const detail = await get(url);
+  if (detail.sha !== sha) return;
+  if (detail.head_pipeline && !pipelines.some(item => item.id === detail.head_pipeline.id)) pipelines.push(detail.head_pipeline);
+  if (!pipelines.length || pipelines.some(item => !['success', 'failed', 'canceled', 'skipped', 'manual', 'scheduled'].includes(item.status))) return;
+  const names = [];
+  for (const pipeline of pipelines.filter(item => ['failed', 'canceled'].includes(item.status))) {
+    const jobs = await allPages(get, `${base}/pipelines/${pipeline.id}/jobs`);
+    const failed = jobs.filter(job => ['failed', 'canceled'].includes(job.status)).map(job => job.name);
+    names.push(...(failed.length ? failed : [`pipeline ${pipeline.id}`]));
+  }
+  if ((await get(url)).sha === sha) return finishedChecks(`!${request.iid}`, sha, names);
+}
+
+export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], watchReviewCI = false, rules = [], onError = () => {} }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const base = apiBase(project);
   const since = state?.since ?? null;
@@ -128,7 +153,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   }
   const issues = (await get(`${base}/issues?${issueQuery}`)) ?? [];
 
-  const known = state?.requests ?? {};
+  const known = { ...state?.requests };
+  if (watchReviewCI) await trackedRequests(requests, known, saved => saved.waitingCI, get, base, onError, project);
   const nextRequests = { ...known };
   const seenIssues = new Set(state?.issues ?? []);
   const found = [];
@@ -155,6 +181,32 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
       failedPipeline: before?.failedPipeline ?? null,
     };
+    if (watchReviewCI && !authoredByMe && !isDraft(request) && !ignored(request.author) && events.review && request.sha) {
+      record.reviewCI = before?.reviewCI ?? [];
+      if (!record.reviewCI.includes(request.sha)) {
+        try {
+          const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
+          const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
+          const released = at && !notes.some(note => note.author?.username === me && note.system && Date.parse(note.created_at) >= Date.parse(at) && /^approved this merge request/i.test(note.body));
+          record.ciClaim = before?.ciClaim;
+          if (!commented && !released) {
+            record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
+              activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at);
+          }
+          if (commented || released || record.ciClaim?.active) {
+            record.waitingCI = true;
+            const text = await reviewedPipelines(get, base, request);
+            if (text) {
+              record.waitingCI = false;
+              if (state) raise('review', ref, text);
+              record.reviewCI = [...record.reviewCI, request.sha];
+            }
+          }
+        } catch (error) {
+          await onError(error, project, `review-ci:${id}@${request.sha}`);
+        }
+      }
+    }
     if (state) {
       const candidates = [];
       const incoming = (kind, detail) => {
@@ -252,7 +304,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
         logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
-      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
+      const result = await projectEvents({ project, get, me: logins.get(project.host), state: state[key], events: config.events, now, watchReviewCI: config.watchReviewCI, rules, onError, ignoreAuthors: config.ignoreAuthors ?? [] });
       all.push(...result.events);
       nextState[key] = result.state;
     } catch (error) {

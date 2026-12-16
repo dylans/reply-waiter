@@ -28,9 +28,10 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
+import { reviewCandidate, cachedClaim } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
+import { releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -57,6 +58,7 @@ export function readConfig(file = configPath(), profile = null) {
   }
   return {
     repos,
+    watchReviewCI: config.watchReviewCI === true,
     ghUser: config.ghUser ?? null,
     ignoreAuthors: config.ignoreAuthors ?? [],
     ignoreCommenters: config.ignoreCommenters ?? [],
@@ -369,14 +371,26 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
   return share;
 }
 
-const lastReview = (gh, repo, pull, me) =>
-  gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`)
+const lastReview = (gh, repo, pull, me, reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`)) =>
+  reviews
     .filter(review => login(review) === me && review.state !== 'PENDING').at(-1)?.commit_id;
 
 const reviewClaims = (gh, repo, pull, me, now, config) =>
   othersClaims(githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`)), {
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
+
+function reviewedChecks(gh, repo, pull) {
+  const sha = pull.head.sha;
+  const base = `repos/${repo}/commits/${sha}`;
+  const runs = gh(`${base}/check-runs?per_page=100`).flatMap(page => page.check_runs ?? [page]);
+  const statuses = gh(`${base}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context);
+  if (!runs.length && !statuses.length) return;
+  if (runs.some(run => run.status !== 'completed' || !run.conclusion) || statuses.some(status => status.state === 'pending')) return;
+  const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
+  failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
+  if (gh(`repos/${repo}/pulls/${pull.number}`)[0]?.head?.sha === sha) return finishedChecks(`#${pull.number}`, sha, failures);
+}
 
 export async function check({ config, gh, me, state, now = () => new Date().toISOString(), handled = {}, notifyReview, reporter, diffCache = new Map() }) {
   const feedback = [];
@@ -395,6 +409,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
+    ...(config.watchReviewCI ? { reviewCI: { ...state.reviewCI }, ciClaims: { ...state.ciClaims } } : {}),
     threadsSeen: { ...state.threadsSeen },
     editsSeen: { ...state.editsSeen },
   };
@@ -472,13 +487,34 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         }
         continue;
       }
-      if (!config.watchReviewQueue) {
-        continue;
+      const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
+      const checkCI = config.watchReviewCI && reviewCandidate(login(pull), me, pull.draft, config.ignoreAuthors.includes(login(pull))) && !nextState.reviewCI[key]?.includes(pull.head.sha);
+      if (!checkCI && skipQueue) continue;
+      const reviews = gh(`repos/${repo}/pulls/${pull.number}/reviews?per_page=100`);
+      const lastReviewed = lastReview(gh, repo, pull, me, reviews);
+      let eyes;
+      const reactions = () => eyes ??= githubEyes(gh(`repos/${repo}/issues/${pull.number}/reactions?content=eyes&per_page=100`));
+      if (checkCI) {
+        try {
+          const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
+          const at = releasedAt({service:'github',repo,number:pull.number},me,pull.head.sha,now());
+          const released = at && !reviews.some(review => login(review) === me && review.state === 'APPROVED' && Date.parse(review.submitted_at) >= Date.parse(at));
+          if (!reviewing && !released) {
+            nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
+              activeClaim(reactions(), me, now(), config.reviewClaimHours), at);
+          }
+          if (reviewing || released || nextState.ciClaims[key]?.active) {
+            const text = reviewedChecks(gh, repo, pull);
+            if (text) {
+              updates.push({ repo, pull, kind: 'review', text });
+              nextState.reviewCI[key] = [...(nextState.reviewCI[key] ?? []), pull.head.sha];
+            }
+          }
+        } catch (error) {
+          await reporter?.reportOnce(`review-ci:${key}@${pull.head.sha}`, error, { service: 'github' });
+        }
       }
-      if (handled[key] === pull.head?.sha) {
-        continue;
-      }
-      const lastReviewed = lastReview(gh, repo, pull, me);
+      if (skipQueue) continue;
       const reason = needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
       if (!reason) {
         continue;
@@ -517,7 +553,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const requested = notifyReview && decision.direct && decision.action !== 'queue';
       let claimedBy;
       const claims = () => {
-        claimedBy ??= reviewClaims(gh, repo, pull, me, now(), config);
+        claimedBy ??= othersClaims(reactions(), { me, author: login(pull), now: now(), hours: config.reviewClaimHours });
         return claimedBy;
       };
       if (requested && recent) {
@@ -636,7 +672,7 @@ export function wakeMessage({ feedback = [], toReview = [], attention = [], clos
     }
   }
   if (updates.length > 0) {
-    lines.push('GitHub: changes on your pull requests:');
+    lines.push(updates.some(item => item.kind === 'review') ? 'GitHub: pull request updates:' : 'GitHub: changes on your pull requests:');
     for (const { repo, pull, text } of updates) {
       lines.push(`- #${pull.number} ${pull.title} (${pullUrl(repo, pull)}): ${text}`);
     }
