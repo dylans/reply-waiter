@@ -434,6 +434,7 @@ function queueNeeds(host, pull, detail, reviews, config, comments, runs) {
   const evidence = host.approvals(pull, detail);
   if (!evidence) return ['current open head'];
   const { pr, required } = evidence;
+  if (pr.isInMergeQueue) return null;
   const sha = pull.head.sha;
   const needs = [];
   if (detail.mergeable_state === 'dirty' || detail.mergeable === false) needs.push('no conflicts');

@@ -266,3 +266,40 @@ test('GitLab free tier reports remaining approvals and ignores nonblocking discu
   const ready = await gitlab(result.state, { get: (url) => (url.includes('/merge_requests?') ? [] : get(url)) });
   assert.equal(ready.events[0].kind, 'mergeReady');
 });
+
+test('GitHub suppresses readiness while queued and announces the unqueued head at most once', async () => {
+  const { lookup, pull } = fixture();
+  pull.user.login = me;
+  pull.mergeable = true;
+  const contexts = { nodes: [{ isRequired: true, state: 'SUCCESS' }], pageInfo: { hasNextPage: false } };
+  const pr = {
+    state: 'OPEN', isInMergeQueue: true, headRefOid: sha, reviewDecision: 'APPROVED',
+    latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', author: { __typename: 'User', login: 'other' } }] },
+    commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: { contexts } } }] },
+  };
+  const queries = [];
+  lookup.graphql = query => {
+    queries.push(query);
+    return { data: { repository: { pullRequest: pr } } };
+  };
+  const poll = state => check({
+    config: { repos: [repo], watchOwnPullRequests: true, watchReady: true, ignoreCommenters: [] },
+    state, me, gh: lookup, now: () => now,
+  });
+  const queued = await poll({});
+  assert.deepEqual(queued.updates, []);
+  assert.equal(queued.readinessDigest, undefined);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /\bisInMergeQueue\b/);
+  pull.mergeable_state = 'blocked';
+  contexts.pageInfo.hasNextPage = true;
+  const blocked = await poll(queued.state);
+  assert.equal(blocked.readinessDigest, undefined);
+  contexts.pageInfo.hasNextPage = false;
+  pr.isInMergeQueue = false;
+  pull.mergeable_state = 'clean';
+  const ready = await poll(JSON.parse(JSON.stringify(blocked.state)));
+  assert.match(ready.updates[0].text, /ready to queue: #1 Change/);
+  assert.deepEqual((await poll(ready.state)).updates, []);
+  assert.equal(queries.length, 3);
+});

@@ -259,8 +259,8 @@ function githubSummary(host, previous, head, base) {
 
 export function readiness(previous, sha, needs, key) {
   const announced = previous?.announced ?? [];
-  const summary = needs.length ? `needs: ${needs.join(', ')}` : null;
-  const ready = !summary && !announced.includes(sha);
+  const summary = needs?.length ? `needs: ${needs.join(', ')}` : null;
+  const ready = needs?.length === 0 && !announced.includes(sha);
   const digest = summary && (previous?.sha !== sha || previous?.summary !== summary) ? {kind:'readiness', key, summary} : null;
   return { ready, digest, state:{sha, summary, announced:ready ? [...announced,sha] : announced} };
 }
