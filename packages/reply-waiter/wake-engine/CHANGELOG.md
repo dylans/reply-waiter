@@ -1,5 +1,11 @@
 # @dylans/agent-wake-engine
 
+## 0.6.0
+
+### Minor Changes
+
+- 1ec4ca9: Choose providers and groups with `install --only`, save a role preset with `--profile`, or combine both for Claude Code or Codex. Preview the changes with `--dry-run` and rerun to add features without duplicating hooks. The shared reply hook skips unselected services before looking up credentials. Mailboxes can leave unselected entries for another session.
+
 ## 0.5.0
 
 ### Minor Changes
