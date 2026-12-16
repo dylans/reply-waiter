@@ -22,7 +22,7 @@ import { atlassianComment, atlassianCredential, atlassianService, confluenceRepl
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
-import { amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
+import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
 import { claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -1045,7 +1045,7 @@ export function eventsMessage(entries, { handedOver = false } = {}) {
   return [
     handedOver
       ? `${service}: changes on what a session which has ended or gone quiet was following:`
-      : `${service}: changes on what you commented on:`,
+      : entries[0].thread.inbox ? 'Amadan: changes in your inbox:' : `${service}: changes on what you commented on:`,
     ...entries.map(({ thread, reply }) => `- ${thread.where}: ${reply.body}`),
     'Carry on with anything they change.',
   ].join('\n');
@@ -1066,11 +1066,11 @@ export async function runThreadHook({
   store,
   now = Date.now,
   credentialFor = serviceCredential,
-  fetchActivity = (polled, credential) =>
+  fetchActivity = (polled, credential, previous) =>
     polled.service === 'gitlab'
       ? gitlabActivity(polled, credential)
       : polled.service === 'amadan'
-        ? amadanActivity(polled)
+        ? amadanActivity(polled, undefined, { previous, onError: onPollError })
         : repliesFor(polled, credential).then(replies => ({ replies })),
   agentCommentIds = readAgentComments,
   pause = pauseFor,
@@ -1128,6 +1128,7 @@ export async function runThreadHook({
     }
     const wakeNow = [];
     for (const event of found.events) {
+      if (event.claim && !claimDecision(store.markers, 'amadan-' + event.claim)) continue;
       if (event.head && !claimDecision(store.markers, `${service}-${event.kind}-${key}-${event.head}`)) {
         continue;
       }
@@ -1146,12 +1147,17 @@ export async function runThreadHook({
   const poll = async watch => {
     try {
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
-      const activity = await fetchActivity(watch.thread, credential(watch.thread.service));
+      const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
+      const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
+      const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
       const reply = firstReply(activity.replies, watch.thread, ids);
-      if (reply) {
-        return { reply };
+      if (reply && !activity.events?.length) return { reply };
+      const outcome = watch.thread.service in eventSources ? followEvents(watch, activity) : null;
+      if (key && activity.snapshot && JSON.stringify(activity.snapshot) !== JSON.stringify(previous)) {
+        store.json.writeJson('amadan-snapshot', key, activity.snapshot);
       }
-      return watch.thread.service in eventSources ? followEvents(watch, activity) : null;
+      if (reply) return { events: [reply, ...(outcome?.events ?? [])], terminal: true };
+      return activity.terminal ? { events: [], ...outcome, terminal: true } : outcome;
     } catch (error) {
       if (lostAccess(error)) {
         return 'lost';
@@ -1187,7 +1193,9 @@ export async function runThreadHook({
     return delivered(found.handed, true);
   }
   if (found.events) {
-    letGo(store, found.watch, pid);
+    if (found.terminal) endWatch(store, found.watch, pid);
+    else letGo(store, found.watch, pid);
+    if (!found.events.length) return null;
     const entries = found.events.map(reply => queueDelivery(store, { session, thread: found.watch.thread, reply, owner: found.watch.session, now: now() }));
     return delivered(entries, found.watch.session !== session);
   }
@@ -1223,7 +1231,8 @@ if (isMainModule(import.meta.url)) {
   if (process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
-  const thread = postedComment(input);
+  const inbox = input.hook_event_name === 'Stop' && process.env.REPLY_WAITER_AMADAN_INBOX;
+  const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input);
   const sessionId = input.session_id ?? 'session';
   const store = threadStore(stateDir());
   markSeen(store, sessionId, Date.now());
@@ -1248,7 +1257,7 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
-  if (thread) {
+  if (thread && !thread.inbox) {
     rememberAgentComment(sessionId, thread.commentId);
   }
   if (thread && wakeAt && wakeServices.has(thread.service)) {
