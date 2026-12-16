@@ -2,7 +2,7 @@ import path from 'node:path';
 import { commandOf, stringsIn } from './hook-input.mjs';
 import {
   claimItem, expireClaims as expireEngineClaims, handOff, isLive, mailbox, readJsonFile, shareShape,
-  stateFiles, touchSession as touchEngineSession, unreadAfterMs, writeJsonFile,
+  stateFiles, touchSession as touchEngineSession, unreadAfterMs, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
 import { claimLine } from './review-claims.mjs';
 
@@ -28,7 +28,7 @@ export function routingStore(dir) {
   const sessionsFile = path.join(dir, 'github-sessions.json');
   const box = mailbox({ files: stateFiles({ dir, pattern: 'github-{kind}-{id}.json', idName: fileKey }), fields: shareFields });
   return {
-    dir,
+    dir, sessionsFile, claimsFile,
     claims: () => readJsonFile(claimsFile, {}),
     saveClaims: claims => writeJsonFile(claimsFile, claims),
     bound: () => readJsonFile(boundFile, {}),
@@ -58,11 +58,13 @@ const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
 export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
   expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
 
-function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope }) {
+function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope, ownerOf }) {
   const claim = claims[key];
   if (claim && isLive(sessions, claim.session, now, claim.at)) {
     return claim.session;
   }
+  const pushed = ownerOf?.(repo, branch);
+  if (pushed) return pushed;
   if (!scope) {
     return starter;
   }
@@ -190,6 +192,12 @@ export function recordToolUse(input, { store, now, branchOf, repoOf }) {
   const at = now();
   const branch = branchOf(cwd);
   const repo = repoOf(cwd);
+  return withFileLock(store.claimsFile, () => withFileLock(store.sessionsFile, () =>
+    recordActions(input, { store, session, at, repo, branch }),
+  ));
+}
+
+function recordActions(input, { store, session, at, repo, branch }) {
   let sessions = touchSession(store.sessions(), session, { at, repo, branch });
   let claims = store.claims();
   const recorded = [];

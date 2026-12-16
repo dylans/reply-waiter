@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { stateDir, configPath } from './watcher-runtime.mjs';
+import { wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { commandOf, shellTools } from './hook-input.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
@@ -17,7 +17,7 @@ import { digestLines, modeFor, runMute, readProfile, recordOff } from './presets
 import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock, safeName,
-  stateFiles, unreadAfterMs, wakeSession,
+  stateFiles, unreadAfterMs,
 } from './wake-engine/index.mjs';
 
 const giveUpAfterMs = 2 * 60 * 60 * 1000;
@@ -443,6 +443,7 @@ export async function runWatcher({ session, store, profile = null, tools, pollMs
         if (store.watches().length === 0) {
           return { message: null, role: 'poller' };
         }
+        if (schedulePoll(pollMs)) break;
         await pause(pollMs);
       } else {
         const mine = takeOwn(store, session, at());
@@ -453,6 +454,7 @@ export async function runWatcher({ session, store, profile = null, tools, pollMs
           const late = takeOwn(store, session, at());
           return { message: late.length > 0 ? message(late) : null, role: 'waiter' };
         }
+        if (schedulePoll(waitEveryMs)) break;
         await pause(waitEveryMs);
       }
     }
@@ -478,6 +480,7 @@ if (runsAsScript && process.argv[2] === 'digest') {
 }
 
 if (runsAsScript && process.argv[2] === 'post') {
+  if (!enabledFor('deploy')) process.exit(0);
   const input = readHookInput();
   const store = deployStore(stateDir());
   const { watches, notices } = watchesFromInput(input, { config: readConfig() });
@@ -490,6 +493,7 @@ if (runsAsScript && process.argv[2] === 'post') {
 }
 
 if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
+  if (!enabledFor('deploy')) process.exit(0);
   const reporter = errorReporter({ hook: 'deploy-watcher' });
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
@@ -511,6 +515,6 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
     },
   });
   if (outcome.message) {
-    wakeSession(outcome.message);
+    wakeWatcher(outcome.message);
   }
 }

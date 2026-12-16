@@ -10,6 +10,9 @@
   "holdReviewRequests": false,
   "showCommitSubjects": false,
   "watchReady": false,
+  "agents": [
+    "claude"
+  ],
   "projects": [
     {
       "project": "acme/web",

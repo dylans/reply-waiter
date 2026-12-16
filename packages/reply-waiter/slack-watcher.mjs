@@ -3,12 +3,12 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { stateDir, configPath } from './watcher-runtime.mjs';
+import { wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   claimDecision, exitWhenCodeChanges, isMainModule, isRunning, readHookInput, readJsonFile, sessionFor,
-  stateFiles, wakeSession,
+  stateFiles,
 } from './wake-engine/index.mjs';
 
 const timestamp = (value) => typeof value === 'string' && /^\d{10}\.\d{6}$/.test(value);
@@ -245,6 +245,7 @@ export async function poll({ config, files, session, api, reporter, now = Date.n
 }
 
 if (isMainModule(import.meta.url)) {
+  if (!watches('slack')) process.exit(0);
   const reporter = errorReporter({ hook: 'slack-watcher' });
   const config = await watcherConfig(reporter);
   if (!config) process.exit(0);
@@ -269,8 +270,9 @@ if (isMainModule(import.meta.url)) {
       const message = await poll({ config, files, session, api, reporter, identity });
       if (message) {
         if (files.readJson('session', session)?.pid === process.pid) files.remove('session', session);
-        wakeSession(message);
+        wakeWatcher(message);
       }
+      if (schedulePoll(config.pollSeconds * 1000)) break;
       await pause(config.pollSeconds * 1000);
     }
   } finally {

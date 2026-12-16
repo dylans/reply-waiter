@@ -14,7 +14,12 @@ const parsedJson = text => {
 };
 
 export function readJsonFile(file, fallback = null) {
-  return (fs.existsSync(file) ? parsedJson(fs.readFileSync(file, 'utf8')) : null) ?? fallback;
+  try {
+    return parsedJson(fs.readFileSync(file, 'utf8')) ?? fallback;
+  } catch (error) {
+    if (error.code === 'ENOENT') return fallback;
+    throw error;
+  }
 }
 
 const writeWhole = (file, text) => {

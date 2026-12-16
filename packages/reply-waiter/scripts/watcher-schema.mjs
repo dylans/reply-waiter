@@ -36,6 +36,7 @@ const projectExamples = [
 ];
 
 const core = [
+  ['agents', both, 'array', ['claude'], 'Enable this watcher for `claude`, `codex` or both. See [Codex watchers](#codex-watchers).'],
   ['repos', github, 'array', [], 'Watch owner/name repositories. An empty list falls back to your profile.', { example: ['your-org/your-repo'] }],
   ['projects', gitlab, 'array', [], 'Each project needs a project path and a session folder. See [GitLab setup](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on).', {
     example: projectExamples,

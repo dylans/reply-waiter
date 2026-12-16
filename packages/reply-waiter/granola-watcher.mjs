@@ -3,13 +3,13 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
+import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock,
-  insideFolder, sessionFor, stateFiles, touchSession, unreadAfterMs, wakeSession, writeJsonFile,
+  insideFolder, sessionFor, stateFiles, touchSession, unreadAfterMs, writeJsonFile,
 } from './wake-engine/index.mjs';
 
 const apiUrl = 'https://public-api.granola.ai/v1';
@@ -114,10 +114,7 @@ const stateFile = () => path.join(stateDir(), 'granola-watcher.json');
 
 const readState = () => readJsonFile(stateFile(), {});
 
-const writeState = state => {
-  fs.mkdirSync(stateDir(), { recursive: true });
-  fs.writeFileSync(stateFile(), JSON.stringify(state));
-};
+const writeState = state => writeJsonFile(stateFile(), state);
 
 export async function check({ config, key, state, now = () => new Date().toISOString(), fetchImpl = fetch }) {
   const startedAt = now();
@@ -134,7 +131,7 @@ export async function check({ config, key, state, now = () => new Date().toISOSt
 export const granolaStore = dir => {
   const sessionsFile = path.join(dir, 'granola-sessions.json');
   return {
-    dir,
+    dir, sessionsFile,
     box: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}.json' }), fields: ['notes'] }),
     pending: mailbox({ files: stateFiles({ dir, pattern: 'granola-{kind}-{id}.json' }), fields: ['notes'] }),
     sessions: () => readJsonFile(sessionsFile, {}),
@@ -200,6 +197,7 @@ export function wakeWithHint(matches, profile) {
 if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url)) {
+  if (!watches('granola')) process.exit(0);
   const reporter = errorReporter({ hook: 'granola-watcher' });
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
@@ -213,10 +211,10 @@ if (isMainModule(import.meta.url)) {
   const profile = readProfile();
   const store = granolaStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
-  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const held = [...takeHeldMatches(store), ...(store.pending.take('pending', session)?.notes ?? [])];
   if (held.length > 0) {
-    wakeSession(wakeWithHint(held, profile));
+    wakeWatcher(wakeWithHint(held, profile));
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
   if (!claimLock(lock)) {
@@ -234,9 +232,10 @@ if (isMainModule(import.meta.url)) {
         const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile);
         if (message) {
           releaseLock(lock);
-          wakeSession(message);
+          wakeWatcher(message);
         }
       }
+      if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }
   } finally {

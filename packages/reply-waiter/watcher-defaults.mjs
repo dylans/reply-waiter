@@ -17,6 +17,9 @@ export const githubDefaults = {
   "readyReviewerGraceSeconds": 300,
   "readyReviewer": null,
   "ignoreReviewers": [],
+  "agents": [
+    "claude"
+  ],
   "repos": [],
   "ghUser": null,
   "ignoreAuthors": [],
@@ -49,6 +52,9 @@ export const gitlabDefaults = {
   "showCommitSubjects": false,
   "watchReady": false,
   "ignoreReviewers": [],
+  "agents": [
+    "claude"
+  ],
   "projects": [],
   "ignoreAuthors": [],
   "reviewRules": [],

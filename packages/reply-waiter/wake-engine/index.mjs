@@ -1,4 +1,4 @@
-export { claimLock, releaseLock, isRunning, readHolder } from './lock.mjs';
+export { claimLock, releaseLock, withFileLock, isRunning, readHolder } from './lock.mjs';
 export { safeName, readJsonFile, writeJsonFile, stateFiles } from './state.mjs';
 export { claimIdleMs, touchSession, isLive, insideFolder, sessionFor } from './sessions.mjs';
 export { unreadAfterMs, isOverdue, overdueItems } from './takeover.mjs';

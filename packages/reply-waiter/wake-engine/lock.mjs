@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 export const isRunning = pid => {
   try {
@@ -75,3 +76,22 @@ export function releaseLock(file, pid = process.pid) {
     fs.rmSync(file, { force: true });
   }
 }
+
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+export const withFileLock = (target, change) => {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const lock = `${target}.lock`;
+  const giveUpAt = Date.now() + 5000;
+  while (!claimLock(lock)) {
+    if (Date.now() > giveUpAt) {
+      throw new Error(`Another process holds ${lock}.`);
+    }
+    sleepSync(10);
+  }
+  try {
+    return change();
+  } finally {
+    releaseLock(lock);
+  }
+};

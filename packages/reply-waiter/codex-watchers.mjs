@@ -1,0 +1,103 @@
+import { execFile, spawn } from 'node:child_process';
+import { setTimeout as pause } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { rememberOwner } from './watcher-ownership.mjs';
+import { queueArgs, runCodexQueue } from './peer-messages.mjs';
+import { exitWhenCodeChanges, isMainModule, releaseOwnLocks } from './wake-engine/index.mjs';
+import { giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
+
+const script = fileURLToPath(import.meta.url);
+const pollBudget = 8000;
+const retryMs = 15000;
+const backgroundBudget = 5 * 60 * 1000;
+const enabled = (names = []) => watcherNames.filter(name => (!names.length || names.includes(name)) && watches(name, 'codex'));
+
+function runHook(name, input, args, timeout) {
+  const file = name === 'amadan' ? 'reply-waiter.mjs' : name + '-watcher.mjs';
+  return new Promise(resolve => {
+    const child = execFile(process.execPath, [fileURLToPath(new URL(file, import.meta.url)), ...args], {
+      timeout: Math.max(1, Math.floor(timeout)), killSignal: 'SIGKILL',
+    }, (error, stdout) => {
+      if (error && child.pid) releaseOwnLocks(stateDir(), child.pid);
+      resolve(error ? null : stdout);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+
+export async function postWatchers(input, names) {
+  rememberOwner(input, 'codex');
+  const posts = enabled(names).filter(name => ['github', 'deploy'].includes(name));
+  const output = await Promise.all(posts.map(name => runHook(name, input, ['post', 'codex'], pollBudget)));
+  for (const text of output) if (text) process.stdout.write(text);
+}
+
+export function watcherPolls({ session_id: session, cwd }, names, queue = false) {
+  const active = new Map(enabled(names).map(name => [name, 0]));
+  const budget = queue ? backgroundBudget : pollBudget;
+  if (!session || !active.size) return null;
+  const files = watcherFiles(session);
+  const input = { session_id: session, cwd, hook_event_name: 'Stop' };
+  const poll = async deadline => {
+    const messages = [];
+    const due = [...active].filter(([, at]) => at <= Date.now()).map(([name]) => name);
+    await Promise.all(due.map(async name => {
+      if (!watches(name, 'codex')) {
+        active.delete(name);
+        return;
+      }
+      const ready = () => files.readJson('ready', name);
+      let interval = retryMs;
+      if (!ready()) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return;
+        const output = await runHook(name, input, ['codex-poll', session, name], Math.min(remaining, budget));
+        if (output === '' && !ready()) {
+          if (!queue || !['amadan', 'deploy'].includes(name)) return active.delete(name);
+          interval = 60000;
+        }
+        if (Number(output) > 0) interval = Number(output);
+      }
+      active.set(name, Date.now() + interval);
+      const message = ready();
+      if (!message) return;
+      if (queue && runCodexQueue(queueArgs(session, message)).status !== 0) return;
+      if (!queue) messages.push(message);
+      files.remove('ready', name);
+    }));
+    return messages.join('\n\n');
+  };
+  return {
+    poll,
+    active: () => active.size > 0,
+    delay: () => Math.max(0, Math.min(...active.values()) - Date.now()),
+    claim: () => files.claimLock('worker', 'session'),
+    release: () => files.releaseLock('worker', 'session'),
+  };
+}
+
+export function startQueue(input, names) {
+  const sources = enabled(names);
+  if (!input.session_id || !sources.length) return;
+  spawn(process.execPath, [script, input.session_id, input.cwd ?? process.cwd(), ...sources], {
+    detached: true, stdio: 'ignore',
+  }).unref();
+}
+
+if (isMainModule(import.meta.url)) {
+  exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
+  const [, , session_id, cwd, ...names] = process.argv;
+  const workers = watcherPolls({ session_id, cwd }, names, true);
+  if (workers?.claim()) {
+    try {
+      const deadline = Date.now() + giveUpAfterMs;
+      while (workers.active() && Date.now() < deadline) {
+        await workers.poll(deadline);
+        if (workers.active()) await pause(Math.min(workers.delay(), Math.max(0, deadline - Date.now())));
+      }
+    } finally {
+      workers.release();
+    }
+  }
+}

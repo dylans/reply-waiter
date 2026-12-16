@@ -3,7 +3,10 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { stateDir } from './watcher-runtime.mjs';
+import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
+import { shellTools, argsOf } from './hook-input.mjs';
+import { threadStore, startWatch, letGo } from './thread-routing.mjs';
+import { stateDir, watches } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -57,8 +60,13 @@ export function liveThreads(threads, now = Date.now()) {
   return threads.filter(thread => now - Date.parse(thread.postedAt) < threadLifetimeMs);
 }
 
-const fetchRepliesFor = (thread, credential) =>
-  repliesFor(thread, credential);
+const fetchRepliesFor = (thread, credential, budget) => {
+  if (!budget) return repliesFor(thread, credential);
+  const limit = AbortSignal.timeout(Math.max(1, Math.floor(Math.min(8000, budget))));
+  return repliesFor(thread, credential, (url, init = {}) =>
+    fetch(url, { ...init, signal: init.signal ? AbortSignal.any([limit, init.signal]) : limit }),
+  );
+};
 
 export async function nextReply({
   threads,
@@ -70,15 +78,23 @@ export async function nextReply({
   now = Date.now,
   onFetchError = () => {},
   interrupt = () => null,
+  watchers = null,
 }) {
   const watched = threads.filter(thread => credentialFor(thread.service));
-  while (watched.length > 0 && now() < deadline) {
+  let checkThreadsAt = 0;
+  while ((watched.length || watchers?.active()) && now() < deadline) {
     const other = interrupt();
     if (other) {
       return { other };
     }
-    for (const thread of watched) {
-      const replies = await fetchReplies(thread, credentialFor(thread.service)).catch(error => {
+    if (watchers?.active()) {
+      const message = await watchers.poll(deadline);
+      if (message) return { other: message };
+    }
+    const due = watched.length && now() >= checkThreadsAt;
+    for (const thread of due ? watched : []) {
+      if (now() >= deadline) return null;
+      const replies = await fetchReplies(thread, credentialFor(thread.service), watchers ? deadline - now() : null).catch(error => {
         onFetchError(error, thread.service);
         return null;
       });
@@ -87,7 +103,9 @@ export async function nextReply({
         return { thread, reply };
       }
     }
-    await pause(Math.max(0, Math.min(pollMs, deadline - now())));
+    if (due) checkThreadsAt = now() + pollMs;
+    if (!watched.length && !watchers?.active()) break;
+    await pause(Math.max(0, Math.min(pollMs, deadline - now(), watched.length ? checkThreadsAt - now() : Infinity, watchers?.delay() ?? Infinity)));
   }
   return null;
 }
@@ -163,19 +181,30 @@ async function watch(sessionId) {
   }
 }
 
-async function onPostToolUse(input, sessionId) {
+async function onPostToolUse(input, sessionId, names) {
+  if (input.session_id && shellTools.test(input.tool_name ?? '')) {
+    input = { ...input, cwd: argsOf(input).workdir ?? input.cwd };
+    await postWatchers(input, names);
+  }
   const thread = postedComment(input);
   if (!thread) {
     return;
   }
   rememberAgentComment(sessionId, thread.commentId);
+  if (thread.service === 'amadan' && thread.branch && watches('amadan', 'codex')) {
+    const store = threadStore(stateDir());
+    const watch = startWatch(store, { session: sessionId, thread, now: Date.now() });
+    if (watch) letGo(store, watch);
+    return;
+  }
   addPending(sessionId, thread);
   if (queueMode()) {
     startWorker(sessionId);
   }
 }
 
-async function onStop(sessionId) {
+async function onStop(sessionId, input, names) {
+  if (queueMode()) startQueue(input, names);
   if (queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId);
   const peer = codexPeerStop({ session: sessionId, queue: queueMode() });
   if (peer) {
@@ -183,9 +212,8 @@ async function onStop(sessionId) {
     return;
   }
   const threads = liveThreads(readPending(sessionId));
-  if (threads.length === 0) {
-    return;
-  }
+  const watchers = queueMode() ? null : watcherPolls(input, names);
+  if (!threads.length && !watchers) return;
   const missing = [...new Set(threads.map(thread => thread.service))].filter(
     service => !serviceCredential(service),
   );
@@ -197,15 +225,23 @@ async function onStop(sessionId) {
   if (queueMode()) {
     return;
   }
-  const waitSeconds = Number(process.env.REPLY_WAITER_CODEX_WAIT_SECONDS) || defaultStopWaitSeconds;
-  const found = await nextReply({
-    threads,
-    credentialFor: serviceCredential,
-    agentCommentIds: () => readAgentComments(sessionId),
-    deadline: Date.now() + waitSeconds * 1000,
-    onFetchError: reportFetchError,
-    interrupt: () => codexPeerStop({ session: sessionId, queue: false, polling: true }),
-  });
+  const seconds = Number(process.env.REPLY_WAITER_CODEX_WAIT_SECONDS);
+  const waitSeconds = Number.isFinite(seconds) && (watchers || seconds) ? seconds : defaultStopWaitSeconds;
+  if (watchers && !watchers.claim()) return;
+  let found;
+  try {
+    found = await nextReply({
+      threads,
+      watchers,
+      credentialFor: serviceCredential,
+      agentCommentIds: () => readAgentComments(sessionId),
+      deadline: Date.now() + waitSeconds * 1000,
+      onFetchError: reportFetchError,
+      interrupt: () => codexPeerStop({ session: sessionId, queue: false, polling: true }),
+    });
+  } finally {
+    watchers?.release();
+  }
   if (found?.other) {
     process.stdout.write(continueWith(found.other));
   } else if (found) {
@@ -233,9 +269,9 @@ if (isMainModule(import.meta.url)) {
     reporter.reportOnce(`peer-register:${error.message}`, error, { service: 'peer' });
   }
   if (event === 'stop' || event === 'Stop') {
-    await onStop(sessionId);
+    await onStop(sessionId, input, process.argv.slice(3));
   } else {
-    await onPostToolUse(input, sessionId);
+    await onPostToolUse(input, sessionId, process.argv.slice(3));
   }
   process.exit(0);
 }

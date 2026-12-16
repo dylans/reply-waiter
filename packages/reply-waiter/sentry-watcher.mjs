@@ -4,14 +4,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { folderRepo, sessionRepo } from './github-watcher.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { accessToken } from './reply-waiter.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
-  unreadAfterMs, wakeSession,
+  unreadAfterMs,
 } from './wake-engine/index.mjs';
 
 const defaultPollSeconds = 120;
@@ -291,6 +291,7 @@ export async function waitForSignal({ wakeUrl, token, targets, until, fetchImpl 
 if (isMainModule(import.meta.url) && process.argv[2] === 'mute') runMute();
 
 if (isMainModule(import.meta.url)) {
+  if (!watches('sentry')) process.exit(0);
   const reporter = errorReporter({ hook: 'sentry-watcher' });
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
@@ -304,10 +305,10 @@ if (isMainModule(import.meta.url)) {
   const store = sentryStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
   const folders = Object.fromEntries(config.projects.filter(project => project.folder && project.repo).map(project => [project.folder, project.repo]));
-  store.saveSessions(touchSession(store.sessions(), session, { at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
+  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
   const waiting = [...(store.box.take('pending', session)?.issues ?? []), ...(store.box.take('batch', session)?.issues ?? [])];
   if (waiting.length > 0) {
-    wakeSession(wakeWithHint(waiting, profile));
+    wakeWatcher(wakeWithHint(waiting, profile));
   }
   const lock = path.join(stateDir(), 'sentry-watcher.lock');
   if (!claimLock(lock)) {
@@ -332,9 +333,10 @@ if (isMainModule(import.meta.url)) {
         const message = wakeWithHint(own, profile);
         if (message) {
           releaseLock(lock);
-          wakeSession(message);
+          wakeWatcher(message);
         }
       }
+      if (schedulePoll(config.pollSeconds * 1000)) break;
       if (useWake) {
         const token = accessToken(wakeUrl);
         const signal = token

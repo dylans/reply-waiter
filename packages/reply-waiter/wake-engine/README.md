@@ -24,6 +24,7 @@ A project that runs its hooks from `node_modules` can import `@dylans/agent-wake
 | Export | What it does |
 |---|---|
 | `claimLock(file, pid = process.pid)` | Takes the lock file. Returns `true` when this pid holds it. A lock left by a dead process is taken over by exactly one claimant, and the file is written whole before anyone can read it. |
+| `withFileLock(target, change)` | Serializes a synchronous read and write of one file. Runs `change` under a sibling lock, waits up to five seconds for it, then releases it even on error. |
 | `releaseLock(file, pid = process.pid)` | Removes the lock only if this pid still holds it. |
 | `isRunning(pid)`, `readHolder(file)` | The checks `claimLock` uses. |
 
