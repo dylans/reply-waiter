@@ -22,6 +22,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.codex/hooks/peer-messages.mjs\" human",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

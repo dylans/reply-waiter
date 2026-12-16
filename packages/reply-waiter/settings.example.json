@@ -81,6 +81,17 @@
           }
         ]
       }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.claude/hooks/peer-messages.mjs\" human",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }
