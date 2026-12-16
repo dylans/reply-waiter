@@ -1,5 +1,11 @@
 # @dylans/agent-wake-engine
 
+## 0.4.2
+
+### Patch Changes
+
+- 42746bd: Notify authors when their changes are ready on GitHub and GitLab with the optional `watchReady` setting.
+
 ## 0.4.1
 
 ### Patch Changes
