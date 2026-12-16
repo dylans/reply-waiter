@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile, recordOff } from './presets.mjs';
-import { cancellationNotices, releasedAt, activeClaim, allPages, finishedChecks, gitlabEyes } from './review-claims.mjs';
+import { cancellationNotices, releasedAt, finishedChecks, gitlabEyes } from './review-claims.mjs';
 import { gitlabReview, mergeNeeds } from './gitlab-review.mjs';
 import { readiness, humanReviewer, heldReview, headline, commitSummary, reviewRules } from './review-policy.mjs';
-import { trackedRequests, cachedClaim } from './review-poll.mjs';
+import { trackedRequests, cachedClaim, activeClaim, followingClaim, allPages } from './review-poll.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import { sessionFor } from './sentry-watcher.mjs';
@@ -250,13 +250,14 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         try {
           const commented = usernamesOf(request.reviewers).includes(me) && notes.some(note => !note.system && note.author?.username === me);
           const at = releasedAt({service:'gitlab',host:'https://'+project.host,project:project.project,iid:request.iid},me,request.sha,now);
-          const released = at && !notes.some(note => note.author?.username === me && note.system && Date.parse(note.created_at) >= Date.parse(at) && /^approved this merge request/i.test(note.body));
+          const approvedSince = time => notes.some(note => note.author?.username === me && note.system && Date.parse(note.created_at) >= time && /^approved this merge request/i.test(note.body));
+          const released = at && !approvedSince(Date.parse(at));
           record.ciClaim = before?.ciClaim;
           if (!commented && !released) {
             record.ciClaim = await cachedClaim(record.ciClaim, request.sha, now, async () =>
               activeClaim(gitlabEyes(await allPages(get, `${base}/merge_requests/${id}/award_emoji`)), me, now), at);
           }
-          if (commented || released || record.ciClaim?.active) {
+          if (commented || released || followingClaim(record.ciClaim, request.sha, now, approvedSince)) {
             record.waitingCI = true;
             const text = await reviewedPipelines(get, base, request);
             if (text) {

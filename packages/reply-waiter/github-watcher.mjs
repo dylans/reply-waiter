@@ -28,10 +28,10 @@ import {
   unbindPull,
   unreadAfterMs,
 } from './github-routing.mjs';
-import { reviewCandidate, cachedClaim } from './review-poll.mjs';
+import { reviewCandidate, cachedClaim, activeClaim, followingClaim, checkRunsFor } from './review-poll.mjs';
 import { removalDetails } from './merge-queue.mjs';
 import { readiness, humanReviewer, heldReview, reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
-import { cancellationNotices, releasedAt, activeClaim, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
+import { cancellationNotices, releasedAt, finishedChecks, defaultClaimHours, githubEyes, othersClaims } from './review-claims.mjs';
 
 const defaultPollSeconds = 300;
 const giveUpAfterMs = 24 * 60 * 60 * 1000;
@@ -389,18 +389,16 @@ const reviewClaims = (gh, repo, pull, me, now, config) =>
     me, author: login(pull), now, hours: config.reviewClaimHours ?? defaultClaimHours,
   });
 
-function cancelledChecks(gh, repo, sha) {
-  const runs = gh(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`).flatMap(page => page.check_runs ?? [page]);
+function cancelledChecks(runs, repo, sha) {
   return cancellationNotices(runs.filter(run => !run.head_sha || run.head_sha === sha).map(run => ({
     name: run.name, result: run.conclusion ?? run.status,
     id: /\/actions\/runs\/(\d+)(?:[/?#]|$)/.exec(run.details_url ?? run.html_url)?.[1],
   })), 'github', repo);
 }
 
-function reviewedChecks(gh, repo, pull) {
+function reviewedChecks(gh, repo, pull, runs) {
   const sha = pull.head.sha;
   const base = `repos/${repo}/commits/${sha}`;
-  const runs = gh(`${base}/check-runs?per_page=100`).flatMap(page => page.check_runs ?? [page]);
   const statuses = gh(`${base}/status?per_page=100`).flatMap(page => page.statuses ?? [page]).filter(status => status.context);
   if (!runs.length && !statuses.length) return;
   if (runs.some(run => run.status !== 'completed' || !run.conclusion) || statuses.some(status => status.state === 'pending')) return;
@@ -548,9 +546,10 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     const pulls = gh(`repos/${repo}/pulls?state=open&per_page=100`);
     for (const pull of pulls) {
       const key = `${repo}#${pull.number}`;
+      const headRuns = checkRunsFor(gh, repo, pull.head?.sha);
       const checkCancellations = async () => {
         try {
-          const notices = cancelledChecks(gh, repo, pull.head.sha);
+          const notices = cancelledChecks(headRuns(), repo, pull.head.sha);
           const signature = JSON.stringify([pull.head.sha, ...notices]);
           if (notices.length && signature !== nextState.cancellations[key]) attention.push({ repo, pull, reasons: notices });
           nextState.cancellations[key] = signature;
@@ -594,7 +593,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         }
         if (!pull.draft) {
           const detail = gh(`repos/${repo}/pulls/${pull.number}`)[0];
-          const runs = gh(`repos/${repo}/commits/${pull.head.sha}/check-runs?per_page=100`).flatMap(page => page.check_runs ?? [page]);
+          const runs = headRuns();
           if (config.watchReady && !state.readiness?.[key]?.announced.includes(pull.head.sha)) {
             let needs;
             try {
@@ -649,13 +648,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         try {
           const reviewing = reviews.some(review => login(review) === me && review.commit_id === pull.head.sha && ['PENDING', 'COMMENTED'].includes(review.state));
           const at = releasedAt({service:'github',repo,number:pull.number},me,pull.head.sha,now());
-          const released = at && !reviews.some(review => login(review) === me && review.state === 'APPROVED' && Date.parse(review.submitted_at) >= Date.parse(at));
+          const approvedSince = time => reviews.some(review => login(review) === me && review.state === 'APPROVED' && Date.parse(review.submitted_at) >= time);
+          const released = at && !approvedSince(Date.parse(at));
           if (!reviewing && !released) {
             nextState.ciClaims[key] = await cachedClaim(nextState.ciClaims[key], pull.head.sha, now(), () =>
               activeClaim(reactions(), me, now(), config.reviewClaimHours), at);
           }
-          if (reviewing || released || nextState.ciClaims[key]?.active) {
-            const text = reviewedChecks(gh, repo, pull);
+          if (reviewing || released || followingClaim(nextState.ciClaims[key], pull.head.sha, now(), approvedSince)) {
+            const text = reviewedChecks(gh, repo, pull, headRuns());
             if (text) {
               updates.push({ repo, pull, kind: 'review', text });
               nextState.reviewCI[key] = [...(nextState.reviewCI[key] ?? []), pull.head.sha];
