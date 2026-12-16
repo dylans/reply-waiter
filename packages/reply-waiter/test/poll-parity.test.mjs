@@ -246,3 +246,57 @@ test('GitHub readiness follows the GraphQL cursor and records a missing approval
   const repeated = await poll(restart(result.state));
   assert.equal(repeated.readinessDigest, undefined);
 });
+
+test('a reviewed GitHub failure rechecks the head once and stops reading after delivery', async t => {
+  isolatedState(t);
+  const sha = '123456789';
+  const pull = { number: 1, head: { sha }, user: { login: 'author' } };
+  const [reviews, , runs, statuses, detail] = readsFor(1, sha);
+  const responses = new Map([
+    [pullsUrl, [pull]],
+    [reviews, [{ user: { login: me }, commit_id: sha, state: 'PENDING' }]],
+    [runs, [{ name: 'build', status: 'completed', conclusion: 'failure' }]],
+    [statuses, [{ statuses: [{ context: 'external', state: 'failure' }] }]],
+    [detail, [pull]],
+  ]);
+  const calls = [];
+  const poll = state => check({
+    me, state: restart(state), now: () => now,
+    config: { repos: [repo], ignoreAuthors: [], watchReviewCI: true },
+    gh(url) {
+      calls.push(url);
+      assert.ok(responses.has(url), url);
+      return responses.get(url);
+    },
+  });
+  const result = await poll({ waitingCI: { 'example/app#1': sha } });
+  assert.deepEqual(result.updates, [{ repo, pull, kind: 'review', text: 'checks finished on #1 at 12345678: red: build, external' }]);
+  assert.deepEqual(result.state.reviewCI, { 'example/app#1': [sha] });
+  assert.deepEqual(result.state.waitingCI, {});
+  assert.deepEqual((await poll(result.state)).updates, []);
+  assert.deepEqual(calls, [pullsUrl, reviews, runs, statuses, detail, pullsUrl]);
+});
+
+test('GitLab shares failed pipeline jobs with cancellations and preserves the review cursor after restart', async t => {
+  isolatedState(t);
+  const pending = await gitlab({ status: 'running' });
+  const result = await gitlab({ state: pending.state, status: 'failed' });
+  assert.deepEqual(result.calls, [...lists, notes, pipelines, requestUrl, jobs, requestUrl]);
+  assert.deepEqual(result.events.map(event => event.detail), ['checks finished on !1 at abcdef12: red: pipeline 1']);
+  assert.equal(result.state.requests[1].waitingCI, false);
+  assert.equal(result.state.requests[1].pendingHead, undefined);
+  const repeat = await gitlab({ state: result.state, status: 'failed' });
+  assert.deepEqual(repeat.calls, [...lists, notes, pipelines, jobs]);
+  assert.deepEqual(repeat.events, []);
+});
+
+test('a GitHub head that moves during the final check clears its pending marker', async t => {
+  isolatedState(t);
+  const pending = await github(1, { pending: true }).poll();
+  const moved = github(1, { moved: true });
+  const result = await moved.poll(pending.state);
+  assert.deepEqual(result.state.waitingCI, {});
+  assert.deepEqual(result.state.reviewCI, {});
+  assert.deepEqual(result.updates, []);
+  assert.deepEqual(moved.calls, [pullsUrl, ...readsFor(1, '00000001').filter(url => !url.includes('/reactions?'))]);
+});

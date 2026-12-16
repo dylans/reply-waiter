@@ -30,19 +30,10 @@ export async function allPages(get, url) {
   }
 }
 
-export function checkRunsFor(gh, repo, sha) {
-  let runs;
-  return () => runs ??= gh(`repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`).flatMap(page => page.check_runs ?? [page]);
-}
-
 export function followingClaim(claim, sha, now, approvedSince) {
   if (claim?.sha !== sha) return false;
   if (claim.active) return !approvedSince(claim.started ?? claim.checked);
   return Boolean(claim.inferred && Date.parse(now) - claim.inferred < 21600000 && !approvedSince(claim.started ?? claim.inferred));
-}
-
-export function reviewCandidate(author, me, draft, ignored) {
-  return Boolean(author && author !== me && !draft && !ignored);
 }
 
 export async function cachedClaim(previous, sha, now, read, releasedAt, { cacheMiss = true } = {}) {
