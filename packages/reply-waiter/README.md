@@ -115,7 +115,19 @@ What wakes the session:
 - a review verdict on the branch, approved or changes requested (`feedback`);
 - CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
 
-Without a profile, `feedback`, `attention` and `green` wake the session; with one, the preset or your overrides decide, as for GitLab. A reply ends the watch; after a verdict or CI wake the watch carries on.
+A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
+
+These options are off until set in the hook environment. The first poll establishes a baseline. Later changes are deduplicated on disk.
+
+| Setting | Effect |
+| --- | --- |
+| `REPLY_WAITER_AMADAN_SQUASH=1` | Also read the checkout's `amadan ledger show <branch>` for a squash marker matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
+| `REPLY_WAITER_AMADAN_INBOX=example/app` | At Stop, watch one repository for assignments, claims and pending branch review requests (`review`). The holder in `claimed_by` is matched against `amadan auth whoami`. The person assigning the work is in `assigned_by`. |
+| `REPLY_WAITER_AMADAN_INBOX_UNASSIGNED=1` | Also include pending unassigned branch reviews from other authors in the inbox. |
+| `REPLY_WAITER_AMADAN_HANDOFFS=1` | Report changes to state, next, blocked and decided on watched branches (`feedback`). |
+| `REPLY_WAITER_AMADAN_DEPENDENCIES=1` | Report open dependencies that close on watched discussions, branch discussions and inbox items you hold (`feedback`). Branch and inbox watches use the repository-wide discussion list so dependencies can cross branches. |
+
+Without a profile, these events wake the session. Presets and overrides can mute or batch them. A reply ends the watch. Verdicts, handoffs, dependency updates and CI leave it active.
 
 Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Without the CLI or a sign-in (`amadan auth whoami` fails), the hook says so once and does nothing else.
 
@@ -361,7 +373,7 @@ A preset decides which events wake you, which wait for the end of your turn (bat
 - `node ~/.claude/hooks/github-watcher.mjs setup` shows this table, asks which preset fits, then asks four questions: where you work, whose work you review, what else should wake you, and whether anything that isn't urgent should wake you now or wait. It writes `~/.config/reply-waiter/profile.json` (`REPLY_WAITER_PROFILE` moves it), with the preset and your overrides.
 - `node ~/.claude/hooks/github-watcher.mjs mute <kind>` switches one kind off after a wake you didn't want, and answers `muted <kind>`. With a profile, each GitHub wake ends with that line, already filled in.
 - Nothing is dropped without a trace. An event that is off goes into a daily digest: `node ~/.claude/hooks/github-watcher.mjs digest` prints one line per day for the last week.
-- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, the Amadan waiter applies `feedback`, `attention` and `green`, the Granola watcher applies `meeting`, the deploy watcher applies `deploy`, and peer messages apply `peer`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
+- Today the GitHub watcher applies `feedback`, `attention`, `review`, `closed`, `green`, `thread` and `edited`, the GitLab waiter applies `green` and `thread`, the Amadan waiter applies `feedback`, `attention`, `green`, `review` and `closed`, the Granola watcher applies `meeting`, the deploy watcher applies `deploy`, and peer messages apply `peer`. Replies in a thread the agent commented in (`reply`) always wake, whatever the profile says. The other kinds are kept in the profile for waiters that don't read it yet. The designer preset batches reviews, because a "wake if the PR touches UI" check isn't built yet.
 
 A session only watches the repository it works in: the hook reads the session's working directory, takes `owner/name` from that checkout's `origin` remote (any host or SSH alias), and does nothing unless that repository is in `repos`. A session in another project is never woken about these pull requests. One watcher runs per repository across sessions, with its own lock and state file (`github-watcher-<owner>-<name>`), and it wakes the session that started it.
 
@@ -698,7 +710,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
 - Microsoft Teams, Outlook and SharePoint have only run against recorded Graph and SharePoint responses. The SharePoint comments path is undocumented and was checked only against community reports. The endpoints, scopes and device code sign-in follow Microsoft's Graph and identity platform docs; a first real sign-in and reply will confirm them, and how Microsoft 365 MCP tools shape their responses varies by server.
-- Amadan has only run against a stand-in CLI that answers with the JSON shapes and messages of the CLI's public source. The commands, `-json` reads and `ci status` exit codes follow amadan.net/docs; the success lines the hook looks for (`Replied to discussion 7.`) come from the CLI source, not the docs.
+- Read-only checks against live Amadan data confirmed the assignment fields, branch handoff and dependency shapes. Automated wake tests use fixtures. The commands, `-json` reads and `ci status` exit codes follow amadan.net/docs; the success lines the hook looks for (`Replied to discussion 7.`) come from the CLI source, not the docs.
 - Peer messages have made one real round trip each way between a Claude Code session and a Codex session in queue mode. Codex's default (`block`) delivery and the `CODEX_THREAD_ID` fallback for the sender have not been seen in a real Codex session; pass `--from-session` from Codex until they have.
 - The Codex hook has only run under its unit tests. Its input fields (`session_id`, `tool_name`, `tool_input`, `tool_response`) follow Codex's hook docs; a first real run with `REPLY_WAITER_LOG` set will confirm them.
 
