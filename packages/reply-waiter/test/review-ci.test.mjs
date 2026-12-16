@@ -203,3 +203,53 @@ test('GitLab approval after release invalidates a cached claim', async (t) => {
     false,
   );
 });
+
+test('a disappearing GitHub claim follows the same head across polls without reading check runs twice', async () => {
+  const { github, routes, calls } = fixture();
+  const key = repo + '#1';
+  const config = { flagCancelledRuns: true, watchReviewQueue: false };
+  const prior = Date.parse(now) - 660000;
+  const cached = { ciClaims: { [key]: { sha, checked: prior, active: true } } };
+  const waiting = await github(cached, config);
+  assert.equal(calls.filter(route => route.endsWith('/check-runs')).length, 1);
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  assert.match((await github(JSON.parse(JSON.stringify(waiting.state)), config)).updates[0].text, /green/);
+  for (const claim of [{ sha: 'old', checked: prior }, { sha, checked: prior - 21600000 }]) {
+    assert.deepEqual((await github({ ciClaims: { [key]: { ...claim, active: true } } }, config)).updates, []);
+  }
+  routes['pulls/1/reviews'] = [{ user: { login: me }, state: 'APPROVED', submitted_at: now, commit_id: sha }];
+  assert.deepEqual((await github(cached, config)).updates, []);
+});
+
+test('an expired reaction still present on GitHub is not a release', async () => {
+  const { github, routes } = fixture();
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: '2026-12-14T07:50:00Z' }];
+  routes['commits/' + sha + '/check-runs'] = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+  const state = { ciClaims: { [repo + '#1']: { sha, active: true, checked: Date.parse(now) - 660000 } } };
+  assert.deepEqual((await github(state)).updates, []);
+});
+
+test('GitLab tracks a removed claim without a fresh edit and selects the newest pipeline first', async () => {
+  const { gitlab, routes, lookup, mr } = fixture();
+  mr.state = 'opened';
+  const state = { since: now, requests: { 1: { waitingCI: true, ciClaim: { sha, active: true, checked: Date.parse(now) - 660000 } } } };
+  const get = url => url.includes('/merge_requests?') ? [] : lookup(url);
+  routes['merge_requests/1/pipelines'] = [{ sha, id: 2, status: 'success' }, { sha, id: 1, status: 'failed' }];
+  const result = await gitlab(state, { get });
+  assert.match(result.events.find(event => event.kind === 'review').detail, /green/);
+  routes['merge_requests/1/notes'] = [{ id: 3, system: true, author: { username: me }, created_at: now, body: 'approved this merge request' }];
+  assert.equal((await gitlab(state, { get })).events.some(event => event.kind === 'review'), false);
+});
+
+test('a live claim shares one GitHub check-runs read between CI and cancellation notices', async () => {
+  const { github, routes, calls } = fixture();
+  routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
+  routes['commits/' + sha + '/check-runs'] = [
+    { name: 'build', status: 'completed', conclusion: 'cancelled', details_url: 'https://github.com/example/app/actions/runs/42/job/3' },
+    { name: 'build', status: 'completed', conclusion: 'success' },
+  ];
+  const result = await github({}, { flagCancelledRuns: true, watchReviewQueue: false });
+  assert.match(result.updates[0].text, /red: build/);
+  assert.match(result.attention[0].reasons[0], /cancelled duplicate: build/);
+  assert.equal(calls.filter(route => route.endsWith('/check-runs')).length, 1);
+});
