@@ -2,15 +2,18 @@
 
 Hooks that wake Claude Code or Codex when someone replies or another session sends a message.
 
-- **Replies in conversations**: [Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams and Outlook](packages/reply-waiter/README.md#tokens), plus comments in [Google Docs, Sheets and Slides](packages/reply-waiter/README.md#google-docs-sheets-and-slides) and [SharePoint](packages/reply-waiter/README.md#microsoft-teams-outlook-and-sharepoint)
-- **Reviews**: [GitHub](packages/reply-waiter/README.md#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](packages/reply-waiter/README.md#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) feedback, PRs to review and CI
+Claude Code and Codex:
+
+- **Replies in conversations**: [Amadan discussions](packages/reply-waiter/README.md#amadan), [Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira, Confluence, Microsoft Teams and Outlook](packages/reply-waiter/README.md#tokens), plus comments in [Google Docs, Sheets and Slides](packages/reply-waiter/README.md#google-docs-sheets-and-slides) and [SharePoint](packages/reply-waiter/README.md#microsoft-teams-outlook-and-sharepoint)
 - **Other sessions**: [peer messages](packages/reply-waiter/README.md#peer-messages-sessions-on-one-machine-talk-to-each-other) between Claude Code and Codex on one machine
-- **Errors and deploys**: [GlitchTip and Sentry issues](packages/reply-waiter/README.md#glitchtip-and-sentry-errors-in-projects-you-work-on) and [deploy status](packages/reply-waiter/README.md#deploy-status-deploys-a-session-started)
-- **Meetings**: [Granola notes](packages/reply-waiter/README.md#granola-meeting-notes-that-match-your-filters)
-- **Amadan**: [discussions, branches and assignments](packages/reply-waiter/README.md#amadan)
 - **Living Spec**: [answers to agent questions](packages/reply-waiter/README.md#living-spec-waiters), through its separate write-back kit
 
-Reviews, Slack requests, meetings, errors, deploys and Amadan branches and assignments wake Claude Code only.
+Claude Code only:
+
+- **Reviews**: [GitHub](packages/reply-waiter/README.md#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](packages/reply-waiter/README.md#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) feedback, PRs to review and CI
+- **Requests**: your own messages in chosen [Slack channels](packages/reply-waiter/README.md#optional-slack-owner-requests), and [Amadan](packages/reply-waiter/README.md#amadan) branches and assignments
+- **Errors and deploys**: [GlitchTip and Sentry issues](packages/reply-waiter/README.md#glitchtip-and-sentry-errors-in-projects-you-work-on) and [deploy status](packages/reply-waiter/README.md#deploy-status-deploys-a-session-started)
+- **Meetings**: [Granola notes](packages/reply-waiter/README.md#granola-meeting-notes-that-match-your-filters)
 
 ## Claude Code quick start
 
