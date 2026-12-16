@@ -37,9 +37,10 @@ export const checkoutLookup = {
   },
 };
 
-export function runAmadan(args, { hub, cwd, env = process.env, run = execFile } = {}) {
+export function runAmadan(args, { hub, cwd, env = process.env, run = execFile, signal } = {}) {
+  signal?.throwIfAborted();
   return new Promise(resolve => {
-    run(
+    const child = run(
       'amadan',
       args,
       { cwd, env: { ...env, AMADAN_HUB: hub }, encoding: 'utf8', timeout: cliTimeoutMs, maxBuffer: 16 * 1024 * 1024 },
@@ -52,6 +53,11 @@ export function runAmadan(args, { hub, cwd, env = process.env, run = execFile } 
         });
       },
     );
+    if (signal) {
+      const stop = () => child.kill('SIGKILL');
+      signal.addEventListener('abort', stop, { once: true });
+      child.once('close', () => signal.removeEventListener('abort', stop));
+    }
   });
 }
 

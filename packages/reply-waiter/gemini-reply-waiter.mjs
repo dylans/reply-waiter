@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { amadanActivity } from './amadan-source.mjs';
+import { amadanThreadReplies } from './amadan-source.mjs';
 import { errorReporter } from './error-report.mjs';
 import { frameMessages, peerStore, registerPeerSession } from './peer-messages.mjs';
 import { modeFor, readProfile } from './presets.mjs';
@@ -59,23 +59,27 @@ function consume(session, thread, reply, queued = false) {
   });
 }
 
+function readReplies(thread, signal) {
+  if (thread.service === 'amadan') return amadanThreadReplies(thread, signal);
+  const credential = serviceCredential(thread.service);
+  if (!credential) return [];
+  return repliesFor(thread, credential, (url, options) => fetch(url, { ...options, signal, redirect: 'error' }));
+}
+
 async function checkThreads(session) {
   const queued = store.box.takeWhere('thread-pending', session, (_, entry) => Boolean(entry.reply.kind));
   const messages = queued.replies.map(entry => consume(session, entry.thread, entry.reply, true)).filter(Boolean);
   if (messages.length) return messages.join('\n\n');
   const signal = AbortSignal.timeout(8000);
-  const request = (url, options) => fetch(url, { ...options, signal, redirect: 'error' });
   for (const thread of liveWaits(session)) {
     if (signal.aborted) break;
     try {
-      const credential = serviceCredential(thread.service);
-      if (!credential) continue;
-      const replies = thread.service === 'amadan'
-        ? (await amadanActivity(thread)).replies
-        : await repliesFor(thread, credential, request);
+      const replies = await readReplies(thread, signal);
+      if (signal.aborted) break;
       const reply = firstReply(replies.filter(item => item.inThread !== false), thread, readAgentComments(session));
       if (reply) return consume(session, thread, reply);
     } catch {
+      if (signal.aborted) break;
       await reporter.reportOnce(thread.service, new Error('Gemini thread check failed'), { service: thread.service });
     }
   }

@@ -23,7 +23,8 @@ function fixture(t, { holdResponse = false } = {}) {
   const state = path.join(home, 'state');
   const profile = path.join(home, 'profile.json');
   const env = {
-    PATH: [home, path.dirname(process.execPath)].join(path.delimiter), HOME: home, REPLY_WAITER_STATE_DIR: state, REPLY_WAITER_PROFILE: profile,
+    PATH: [home, path.dirname(process.execPath)].join(path.delimiter), HOME: home,
+    REPLY_WAITER_STATE_DIR: state, REPLY_WAITER_PROFILE: profile,
     LINEAR_API_KEY: 'test-only', GITLAB_TOKEN: 'test-only',
   };
   const fakeApi = path.join(home, 'api.mjs');
@@ -275,6 +276,7 @@ test('Gemini cancels Amadan sign-in and discussion reads at the turn deadline an
       console.log(JSON.stringify({ discussion: {}, posts: [post] }));
     }
     if (process.env.RESPONSE && command === JSON.parse(process.env.RESPONSE)) {
+      process.on('SIGTERM', () => {});
       fs.writeFileSync('slow', '');
       setTimeout(() => fs.appendFileSync('calls', 'finished late\\n'), 1500);
     }
@@ -292,7 +294,9 @@ test('Gemini cancels Amadan sign-in and discussion reads at the turn deadline an
   assert.deepEqual(await hook(after, show), {});
   assert.deepEqual(calls(), ['hub', auth, auth, show]);
   fs.unlinkSync(path.join(home, 'slow'));
-  assert.match((await hook(after)).reason, /Reply received/);
+  const delivered = await hook(after);
+  assert.equal(delivered.decision, 'deny');
+  assert.match(delivered.reason, /not from your user.*\n\nAmadan: Reader .*Reply received\./s);
   assert.deepEqual(await hook(after), {});
   assert.deepEqual(calls(), ['hub', auth, auth, show, auth, show]);
 });

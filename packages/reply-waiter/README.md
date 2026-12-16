@@ -340,7 +340,9 @@ The [Gemini hook events](https://geminicli.com/docs/hooks/reference/) work toget
 | `AfterTool` | Records a recognized comment after a successful MCP or shell call. A follow-up replaces the previous wait on the same thread. |
 | `AfterAgent` | Checks peer mail first, then thread replies. With a delivery it returns `{"decision":"deny","reason":"…"}` to continue the turn once. With nothing ready, or on the `stop_hook_active` retry, it returns `{}`. Both responses exit 0. |
 
-Peers need no service tokens. For thread replies, configure the [read credentials](#tokens) for the services you use. The hook checks pending threads once per available turn end for up to 24 hours. A failed read leaves the wait for a later turn. For GitLab notes, use `gitlab.com` or set `GITLAB_HOST` to your GitLab hostname. Jira and Confluence checks use Atlassian Cloud.
+Peers need no service tokens. For thread replies, configure the [read credentials](#tokens) for the services you use. The hook checks pending threads at turn end for up to 24 hours. Thread reads share an eight-second budget. A failed or timed-out read leaves the wait for a later turn.
+
+For Amadan branch review requests, Gemini checks only the discussion created by the request. For GitLab notes, use `gitlab.com` or set `GITLAB_HOST` to your GitLab hostname. Jira and Confluence checks use Atlassian Cloud.
 
 ## Living Spec waiters
 
@@ -792,6 +794,8 @@ Edit watcher settings in `scripts/watcher-schema.mjs`. From `packages/reply-wait
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
 
 ## Not checked yet
+
+Gemini CLI sender detection still needs a live check. Tests supply `GEMINI_SESSION_ID` and `GEMINI_CLI=1` as fixtures. Until you verify which variables your version supplies to hooks and shell commands, pass `--from-session <id>` using the ID from `node ~/.gemini/hooks/peer-messages.mjs list`.
 
 - A full round trip (a person replies, the session wakes) has not been seen yet for either service. Both tokens answer read calls, and the hook starts a wait for both after a real Linear and Notion comment.
 - Microsoft Teams, Outlook and SharePoint have only run against recorded Graph and SharePoint responses. The SharePoint comments path is undocumented and was checked only against community reports. The endpoints, scopes and device code sign-in follow Microsoft's Graph and identity platform docs; a first real sign-in and reply will confirm them, and how Microsoft 365 MCP tools shape their responses varies by server.
