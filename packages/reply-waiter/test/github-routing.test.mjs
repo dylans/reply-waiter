@@ -276,6 +276,34 @@ test('with scope on, the starting session is told in one line what it sent to an
   assert.deepEqual(store.takeBatch('a').notices.map(({ text }) => text), ['acme/app#3 sent to session c']);
 });
 
+function forwardReview(store, sessions) {
+  store.saveSessions({ ...sessions, starter: { agent: 'codex', seenAt: at(2), repo: 'acme/app' } });
+  deliver({
+    result: { ...noEvents(), toReview: [event(9, 'feature', { reason: 'new' })] },
+    store,
+    session: 'starter',
+    scope: true,
+    now: at(2),
+  });
+}
+
+test('a review-only handoff names its pull request in the starting session', () => {
+  const store = fresh();
+  forwardReview(store, { reviewer: { agent: 'claude', seenAt: at(1), repo: 'acme/app' } });
+  assert.deepEqual(store.takeBatch('starter').notices.map(({ text }) => text), ['acme/app#9 sent to session reviewer']);
+});
+
+test('an unowned review goes to the most recently active eligible session for that repo', () => {
+  const store = fresh();
+  forwardReview(store, {
+    older: { seenAt: at(-1100), repo: 'acme/app' },
+    reviewer: { agent: 'claude', seenAt: at(1), repo: 'Acme/App' },
+    other: { agent: 'claude', seenAt: at(2), repo: 'acme/another' },
+  });
+  assert.equal(store.takePending('older'), null);
+  assert.deepEqual(numbers(store.takePending('reviewer').toReview), [9]);
+});
+
 test('every event in a mixed batch reaches exactly one session within 30 minutes', () => {
   const store = fresh();
   recordToolUse(tool('b', 'gh pr create --fill', 'https://github.com/acme/app/pull/1\n', '/work/b'), deps(store, at(0)));

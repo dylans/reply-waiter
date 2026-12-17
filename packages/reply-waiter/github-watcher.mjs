@@ -10,7 +10,7 @@ import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, co
 import { watcherOwner } from './watcher-ownership.mjs';
 import { parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
-import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
+import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, sessionFor, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -664,7 +664,7 @@ export function muteLine(share) {
 const routedKeys = share =>
   [
     ...new Set(
-      ['feedback', 'attention', 'closed', 'updates'].flatMap(field => (share[field] ?? []).map(({ repo, pull }) => pullKey(repo, pull.number))),
+      Object.keys(fieldKinds).flatMap(field => (share[field] ?? []).map(({ repo, pull }) => pullKey(repo, pull.number))),
     ),
   ];
 
@@ -673,8 +673,7 @@ function githubRoutes(store, session, sessions, now) {
   const reviews = usageRouter('github', options);
   const updates = usageRouter('github', { ...options, kind: 'update' });
   const route = review => review ? reviews : updates;
-  const unowned = (repo, review) => route(review).choose(live => live[session] ? session :
-    Object.keys(live).find(id => live[id].repo?.toLowerCase() === repo.toLowerCase()));
+  const unowned = (repo, review) => route(review).choose(live => live[session] ? session : sessionFor({ repo }, live, now));
   const hold = share => {
     for (const [field, entries] of Object.entries(share)) {
       for (const entry of entries) route(field === 'toReview' || entry.kind === 'review').hold([{ field, entry }]);
