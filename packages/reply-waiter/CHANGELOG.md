@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.20.1
+
+### Patch Changes
+
+- 585a536: Let Claude watchers run a single poll with `--once`. The shared delivery tests now wait for both polls to finish and check that a handoff wakes exactly one session.
+
 ## 0.20.0
 
 ### Minor Changes
