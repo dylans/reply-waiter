@@ -1,5 +1,11 @@
 # @dylans/agent-wake-engine
 
+## 0.6.1
+
+### Patch Changes
+
+- 0b32b26: Route new work to the Claude Code or Codex agent that handled it most recently. Keep updates with the owning session, hold work when the selected agent is away, and inspect the decision with `reply-waiter routing`. The mailbox filter now receives the target session as its second argument.
+
 ## 0.6.0
 
 ### Minor Changes
