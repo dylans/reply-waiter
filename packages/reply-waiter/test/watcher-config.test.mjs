@@ -51,6 +51,7 @@ test('check reports all stale files without changing them and generation restore
     assert.match(text, /Provider .*What wakes a session .*Claude Code .*Codex/);
     assert.match(text, /`google` .*Gmail.*Calendar.*Docs.*Sheets.*Slides/);
     assert.match(text, /`sentry` .*GlitchTip/);
+    assert.match(text, /--only errors.*`sentry`/);
     assert.match(text, /--only replies.*slack.*linear.*microsoft/);
     assert.match(text, /--only reviews.*github.*gitlab/);
     assert.match(text, /--profile product.*granola/);
