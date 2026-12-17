@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.20.0
+
+### Minor Changes
+
+- 9315722: Add an opt-in local credential proxy for Claude Code and Codex. Use `proxy start`, `proxy status` and `proxy stop` to manage it, or request startup at macOS login with `install --proxy-login`.
+
 ## 0.19.0
 
 ### Minor Changes
