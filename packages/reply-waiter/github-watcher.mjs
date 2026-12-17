@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyEnabled, proxyGithub } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -75,6 +76,7 @@ export async function watcherConfig(file, profile, reporter) {
 }
 
 export function makeGh(config, run = execFileSync) {
+  if (proxyEnabled()) return proxyGithub(config.ghUser);
   const env = { ...process.env };
   if (config.ghUser) {
     delete env.GH_TOKEN;
@@ -808,6 +810,7 @@ export function alertMessage(share, { store, config, session, now }) {
 function toolLogin(input) {
   if (!/\b(?:git\b.*\bpush|gh\s+(?:pr\s+(?:edit|review|comment)|run\s+rerun|api\b.*(?:-X|--method|-f|-F)))\b/.test(commandOf(input))) return;
   try {
+    if (proxyEnabled()) return proxyGithub().page('user')?.login;
     return execFileSync('gh', ['api', 'user', '--jq', '.login'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return undefined;

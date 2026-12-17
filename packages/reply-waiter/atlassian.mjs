@@ -1,3 +1,4 @@
+import { providerFetch } from './proxy-client.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 
 const atlassianKeychainItem = 'reply-waiter-atlassian';
@@ -153,9 +154,9 @@ export function atlassianCredential(env, readKeychain) {
 const basicAuth = credential => `Basic ${Buffer.from(credential).toString('base64')}`;
 
 const atlassianRequest = async (url, credential, fetchImpl, product, init = {}) => {
-  const response = await fetchImpl(url, {
+  const response = await providerFetch(credential, fetchImpl)(url, {
     ...init,
-    headers: { authorization: basicAuth(credential), accept: 'application/json', ...(init.headers ?? {}) },
+    headers: { ...(!credential?.provider && { authorization: basicAuth(credential) }), accept: 'application/json', ...(init.headers ?? {}) },
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {

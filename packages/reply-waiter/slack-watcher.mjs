@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyCredential, providerFetch } from './proxy-client.mjs';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -56,7 +57,7 @@ export async function watcherConfig(reporter, file = configPath('slack')) {
   }
 }
 
-export const slackToken = (env = process.env, read = keychainSecret) => env.SLACK_TOKEN || read('reply-waiter-slack');
+export const slackToken = (env = process.env, read = keychainSecret) => proxyCredential('slack', env) || env.SLACK_TOKEN || read('reply-waiter-slack');
 
 export function slackApi(token, files, fetchImpl = fetch, now = Date.now) {
   return async (method, params = {}) => {
@@ -64,7 +65,7 @@ export function slackApi(token, files, fetchImpl = fetch, now = Date.now) {
     url.search = new URLSearchParams(params);
     let response;
     try {
-      response = await fetchImpl(url.href, {
+      response = await providerFetch(token, fetchImpl)(url.href, {
         headers: { authorization: `Bearer ${token}` },
         redirect: 'error',
         signal: AbortSignal.timeout(30000),

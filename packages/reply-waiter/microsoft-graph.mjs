@@ -1,3 +1,4 @@
+import { providerFetch } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
 
 export const graphUrl = 'https://graph.microsoft.com/v1.0';
@@ -197,6 +198,7 @@ const refusedSignIn = async response => {
 };
 
 export async function microsoftAccessToken(credential, { fetchImpl = fetch, now = Date.now, saveCredential = saveRotatedCredential, scope = microsoftScopes.join(' ') } = {}) {
+  if (credential?.provider) return;
   const cacheKey = `${scope}\n${credential}`;
   const cached = accessTokens.get(cacheKey);
   if (cached && cached.expiresAt > now() + 60 * 1000) {
@@ -227,7 +229,7 @@ export async function microsoftAccessToken(credential, { fetchImpl = fetch, now 
 
 const graphGet = async (url, credential, fetchImpl) => {
   const token = await microsoftAccessToken(credential, { fetchImpl });
-  const response = await fetchImpl(url, {
+  const response = await providerFetch(credential, fetchImpl)(url, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30 * 1000),
   });
@@ -432,7 +434,7 @@ const sharepointGet = async (url, thread, credential, fetchImpl) => {
     }
     throw error;
   }
-  const response = await fetchImpl(url, {
+  const response = await providerFetch(credential, fetchImpl)(url, {
     headers: { authorization: `Bearer ${token}`, accept: 'application/json;odata=nometadata' },
     signal: AbortSignal.timeout(30 * 1000),
   });

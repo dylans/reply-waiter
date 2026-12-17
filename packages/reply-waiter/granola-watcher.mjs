@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyCredential, providerFetch } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -70,7 +71,7 @@ export function noteMatch(note, config) {
 }
 
 const granolaGet = async (url, key, fetchImpl) => {
-  const response = await fetchImpl(url, {
+  const response = await providerFetch(key, fetchImpl)(url, {
     headers: { authorization: `Bearer ${key}` },
     signal: AbortSignal.timeout(30 * 1000),
   });
@@ -215,7 +216,7 @@ if (isMainModule(import.meta.url)) {
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
-  const key = process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
+  const key = proxyCredential('granola') || process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
   if (!config || !key) {
     process.exit(0);
   }

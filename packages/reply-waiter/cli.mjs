@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { loginItem, proxyCommand } from './credential-proxy.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,7 @@ import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['cli.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
+export const hookFiles = ['cli.mjs', 'credential-proxy.mjs', 'proxy-client.mjs', 'proxy-providers.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
 
 const followUsage = 'usage: reply-waiter follow <PR or MR URL> [--session <id>]';
 
@@ -42,7 +43,7 @@ function follow(args) {
   return `${project}${ref}: ${previous ?? 'unowned'} -> ${session}`;
 }
 
-const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--profile <role>] [--dir <path>] [--dry-run]\nusage: reply-waiter quiet-report [--since 24h]\nusage: reply-waiter routing';
+const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--profile <role>] [--dir <path>] [--proxy-login] [--dry-run]\nusage: reply-waiter proxy start|stop|status\nusage: reply-waiter quiet-report [--since 24h]\nusage: reply-waiter routing';
 
 export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
 
@@ -226,6 +227,7 @@ export function parseInstallArgs(args, home = os.homedir()) {
   let profile;
   let codex = false;
   let dryRun = false;
+  let proxyLogin = false;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--codex') {
       codex = true;
@@ -235,6 +237,8 @@ export function parseInstallArgs(args, home = os.homedir()) {
       if (profile) throw new Error('Choose one --profile per install.');
       profile = args[++index];
       names.push(...profileWatchers(profile));
+    } else if (args[index] === '--proxy-login') {
+      proxyLogin = true;
     } else if (args[index] === '--dry-run') {
       dryRun = true;
     } else if (args[index] === '--dir' && args[index + 1] && !args[index + 1].startsWith('--')) {
@@ -244,7 +248,7 @@ export function parseInstallArgs(args, home = os.homedir()) {
       throw new Error(usage);
     }
   }
-  const options = { dryRun, ...(names.length && { only: selection(names.join(',')) }), ...(profile && { profile }) };
+  const options = { dryRun, ...(proxyLogin && { proxyLogin }), ...(names.length && { only: selection(names.join(',')) }), ...(profile && { profile }) };
   if (!codex) return { dir: dir ?? defaultHooksDir(home), ...options };
   const root = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'));
   return { dir: dir ?? path.join(root, 'hooks'), ...options, codex: true, configFile: path.join(root, 'hooks.json') };
@@ -364,8 +368,13 @@ if (isMainModule(import.meta.url)) {
       process.stdout.write(openAttachment(args[0]) + '\n');
     } else if (command === 'send') {
       process.stdout.write(`${runSend(args)}\n`);
+    } else if (command === 'proxy') {
+      process.stdout.write(await proxyCommand(args) + '\n');
     } else if (command === 'install') {
-      process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
+      const options = parseInstallArgs(args);
+      if (options.proxyLogin && process.platform !== 'darwin') throw new Error('--proxy-login needs macOS.');
+      process.stdout.write(installReport(install(options)) + '\n');
+      if (options.proxyLogin) process.stdout.write(loginItem(os.homedir(), options.dir, options.dryRun) + '\n');
     } else {
       throw new Error(`${usage}\n${followUsage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}`);
     }

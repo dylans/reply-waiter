@@ -8,6 +8,9 @@
   },
   "files": [
     "cli.mjs",
+    "credential-proxy.mjs",
+    "proxy-client.mjs",
+    "proxy-providers.mjs",
     "reply-waiter.mjs",
     "discord-source.mjs",
     "thread-routing.mjs",

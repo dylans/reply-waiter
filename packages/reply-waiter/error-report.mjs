@@ -1,3 +1,4 @@
+import { proxyEnabled, proxyRequest } from './proxy-client.mjs';
 import fs from 'node:fs';
 import * as engine from './wake-engine/index.mjs';
 
@@ -19,7 +20,14 @@ const packageVersion = () => {
 
 export const sentryEvent = options => engine.sentryEvent({ logger, ...options });
 
-export const reportingDsn = (env = process.env, readKeychain = engine.keychainItem) => engine.reportingDsn(names, env, readKeychain);
+export const reportingDsn = (env = process.env, readKeychain = engine.keychainItem) =>
+  proxyEnabled(env) ? undefined : engine.reportingDsn(names, env, readKeychain);
 
-export const errorReporter = ({ release = `@dylans/reply-waiter@${packageVersion()}`, ...options }) =>
-  engine.errorReporter({ ...names, logger, release, ...options });
+export const errorReporter = ({ release = `@dylans/reply-waiter@${packageVersion()}`, ...options }) => {
+  const proxied = proxyEnabled(options.env) && {
+    dsnEnv: null,
+    readKeychain: () => 'https://proxy@localhost/1',
+    fetchImpl: (_, { body, signal }) => proxyRequest({ provider: 'report', body }, signal),
+  };
+  return engine.errorReporter({ ...names, logger, release, ...options, ...proxied });
+};

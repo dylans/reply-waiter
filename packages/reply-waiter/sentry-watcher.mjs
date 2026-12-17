@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyCredential, providerFetch, proxyEnabled } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -65,7 +66,7 @@ const keychainItem = (service, run = execFileSync) => {
 export const tokenEnvName = instance => `REPLY_WAITER_${instance.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
 
 export const instanceToken = (instance, env = process.env, readKeychain = keychainItem) =>
-  env[tokenEnvName(instance)] || readKeychain(`reply-waiter-${instance}`) || undefined;
+  proxyCredential('sentry', env, instance) || env[tokenEnvName(instance)] || readKeychain(`reply-waiter-${instance}`) || undefined;
 
 const projectKey = project => `${project.instance}:${project.project}`;
 
@@ -76,7 +77,7 @@ export function issuesUrl(instance, project) {
 }
 
 async function fetchIssues({ instance, project, token, fetchImpl = fetch }) {
-  const response = await fetchImpl(issuesUrl(instance, project), {
+  const response = await providerFetch(token, fetchImpl)(issuesUrl(instance, project), {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30 * 1000),
   });
@@ -319,7 +320,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(0);
   }
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
-  const useWake = config.source === 'wake' && wakeUrl;
+  const useWake = !proxyEnabled() && config.source === 'wake' && wakeUrl;
   try {
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
