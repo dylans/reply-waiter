@@ -122,6 +122,7 @@ const runHook = (event, input, stateDir, extraEnv = {}) =>
       {
         env: {
           PATH: path.dirname(process.execPath),
+          HOME: stateDir,
           REPLY_WAITER_STATE_DIR: stateDir,
           LINEAR_API_KEY: '',
           ...extraEnv,
@@ -179,9 +180,11 @@ test('Codex follows just the posted Amadan discussion on its original hub and wa
 case "$*" in
   hub) echo https://git.example.test ;;
   "auth whoami") echo reader ;;
+  "discuss list example/app -branch topic -state all -json") echo '[{"id":7,"last_reply":${now + 1}}]' ;;
+  "ci status"*) echo "run @ abc (branch topic): passed" ;;
   "discuss show example/app 7 -json")
     [ "$AMADAN_HUB" = https://git.example.test ] || exit 1
-    echo '${JSON.stringify({ discussion: {}, posts })}' ;;
+    echo '${JSON.stringify({ discussion: { id: 7 }, posts })}' ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
@@ -192,7 +195,15 @@ esac
     const input = { session_id: 's1', tool_name: 'exec_command', tool_input: { cmd }, tool_response: { output } };
     const posted = await runHook('post', input, home, env);
     assert.equal(posted.code, 0);
-    assert.equal(readPending('s1')[0].discussion, '7');
+    if (cmd.startsWith('amadan branch')) {
+      const file = fs.readdirSync(home).find(name => name.startsWith('watch-s1-amadan-'));
+      const watch = JSON.parse(fs.readFileSync(path.join(home, file)));
+      assert.equal(watch.thread.discussion, '7');
+      assert.equal(watch.thread.branch, 'topic');
+      assert.equal(watch.session, 's1');
+    } else {
+      assert.equal(readPending('s1')[0].discussion, '7');
+    }
     const result = await runHook('stop', { session_id: 's1' }, home, env);
     assert.equal(result.code, 0);
     assert.match(result.stdout, /Follow-up/);

@@ -86,7 +86,7 @@ The returned object:
 | `take(kind, session)` | Returns and removes everything queued for the session, or `null`. |
 | `peek(kind, session)` | Reads without removing. |
 | `takeDue(kind, session, { now, waitMs = unreadAfterMs })` | Takes only what has waited longer than `waitMs`. |
-| `takeUnread({ kinds, except, now, waitMs, isLive, accepts, decide })` | Takes, from every other session's files, what was left unread longer than `waitMs` or queued for a session that `isLive(session)` says is gone. An optional `accepts(entry)` filter leaves excluded entries in the mailbox. With `decide(entry, session)`, an entry is delivered only when `decide` returns `true`; otherwise it is dropped, because another session already took it. |
+| `takeUnread({ kinds, except, now, waitMs, isLive, accepts, decide })` | Takes, from every other session's files, what was left unread longer than `waitMs` or queued for a session that `isLive(session)` says is gone. An optional `accepts(entry, session)` filter leaves excluded entries in the mailbox. With `decide(entry, session)`, an entry is delivered only when `decide` returns `true`; otherwise it is dropped, because another session already took it. |
 | `takeWhere(kind, session, keep)` | Takes the entries for which `keep(session, entry)` is `false`. |
 
 `shareShape(fields)` gives the share helpers alone.

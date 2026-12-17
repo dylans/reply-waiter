@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { watcherOwner } from './watcher-ownership.mjs';
-import { watches } from './watcher-runtime.mjs';
 import {
   ageOf,
   claimDecision,
@@ -36,12 +35,12 @@ export function markSeen(store, session, now, accepts = () => true) {
   store.box.takeWhere('thread-pending', session, (_, entry) => !accepts(entry) || ageOf(entry.queuedAt, now) < 0);
 }
 
-export function startWatch(store, { session, thread, now, pid = process.pid, lifetimeMs = claimIdleMs }) {
+export function startWatch(store, { session, thread, now, agent, pid = process.pid, lifetimeMs = claimIdleMs }) {
   const id = waitId(session, thread);
   if (!store.locks.claimLock('wait', id, pid)) {
     return null;
   }
-  const watch = { id, session, thread, startedAt: isoAt(now), giveUpAt: now + lifetimeMs };
+  const watch = { id, session, thread, agent, startedAt: isoAt(now), giveUpAt: now + lifetimeMs };
   store.json.writeJson('watch', id, watch);
   return watch;
 }
@@ -55,9 +54,9 @@ export const letGo = (store, watch, pid = process.pid) => store.locks.releaseLoc
 
 export function branchOwner(store, watch, now) {
   const { hub, repo, branch, service } = watch.thread;
-  if (!branch || service !== 'amadan' || !watches('amadan', 'codex')) return null;
+  if (!branch || service !== 'amadan') return null;
   const project = hub.replace(/^https?:\/\//, '') + '/' + repo;
-  return watcherOwner(store.dir, 'amadan', { project, branch }, {}, now) ?? watch.session;
+  return watcherOwner(store.dir, 'amadan', { project, branch }, {}, now) ?? (watch.agent ? watch.session : null);
 }
 
 export function adoptWatches(store, { session, now, pid = process.pid, canPoll = () => true, holding = [], quietAfterMs = unreadAfterMs }) {

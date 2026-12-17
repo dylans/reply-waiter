@@ -162,7 +162,7 @@ test('the installer lists enabled sources once and keeps existing hook settings 
   f.configure('slack', {}, 'codex');
   const expected = preview();
   assert.match(commands(expected).Stop[0], / stop sentry deploy$/);
-  assert.match(commands(expected).PostToolUse[0], / post deploy$/);
+  assert.match(commands(expected).PostToolUse[0], / post sentry deploy$/);
   assert.equal(fs.existsSync(f.file('.codex')), false);
   assert.equal(install(options).created, true);
   assert.equal(install(options).created, false);
@@ -172,7 +172,7 @@ test('the installer lists enabled sources once and keeps existing hook settings 
   assert.equal(commands(preview()).Stop[0].split(' stop ')[1], watcherNames.join(' '));
 });
 
-test('no opt-in leaves Codex and legacy state alone even if old hook arguments remain', async t => {
+test('an explicit Claude override leaves Codex and legacy state alone even if old hook arguments remain', async t => {
   const f = fixture(t);
   f.setup('granola');
   f.configure('granola', { titles: ['planning'] }, ['claude']);
@@ -264,7 +264,6 @@ test('Codex records opens and GitLab routes past a newer folder match to the own
 
 test('a branch review watches CI in the posting Codex session and leaves unrelated Claude waits alone', async t => {
   const f = fixture(t);
-  f.configure('amadan', {});
   const store = threadStore(f.home);
   const thread = { service: 'linear', threadId: 'before' };
   store.json.writeJson('watch', 'legacy', { thread, id: 'legacy', session: 'a', giveUpAt: Date.now() + 60000 });
@@ -297,7 +296,6 @@ for (const name of ['github', 'gitlab', 'sentry', 'granola', 'amadan', 'slack'])
 
 test('independent Claude and Codex watches of one Amadan branch claim each reply once', async t => {
   const f = fixture(t);
-  f.configure('amadan', {});
   const store = threadStore(f.home);
   const thread = { service: 'amadan', hub: 'https://git.example', repo, branch: 'topic', threadId: repo + '@topic', postedAt: previous, where: repo, discussion: '8' };
   for (const session of ['a', 'c']) {
@@ -327,7 +325,6 @@ test('independent Claude and Codex watches of one Amadan branch claim each reply
 
 test('a deploy posted from Codex is delivered there even when Claude sees completion first', async t => {
   const f = fixture(t);
-  f.configure('deploy', {});
   f.env.VERCEL_TOKEN = 'fixture';
   const post = await f.post('npx vercel deploy --prod', 'Production: https://example-preview.vercel.app [12s]');
   assert.equal(post.code, 0, post.stderr);
@@ -342,7 +339,8 @@ test('a deploy posted from Codex is delivered there even when Claude sees comple
 
 test('a GitLab MR opened in Claude wakes Claude when Codex polls first', async t => {
   const f = fixture(t);
-  f.setup('gitlab');
+  automatic(f, 'gitlab');
+  await f.post('glab mr approve 42', '');
   const post = await f.run(['reply-waiter.mjs'], {
     session_id: 'a', hook_event_name: 'PostToolUse', tool_name: 'Bash',
     tool_input: { command: 'glab mr create' }, tool_response: { stdout: 'https://' + project + '/-/merge_requests/4' },
@@ -393,4 +391,86 @@ test('the dry run names the enabled source and the installed command runs withou
   const wake = await f.run([script, ...args.split(' ')]);
   assert.equal(wake.code, 0, wake.stderr);
   assert.match(JSON.parse(wake.stdout).reason, examples.granola);
+});
+
+function automatic(f, name, options = {}) {
+  f.setup(name);
+  const file = '.config/reply-waiter/' + name + '.json';
+  const config = f.read(file);
+  delete config.agents;
+  f.write(file, { ...config, ...options });
+}
+
+const actions = {
+  github: ['gh pr review 42 --approve', ''],
+  gitlab: ['glab mr approve 42', ''],
+  granola: ['open https://notes.granola.ai/d/meeting', ''],
+  sentry: ['open https://errors.example/issues/42', ''],
+  slack: ['curl -X POST https://slack.com/api/chat.postMessage', '{"ok":true,"channel":"C1","ts":"123.123"}'],
+  amadan: ['amadan discuss reply example/app 7 -body ok', 'Replied to discussion 7.'],
+};
+
+for (const [name, [command, output]] of Object.entries(actions)) {
+  test(name + ' learns from Codex and delivers there once even when Claude polls first', async t => {
+    const f = fixture(t);
+    automatic(f, name);
+    const post = await f.post(command, output);
+    assert.equal(post.code, 0, post.stderr);
+    const status = await f.run(['cli.mjs', 'routing']);
+    assert.match(status.stdout, new RegExp(name + '/.*codex.*learned from'));
+    const script = name === 'amadan' ? 'reply-waiter.mjs' : name + '-watcher.mjs';
+    const first = await f.run([script], { session_id: 'a', hook_event_name: 'Stop' }, {}, 950);
+    assert.doesNotMatch(first.stderr, examples[name]);
+    if (name === 'slack') assert.equal(fs.existsSync(f.file('calls')), false);
+    const polled = await f.queue();
+    assert.equal(polled.code, 0, polled.stderr);
+    assert.equal(f.queued().length, 1);
+    assert.match(f.queued()[0][4], examples[name]);
+    await f.queue();
+    assert.equal(f.queued().length, 1);
+  });
+}
+
+test('a later Claude review wins and the next Codex poll leaves it for Claude', async t => {
+  const f = fixture(t);
+  automatic(f, 'github');
+  await f.post('gh pr review 3 --approve', '');
+  const result = await f.run(['reply-waiter.mjs'], {
+    session_id: 'a', hook_event_name: 'PostToolUse', tool_name: 'Bash',
+    tool_input: { command: 'gh pr comment 4 -b "review"' }, tool_response: { stdout: 'https://github.com/example/app/pull/4#issuecomment-1' },
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match((await f.run(['cli.mjs', 'routing'])).stdout, /github\/review.*claude.*learned/);
+  await f.queue();
+  assert.equal(f.queued().length, 0);
+  const wake = await f.run(['github-watcher.mjs'], { session_id: 'a' }, {}, 1800);
+  assert.match(wake.stderr, examples.github);
+});
+
+test('absent history preserves Claude, explicit fallback and an explicit override allow Codex', async t => {
+  for (const settings of [{}, { fallbackToOtherAgent: true }, { agents: ['codex'] }]) {
+    const f = fixture(t);
+    automatic(f, 'sentry', settings);
+    await f.queue();
+    assert.equal(f.queued().length, Object.keys(settings).length);
+    if (!f.queued().length) {
+      const wake = await f.run(['sentry-watcher.mjs'], { session_id: 'a' }, {}, 1800);
+      assert.match(wake.stderr, examples.sentry);
+    }
+  }
+});
+
+test('a Codex PR stays with its owner when usage favors Claude, including unread takeover', async t => {
+  const f = fixture(t);
+  automatic(f, 'github');
+  const created = await f.post('gh pr create', 'https://github.com/example/app/pull/5');
+  assert.equal(created.code, 0, created.stderr);
+  const store = routingStore(f.home);
+  const now = new Date().toISOString();
+  store.saveSessions({ ...store.sessions(), a: { repo, agent: 'claude', seenAt: now } });
+  const feedback = [{ repo, pull: { number: 5 }, items: [] }];
+  assert.equal(github({ result: { feedback, closed: [] }, store, session: 'a', now }).feedback.length, 0);
+  const later = new Date(Date.parse(now) + 3600000).toISOString();
+  assert.equal(github({ result: { closed: [] }, store, session: 'a', now: later }).feedback.length, 0);
+  assert.equal(store.takePending('c').feedback.length, 1);
 });

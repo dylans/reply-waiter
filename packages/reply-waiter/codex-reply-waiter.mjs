@@ -3,6 +3,7 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { recordUsage } from './usage-routing.mjs';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
 import { shellTools, argsOf } from './hook-input.mjs';
 import { threadStore, startWatch, letGo } from './thread-routing.mjs';
@@ -185,10 +186,11 @@ async function watch(sessionId, { peers, follows }) {
 }
 
 async function onPostToolUse(input, sessionId, args) {
-  const { follows, names } = hookFeatures(args);
+  const { follows, names, restricted } = hookFeatures(args);
+  recordUsage(input, 'codex', { names: restricted ? names : undefined });
   if (input.session_id && shellTools.test(input.tool_name ?? '')) {
     input = { ...input, cwd: argsOf(input).workdir ?? input.cwd };
-    await postWatchers(input, names);
+    await postWatchers(input, restricted ? names : undefined);
   }
   const thread = postedComment(input, follows);
   if (!thread) return;
@@ -196,7 +198,7 @@ async function onPostToolUse(input, sessionId, args) {
   rememberAgentComment(sessionId, thread.commentId);
   if (branch) {
     const store = threadStore(stateDir());
-    const watch = startWatch(store, { session: sessionId, thread, now: Date.now() });
+    const watch = startWatch(store, { session: sessionId, thread, agent: 'codex', now: Date.now() });
     if (watch) letGo(store, watch);
     return;
   }
@@ -207,8 +209,8 @@ async function onPostToolUse(input, sessionId, args) {
 }
 
 async function onStop(sessionId, input, args) {
-  const { names, peers, follows } = hookFeatures(args);
-  if (queueMode()) startQueue(input, names);
+  const { names, peers, follows, restricted } = hookFeatures(args);
+  if (queueMode()) startQueue(input, restricted ? names : undefined);
   if (peers && queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId, args);
   const peer = peers && codexPeerStop({ session: sessionId, queue: queueMode() });
   if (peer) {
@@ -216,7 +218,7 @@ async function onStop(sessionId, input, args) {
     return;
   }
   const threads = pendingThreads(sessionId, follows);
-  const watchers = queueMode() ? null : watcherPolls(input, names);
+  const watchers = queueMode() ? null : watcherPolls(input, restricted ? names : undefined);
   if (!threads.length && !watchers) return;
   const missing = [...new Set(threads.map(thread => thread.service))].filter(
     service => !serviceCredential(service),

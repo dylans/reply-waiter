@@ -25,13 +25,13 @@ export function hookFeatures(args) {
   return { names, follows, peers: has('peers'), amadan: has('amadan'), restricted };
 }
 
-export const recordsToolUse = name => ['github', 'gitlab', 'amadan', 'deploy'].includes(name);
+export const recordsToolUse = name => ['github', 'gitlab', 'amadan', 'deploy', 'sentry', 'granola'].includes(name);
 export const codexPoll = process.argv[2] === 'codex-poll';
-const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? 'codex' : 'claude';
+export const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? 'codex' : 'claude';
 
 export function watches(name, tool = agent, home) {
   const agents = readJsonFile(configPath(name, home))?.agents;
-  return Array.isArray(agents) ? agents.includes(tool) : tool === 'claude';
+  return !Array.isArray(agents) || agents.includes(tool);
 }
 
 export const watcherFiles = session => stateFiles({
@@ -71,13 +71,19 @@ export function projectStore(dir, name, field) {
   };
 }
 
-export function routeProjects(projectKey, { events, projects, sessions, now, ownerOf = () => null }) {
+export function routeProjects(projectKey, { events, projects, sessions, now, ownerOf = () => null, routerFor }) {
   const byKey = new Map(projects.map(project => [projectKey(project), project]));
   const routed = new Map();
   const unrouted = [];
   for (const event of events) {
     const project = byKey.get(event.project);
-    const target = project ? ownerOf(event) ?? sessionFor(project, sessions, now) : null;
+    const router = routerFor?.(event);
+    const pick = live => sessionFor(project, live, now);
+    const target = project ? ownerOf(event) ?? (router ? router.choose(pick) : pick(sessions)) : null;
+    if (!target && project && router?.automatic) {
+      router.hold([event]);
+      if (pick(sessions)) continue;
+    }
     if (!target) {
       unrouted.push(event);
       continue;

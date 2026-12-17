@@ -36,7 +36,9 @@ const projectExamples = [
 ];
 
 const core = [
-  ['agents', both, 'array', ['claude'], 'Enable this watcher for `claude`, `codex` or both. See [Codex watchers](#codex-watchers).'],
+  ['agents', both, 'array', null, 'Override [automatic routing](#watcher-routing) with `["claude"]`, `["codex"]` or both. Use `[]` to pause.', { omit: true, label: 'Automatic' }],
+  ['usageWindowDays', both, 'number', 14, 'How long an action can guide routing for this provider.', { omit: true }],
+  ['fallbackToOtherAgent', both, 'boolean', false, 'Let the other agent take unowned work when the preferred agent has no matching session.', { omit: true }],
   ['repos', github, 'array', [], 'Watch owner/name repositories. An empty list falls back to your profile.', { example: ['your-org/your-repo'] }],
   ['projects', gitlab, 'array', [], 'Each project needs a project path and a session folder. See [GitLab setup](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on).', {
     example: projectExamples,

@@ -3,8 +3,9 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { recordUsage, registerSession, usageRouter } from './usage-routing.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
-import { stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
+import { agent, stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
   adoptWatches, branchOwner, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
@@ -1065,6 +1066,7 @@ export async function runThreadHook({
   pid = process.pid,
   profile = null,
   endOfTurn = false,
+  tool,
   accepts = () => true,
   onPollError = () => {},
 }) {
@@ -1096,7 +1098,7 @@ export async function runThreadHook({
   if (overdue.handed.length > 0) {
     return delivered(overdue.handed, true);
   }
-  const own = thread ? startWatch(store, { session, thread, now: now(), pid }) : null;
+  const own = thread ? startWatch(store, { session, thread, agent: tool, now: now(), pid }) : null;
   const canPoll = (service, watch) => {
     if (!accepts(watch)) return false;
     const standing = standingAmadan(watch.thread);
@@ -1127,7 +1129,7 @@ export async function runThreadHook({
     const wakeNow = [];
     for (const event of found.events) {
       if (event.claim && !claimDecision(store.markers, 'amadan-' + event.claim)) continue;
-      if (service === 'amadan' && event.kind === 'feedback' && !event.claim && watches('amadan', 'codex') &&
+      if (service === 'amadan' && event.kind === 'feedback' && !event.claim &&
           !claimDecision(store.markers, 'amadan-' + fingerprint([key, event.id]))) continue;
       if (event.head && !claimDecision(store.markers, `${service}-${event.kind}-${key}-${event.head}`)) {
         continue;
@@ -1152,10 +1154,10 @@ export async function runThreadHook({
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
       const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
-      if (owner && branchOwner(store, watch, now()) !== session) return { moved: true };
+      if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
       let alreadyDelivered = false;
       const reply = firstReply(activity.replies, watch.thread, ids, item => {
-        if (!owner || claimDecision(store.markers, 'amadan-' + fingerprint([key, item.id]))) return true;
+        if (watch.thread.service !== 'amadan' || !watch.thread.branch || claimDecision(store.markers, 'amadan-' + fingerprint([key, item.id]))) return true;
         alreadyDelivered = true;
         return false;
       });
@@ -1239,14 +1241,19 @@ if (isMainModule(import.meta.url)) {
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
   const { restricted, amadan, follows, names } = hookFeatures(process.argv.slice(2));
-  const accepts = ({ thread }) => standingAmadan(thread) ? amadan : !codexPoll && follows(thread.service);
-  if (input.hook_event_name !== 'Stop') rememberOwner(input, 'claude', restricted ? names : undefined);
+  if (input.hook_event_name !== 'Stop') {
+    recordUsage(input, 'claude', { names: restricted ? names : undefined });
+    rememberOwner(input, 'claude', restricted ? names : undefined);
+  }
   const branches = amadan && watches('amadan');
   const inbox = input.hook_event_name === 'Stop' && branches && process.env.REPLY_WAITER_AMADAN_INBOX;
-  const thread = inbox ? amadanInbox(inbox, input.cwd) : postedComment(input, follows);
+  const sessionId = input.session_id ?? 'session';
+  if (inbox) registerSession('amadan', sessionId, agent);
+  const handlesInbox = () => usageRouter('amadan').choose(live => live[sessionId] ? sessionId : Object.keys(live)[0]) === sessionId;
+  const accepts = ({ thread }) => standingAmadan(thread) ? amadan && (!thread.inbox || handlesInbox()) : !codexPoll && follows(thread.service);
+  const thread = inbox && handlesInbox() ? amadanInbox(inbox, input.cwd) : postedComment(input, follows);
   if (thread?.service === 'amadan' && thread.branch && !branches) thread.branch = null;
   if (thread && !accepts({ thread })) process.exit(0);
-  const sessionId = input.session_id ?? 'session';
   const store = threadStore(stateDir());
   markSeen(store, sessionId, Date.now(), accepts);
   const watched = thread ? null : watchedWait(input);
@@ -1328,6 +1335,7 @@ if (isMainModule(import.meta.url)) {
   }
   const outcome = await runThreadHook({
     session: sessionId,
+    tool: agent,
     thread,
     store,
     profile: readProfile(),

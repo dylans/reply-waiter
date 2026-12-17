@@ -77,7 +77,7 @@ export function mailbox({ files, fields = ['items'] }) {
           files
             .filesOf(kind)
             .map(file =>
-              takeFrom(file, (session, entry) => session === except || !accepts(entry) || (isLive(session) && ageOf(entry.queuedAt, now) <= waitMs), decide),
+              takeFrom(file, (session, entry) => session === except || !accepts(entry, session) || (isLive(session) && ageOf(entry.queuedAt, now) <= waitMs), decide),
             ),
         ),
       ),

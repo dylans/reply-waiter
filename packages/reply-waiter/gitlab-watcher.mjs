@@ -3,7 +3,8 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { heldProjects, usageRouter } from './usage-routing.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -50,7 +51,7 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
     projects,
     reviewRules: config.reviewRules,
     ignoreAuthors: (config.ignoreAuthors ?? defaults.ignoreAuthors).map(name => String(name).toLowerCase()),
-    trackOwners: Array.isArray(config.agents) && config.agents.includes('codex'),
+    trackOwners: true,
     events: Object.fromEntries(eventKinds.map(kind => [kind, (chosen[kind] ?? defaults.events[kind]) !== false])),
     pollSeconds: config.pollSeconds ?? defaults.pollSeconds,
   };
@@ -332,8 +333,11 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
   }
   recordOff(store.dir, off.map(digestEntry), now);
   const sessions = store.sessions();
-  const ownerOf = config.trackOwners ? event => watcherOwner(store.dir, 'gitlab', event, sessions, now) : undefined;
-  const { routed, unrouted } = routeEvents({ events: kept, projects: config.projects, sessions, now, ownerOf });
+  const ownerOf = event => watcherOwner(store.dir, 'gitlab', event, sessions, now);
+  const review = usageRouter('gitlab', { dir: store.dir, sessions, now });
+  const issue = usageRouter('gitlab', { dir: store.dir, sessions, now, kind: 'issue' });
+  const routerFor = event => event.ref?.startsWith('#') ? issue : review;
+  const { routed, unrouted } = routeEvents({ events: kept, projects: config.projects, sessions, now, ownerOf, routerFor });
   recordOff(store.dir, unrouted.map(digestEntry), now);
   let own = [];
   for (const [target, share] of routed) {
@@ -351,7 +355,7 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
       store.box.add('pending', target, { events: soon }, now);
     }
   }
-  return [...own, ...(store.box.take('pending', session)?.events ?? []), ...store.box.takeDue('batch', session, { now, waitMs }).events];
+  return [...own, ...heldProjects('gitlab', store, config.projects, projectKey, session, now), ...(store.box.take('pending', session)?.events ?? []), ...store.box.takeDue('batch', session, { now, waitMs }).events];
 }
 
 export async function dryRun({ config, hours = 24, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, sessions = {} }) {
@@ -399,8 +403,8 @@ if (isMainModule(import.meta.url)) {
   const profile = readProfile();
   const store = gitlabStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
-  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
-  const waiting = [...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
+  updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  const waiting = [...heldProjects('gitlab', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
   if (waiting.length > 0) {
     wakeWatcher(wakeWithHint(waiting, profile));
   }

@@ -19,8 +19,8 @@ const sources = {
   gitlab: [['reply-waiter', 'gitlab-watcher'], 'reply-waiter'],
   slack: [['reply-waiter', 'slack-watcher'], 'reply-waiter'],
   ...Object.fromEntries(replyProviders.slice(2).map(name => [name, ['reply-waiter', 'reply-waiter']])),
-  granola: ['granola-watcher'],
-  sentry: ['sentry-watcher'],
+  granola: ['granola-watcher', 'reply-waiter'],
+  sentry: ['sentry-watcher', 'reply-waiter'],
   deploys: ['deploy-watcher', 'deploy-watcher'],
   peers: ['peer-messages', null, 'peer-messages'],
 };
@@ -331,7 +331,7 @@ test('adding a Codex watcher extends an older command in place and the preview m
     assert.deepEqual(commands(f.settings(), event), commands(changes, event));
   }
   assert.match(commands(f.settings(), 'Stop')[0], / stop github gitlab sentry$/);
-  assert.match(commands(f.settings(), 'PostToolUse')[0], / post github gitlab$/);
+  assert.match(commands(f.settings(), 'PostToolUse')[0], / post github gitlab sentry$/);
   assert.deepEqual(commands(changes, 'UserPromptSubmit'), []);
 });
 

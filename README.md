@@ -8,7 +8,7 @@ Claude Code and Codex:
 - **Other sessions**: [peer messages](packages/reply-waiter/README.md#peer-messages-sessions-on-one-machine-talk-to-each-other) between Claude Code and Codex on one machine
 - **Living Spec**: [answers to agent questions](packages/reply-waiter/README.md#living-spec-waiters), through its separate write-back kit
 
-These watchers run in Claude Code by default. [Enable individual watchers for Codex](packages/reply-waiter/README.md#codex-watchers) in their configuration files.
+Claude Code and Codex share [watcher routing](packages/reply-waiter/README.md#watcher-routing). The session that started the work gets its updates. New work goes to the agent that most recently handled that kind of event for the provider.
 
 - **Reviews**: [GitHub](packages/reply-waiter/README.md#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](packages/reply-waiter/README.md#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) feedback, PRs to review and CI
 - **Requests**: your own messages in chosen [Slack channels](packages/reply-waiter/README.md#optional-slack-owner-requests), and [Amadan](packages/reply-waiter/README.md#amadan) branches and assignments
@@ -40,7 +40,7 @@ npx @dylans/reply-waiter@latest install --codex
 
 Then run `/hooks` in Codex to review and trust the hooks. By default, a fresh install creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
-To receive watcher updates in both tools, add `"agents": ["claude", "codex"]` to each [watcher configuration](packages/reply-waiter/README.md#codex-watchers) you want. Run the installer with `--codex --dry-run` to see the selected watchers and [choose a delivery mode](packages/reply-waiter/README.md#codex).
+Run `npx @dylans/reply-waiter@latest routing` to see which agent gets each kind of work, why, and which sessions are live. See [Codex delivery modes](packages/reply-waiter/README.md#codex).
 
 ## Install selected features
 
@@ -54,10 +54,10 @@ npx @dylans/reply-waiter@latest install --codex --profile product --only ops --d
 <!-- install-options -->
 | Provider | What wakes a session | Claude Code | Codex |
 | --- | --- | --- | --- |
-| `github` | Pull requests, checks and review threads | Yes | Opt in |
-| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Replies, opt in for watcher |
-| `slack` | Thread replies and owner requests | Yes | Replies, opt in for watcher |
-| `amadan` | Discussion replies, branches and assignments | Yes | Replies, opt in for watcher |
+| `github` | Pull requests, checks and review threads | Yes | Yes |
+| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Yes |
+| `slack` | Thread replies and owner requests | Yes | Yes |
+| `amadan` | Discussion replies, branches and assignments | Yes | Yes |
 | `linear` | Issue comment replies | Yes | Yes |
 | `notion` | Discussion replies | Yes | Yes |
 | `figma` | File comment replies | Yes | Yes |
@@ -65,9 +65,9 @@ npx @dylans/reply-waiter@latest install --codex --profile product --only ops --d
 | `discord` | Message replies | Yes | Yes |
 | `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes |
 | `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes |
-| `granola` | Meeting notes | Yes | Opt in |
-| `sentry` | Sentry and GlitchTip issues | Yes | Opt in |
-| `deploys` | Deploy results | Yes | Opt in |
+| `granola` | Meeting notes | Yes | Yes |
+| `sentry` | Sentry and GlitchTip issues | Yes | Yes |
+| `deploys` | Deploy results | Yes | Yes |
 | `peers` | Messages from other local sessions | Yes | Yes |
 
 | Install option | Providers |
@@ -89,7 +89,7 @@ Each provider includes all its sources. For example, `--only slack` follows Slac
 
 Each [role preset](packages/reply-waiter/README.md#role-presets) selects providers with at least one event set to `wake` or `batch`. It saves the preset in the shared `profile.json` and keeps your overrides. All current profiles include replies. Use `--only` alone to limit replies to specific providers.
 
-The installer copies all files and merges the selected hooks into the tool's settings. Repeating a selection adds no duplicates. Codex watchers still require [per-source opt-in](packages/reply-waiter/README.md#codex-watchers).
+The installer copies all files and merges the selected hooks into the tool's settings. Repeating a selection adds no duplicates. On a fresh install, the tool you install for a provider gets its unowned work until the hooks observe activity. Ties, both tools installed without activity, and upgrades without history default to Claude Code. Existing `agents` settings take precedence.
 
 Restart Claude Code or review and trust the Codex commands in `/hooks`. See [feature names and removal](packages/reply-waiter/README.md#install-selected-features) to turn a feature off.
 
@@ -136,19 +136,19 @@ flowchart TD
     C -->|Stop| W["GitHub, GitLab, Slack<br/>GlitchTip or Sentry<br/>Granola and deploys<br/>Optional Amadan inbox"]
     T --> L["Wake engine locks and claims"]
     W --> L
-    L --> R["Route to a session"]
+    L --> R["Owner or recent activity<br/>One matching session"]
     R -->|Now| A["Claude Code asyncRewake"]
     R -->|Pending or batched| M["Session mailbox"]
     M --> A
     X["Codex"] -->|PostToolUse| T
-    X -->|Enabled watchers| W
+    X -->|Stop or queue| W
     M -->|Codex Stop| B["Continue the turn"]
     M -->|Codex queue| Q["Queue a message for the owner"]
 ```
 
 Both tools follow replies to Amadan discussions. The [Amadan watcher](packages/reply-waiter/README.md#amadan) adds branch activity and an optional assignment inbox.
 
-Watchers share locks and cursors on one machine. Updates go to the session that opened a pull or merge request, pushed a watched branch or started a deploy. For unowned events, one eligible session gets the wake. Folder filters still apply.
+Watchers share locks and cursors on one machine. Updates go to the session that opened a pull or merge request, pushed a watched branch or started a deploy. For example, after Codex reviews a GitHub PR, new review requests go to one matching Codex session for up to 14 days. A later Claude Code review switches the destination. If no matching session is live, work waits unless you set `fallbackToOtherAgent` to `true`. Folder filters still apply.
 
 Codex can hold the turn open at `Stop` or deliver through [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in) after the turn ends.
 

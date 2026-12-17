@@ -12,7 +12,7 @@ export function rememberOwner(input, agent, names) {
   const session = input.session_id;
   if (!session || !shellTools.test(input.tool_name ?? '')) return;
   const command = commandOf(input);
-  const enabled = name => (!names || names.includes(name)) && watches(name, 'codex') && watches(name, agent);
+  const enabled = name => (!names || names.includes(name)) && watches(name, agent);
   const store = records(stateDir());
   const owner = { session, at: new Date().toISOString() };
   if (/\bglab\s+mr\s+create\b/.test(command) && enabled('gitlab')) {

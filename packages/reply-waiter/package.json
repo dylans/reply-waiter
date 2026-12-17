@@ -13,6 +13,8 @@
     "thread-routing.mjs",
     "hook-input.mjs",
     "watcher-runtime.mjs",
+    "usage-routing.mjs",
+    "usage-actions.mjs",
     "watcher-ownership.mjs",
     "error-report.mjs",
     "codex-reply-waiter.mjs",
