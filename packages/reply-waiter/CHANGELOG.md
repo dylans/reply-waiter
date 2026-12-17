@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.20.3
+
+### Patch Changes
+
+- bd02667: Restore the `reviewThreadChanges` export from `github-watcher.mjs` with the same inputs and result as 0.4.0.
+
 ## 0.20.2
 
 ### Patch Changes
