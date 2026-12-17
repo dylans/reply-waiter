@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.17.2
+
+### Patch Changes
+
+- f4ebb59: Keep live PR, MR, Amadan branch and deploy owners when another agent pushes. Use `reply-waiter follow <url> [--session <id>]` to move a PR or MR to a different session.
+
 ## 0.17.1
 
 ### Patch Changes
