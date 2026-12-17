@@ -412,11 +412,28 @@ Run the matching command from the kit and follow its hook setup instructions.
 - the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
 - the title or description of one of your pull requests changes without a new commit;
 - with `watchReviewThreads` on, a review thread on one of your pull requests is resolved or unresolved since the last check. This reads GitHub's GraphQL `reviewThreads`, one extra `gh api graphql` call per pull request, so it is off by default;
-- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). New commits are described as "only a merge from main" or counted ("2 new commits and a merge from main"). Drafts and the authors you list are skipped, and each head is reported once.
+- a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). The watcher counts new commits separately from merges of the base branch. Drafts and the authors you list are skipped, and each head is reported once.
 
 The first check looks back 24 hours (`firstRunLookbackHours`): it reports feedback on your pull requests from that window, and only the teammates' pull requests opened or pushed in it, so an old backlog doesn't wake you.
 
 GitHub can timestamp two comments to the same second. The watcher remembers which feedback IDs it saw at the latest timestamp, so a later poll can deliver the second comment even if the text matches. On upgrade from a timestamp-only cursor, it silently records the IDs already present at that second.
+
+### Quiet alerts
+
+By default, Claude Code and Codex get one GitHub message for notices due together. It groups each PR on one line per section. **Needs action** lists reviews, feedback and failing checks. **FYI** includes edits and passing checks. **Closed** lists merged or closed PRs. Routing, review policies and event cursors still apply.
+
+Set any of these switches to `false` under `quiet` in `~/.config/reply-waiter/github.json`. Omitted switches stay on.
+
+| Switch | What it suppresses |
+| --- | --- |
+| `selfCaused` | Matching pushes, title or description edits, comments, reviews and rerun requests by the receiving session and GitHub login in the preceding five minutes. A later check failure still arrives. |
+| `mergeOnly` | Base merges since your review when GitHub confirms that the PR file patches are unchanged. If the comparison is incomplete, you still get the alert. |
+| `botComments` | Automated comments, including link previews and coverage summaries. Put reviewer logins in `reviewBots` to keep their findings, questions and approval changes. This includes `readyReviewer` automatically. Explicit ignores still apply. |
+| `respectStance` | Reminders after you comment, approve or leave a holding note such as “Waiting for CI” on the watched head. Include the short commit SHA in a note to identify its head. A new head or a fresh request for your review can wake you again. |
+| `digest` | Separate sections per event type and exact repeats during the same local day. Distinct comments keep their IDs even if the text matches. |
+| `repeatCap` | Another wake for the same reason on a head. On later days a repeat can appear in FYI alongside a fresh notice. |
+
+For the previous reminder cadence, set both `digest` and `repeatCap` to `false`. To measure the effect, run `node ~/.claude/hooks/cli.mjs quiet-report --since 24h` or use the CLI in your Codex hooks directory. The report counts sent notices, wake messages, extra notices batched into those messages and suppressions by rule. It covers the last 24 hours by default. Use `m`, `h` or `d` for up to 30 days. The local report stores counts and fingerprints, without comment bodies or shell commands.
 
 ### Merge queue removals
 
@@ -528,6 +545,8 @@ Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/
 | `projects[].mineOnly` | boolean | false | GitLab | Limit updates to your own or assigned work and requests for your review. |
 | `ghUser` | string | null | GitHub | Select a gh account when you have several. |
 | `ignoreAuthors` | array | [] | GitHub, GitLab | Skip reviews of these authors. GitLab also skips their comments and issues. |
+| `quiet` | object | {"selfCaused":true,"mergeOnly":true,"botComments":true,"respectStance":true,"digest":true,"repeatCap":true} | GitHub | Set any [quiet alert rule](#quiet-alerts) to false to disable just that rule. |
+| `reviewBots` | array | [] | GitHub | Allow findings, questions and review decisions from these automated reviewers and readyReviewer. |
 | `ignoreCommenters` | array | [] | GitHub | Ignore these accounts’ comments on your pull requests. |
 | `reviewRules` | array | [] | GitHub, GitLab | Apply the first matching [review rule](#choosing-what-to-review). |
 | `openReviewTabs` | boolean | false | GitHub | Open the /changes page when someone requests your review directly. |

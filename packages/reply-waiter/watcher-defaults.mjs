@@ -23,6 +23,15 @@ export const githubDefaults = {
   "repos": [],
   "ghUser": null,
   "ignoreAuthors": [],
+  "quiet": {
+    "selfCaused": true,
+    "mergeOnly": true,
+    "botComments": true,
+    "respectStance": true,
+    "digest": true,
+    "repeatCap": true
+  },
+  "reviewBots": [],
   "ignoreCommenters": [],
   "reviewRules": [],
   "openReviewTabs": false,

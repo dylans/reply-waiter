@@ -51,6 +51,8 @@ const core = [
   ['ignoreAuthors', both, 'array', [], 'Skip reviews of these authors. GitLab also skips their comments and issues.', {
     example: ['dependabot[bot]'], overrides: { gitlab: { example: ['alerts-bot'] } },
   }],
+  ['quiet', github, 'object', { selfCaused: true, mergeOnly: true, botComments: true, respectStance: true, digest: true, repeatCap: true }, 'Set any [quiet alert rule](#quiet-alerts) to false to disable just that rule.'],
+  ['reviewBots', github, 'array', [], 'Allow findings, questions and review decisions from these automated reviewers and readyReviewer.'],
   ['ignoreCommenters', github, 'array', [], 'Ignore these accounts’ comments on your pull requests.'],
   ['reviewRules', both, 'array', [], 'Apply the first matching [review rule](#choosing-what-to-review).'],
   ['openReviewTabs', github, 'boolean', false, 'Open the /changes page when someone requests your review directly.'],

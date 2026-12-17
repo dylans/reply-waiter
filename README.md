@@ -95,13 +95,15 @@ Restart Claude Code or review and trust the Codex commands in `/hooks`. See [fea
 
 ## In action
 
+GitHub [quiet alerts](packages/reply-waiter/README.md#quiet-alerts) group notices into Needs action, FYI and Closed by default. Run `npx @dylans/reply-waiter@latest quiet-report` to see the last day’s counts.
+
 When something the session waits on changes, the hook prints what happened and exits with code 2, which wakes the session with that text.
 
 A Claude Code session finishes its turn and goes idle, with pull request #57 open and its review still to come:
 
 ![A Claude Code session idle after its turn](docs/screenshots/claude-code-idle.png)
 
-Sam then requests changes and the checks turn green. The GitHub watcher wakes the session with this message, which Claude Code shows as "Stop hook feedback":
+Sam then requests changes and the checks turn green. With `quiet.digest` disabled, Claude Code shows the following message as "Stop hook feedback".
 
 ```text
 GitHub: changes on your pull requests:
