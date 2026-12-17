@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { heldProjects, usageRouter } from './usage-routing.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { folderRepo, sessionRepo } from './github-watcher.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
@@ -217,7 +218,8 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
     recordOff(store.dir, events.map(digestEntry), now);
     return [];
   }
-  const { routed, unrouted } = routeEvents({ events, projects: config.projects, sessions, now });
+  const router = usageRouter('sentry', { dir: store.dir, sessions, now });
+  const { routed, unrouted } = routeEvents({ events, projects: config.projects, sessions, now, routerFor: () => router });
   recordOff(store.dir, unrouted.map(digestEntry), now);
   let own = [];
   for (const [target, share] of routed) {
@@ -231,6 +233,7 @@ export function deliver({ events, config, store, session, profile, now, waitMs =
   }
   return [
     ...own,
+    ...heldProjects('sentry', store, config.projects, projectKey, session, now),
     ...(store.box.take('pending', session)?.issues ?? []),
     ...store.box.takeDue('batch', session, { now, waitMs }).issues,
   ];
@@ -305,8 +308,8 @@ if (isMainModule(import.meta.url)) {
   const store = sentryStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
   const folders = Object.fromEntries(config.projects.filter(project => project.folder && project.repo).map(project => [project.folder, project.repo]));
-  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
-  const waiting = [...(store.box.take('pending', session)?.issues ?? []), ...(store.box.take('batch', session)?.issues ?? [])];
+  updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
+  const waiting = [...heldProjects('sentry', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.issues ?? []), ...(store.box.take('batch', session)?.issues ?? [])];
   if (waiting.length > 0) {
     wakeWatcher(wakeWithHint(waiting, profile));
   }

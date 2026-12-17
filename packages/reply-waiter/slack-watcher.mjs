@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
-import { wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { registerSession, usageRouter } from './usage-routing.mjs';
+import { agent, wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
@@ -182,8 +183,10 @@ export async function poll({ config, files, session, api, reporter, now = Date.n
   const report = (key, error) => reporter.reportOnce(key, error, { service: 'slack' });
   try {
     const sessions = liveSessions(files);
-    const routed = (id) => sessionFor({ folder: config.folderFor(id) }, sessions, new Date(now).toISOString()) === session;
-    const channels = new Map(config.channels.filter(routed).map((id) => [id, id]));
+    const routing = current => usageRouter('slack', { dir: files.dir, now, sessions: current });
+    const initial = routing(sessions);
+    const routed = (id, router = initial) => router.choose(live => sessionFor({ folder: config.folderFor(id) }, live, now)) === session;
+    const channels = new Map(config.channels.filter(id => routed(id)).map((id) => [id, id]));
     const self = config.includeDMs && routed('self');
     if (!channels.size && !self) return null;
     identity.account ??= await api('auth.test');
@@ -213,7 +216,7 @@ export async function poll({ config, files, session, api, reporter, now = Date.n
         const current = liveSessions(files);
         if (
           current[session]?.pid !== process.pid ||
-          sessionFor({ folder: config.folderFor(route) }, current, new Date(now).toISOString()) !== session
+          !routed(route, routing(current))
         )
           continue;
         const cutoff = now / 1000 - config.maxRequestAgeHours * 3600;
@@ -259,8 +262,9 @@ if (isMainModule(import.meta.url)) {
   const api = slackApi(token, files);
   const identity = {};
   const end = Date.now() + 86400000;
+  registerSession('slack', session, agent, { cwd: path.resolve(input.cwd ?? process.cwd()) });
   files.writeJson('session', session, {
-    session,
+    session, agent,
     cwd: path.resolve(input.cwd ?? process.cwd()),
     seenAt: new Date().toISOString(),
     pid: process.pid,

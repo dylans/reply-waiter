@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { registerSession } from './usage-routing.mjs';
+import { agent, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { commandOf, shellTools } from './hook-input.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
@@ -500,6 +501,7 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
   const input = readHookInput();
   const config = readConfig();
   fs.mkdirSync(stateDir(), { recursive: true });
+  registerSession('deploy', input.session_id ?? 'session', agent);
   const outcome = await runWatcher({
     session: input.session_id ?? 'session',
     store: deployStore(stateDir()),

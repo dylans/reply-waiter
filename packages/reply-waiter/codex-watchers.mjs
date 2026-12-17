@@ -1,16 +1,31 @@
+import fs from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { readProfile } from './presets.mjs';
+import { commandOf } from './hook-input.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
 import { queueArgs, runCodexQueue } from './peer-messages.mjs';
-import { exitWhenCodeChanges, isMainModule, releaseOwnLocks } from './wake-engine/index.mjs';
-import { giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
+import { exitWhenCodeChanges, isMainModule, readJsonFile, releaseOwnLocks, stateFiles } from './wake-engine/index.mjs';
+import { configPath, giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const pollBudget = 8000;
 const retryMs = 15000;
 const backgroundBudget = 5 * 60 * 1000;
-const enabled = (names = []) => watcherNames.filter(name => (!names.length || names.includes(name)) && watches(name, 'codex'));
+const permitted = (name, names) => (!names?.length || names.includes(name)) && watches(name, 'codex');
+function enabled(names) {
+  const files = stateFiles({ dir: stateDir() });
+  return watcherNames.filter(name => {
+    if (!permitted(name, names)) return false;
+    if (fs.existsSync(configPath(name))) return true;
+    if (name === 'github') return readProfile()?.repos?.length;
+    if (name === 'amadan') return process.env.REPLY_WAITER_AMADAN_INBOX ||
+      files.filesOf('watch').some(file => readJsonFile(file)?.thread?.branch);
+    if (name === 'deploy') return ['watch', 'pending', 'batch'].some(kind => files.filesOf('deploy-' + kind).length);
+    return false;
+  });
+}
 
 function runHook(name, input, args, timeout) {
   const file = name === 'amadan' ? 'reply-waiter.mjs' : name + '-watcher.mjs';
@@ -28,7 +43,9 @@ function runHook(name, input, args, timeout) {
 
 export async function postWatchers(input, names) {
   rememberOwner(input, 'codex', names?.length ? names : undefined);
-  const posts = enabled(names).filter(name => ['github', 'deploy'].includes(name));
+  const command = commandOf(input);
+  const posts = ['github', 'deploy'].filter(name => permitted(name, names) && (fs.existsSync(configPath(name)) ||
+    (name === 'github' ? /\bgh\s+pr\s+create\b/.test(command) : /\b(vercel|netlify|fly|flyctl|railway|render|wrangler|kubectl|kargo|flux|glab)\b/.test(command))));
   const output = await Promise.all(posts.map(name => runHook(name, input, ['post', 'codex'], pollBudget)));
   for (const text of output) if (text) process.stdout.write(text);
 }

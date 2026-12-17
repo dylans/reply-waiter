@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { usageRouter } from './usage-routing.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -667,6 +668,29 @@ const routedKeys = share =>
     ),
   ];
 
+function githubRoutes(store, session, sessions, now) {
+  const options = { dir: store.dir, sessions: { [session]: { agent, seenAt: now }, ...sessions }, now };
+  const reviews = usageRouter('github', options);
+  const updates = usageRouter('github', { ...options, kind: 'update' });
+  const route = review => review ? reviews : updates;
+  const unowned = (repo, review) => route(review).choose(live => live[session] ? session :
+    Object.keys(live).find(id => live[id].repo?.toLowerCase() === repo.toLowerCase()));
+  const hold = share => {
+    for (const [field, entries] of Object.entries(share)) {
+      for (const entry of entries) route(field === 'toReview' || entry.kind === 'review').hold([{ field, entry }]);
+    }
+  };
+  const take = () => {
+    const held = emptyShare();
+    const matches = ({ entry }) => entry.repo?.toLowerCase() === sessions[session]?.repo?.toLowerCase();
+    for (const router of [reviews, updates]) {
+      for (const { field, entry, queuedAt } of router.take(session, matches)) held[field].push({ ...entry, queuedAt });
+    }
+    return held;
+  };
+  return { unowned, hold, take };
+}
+
 export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null }) {
   const claims = store.claims();
   const sessions = store.sessions();
@@ -685,10 +709,9 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     })),
     now,
   );
-  const ownerOf = watches('github', 'codex')
-    ? (repo, branch) => watcherOwner(store.dir, 'github', { project: 'github.com/' + repo, branch }, sessions, now)
-    : undefined;
-  const shares = routeResult(kept, { claims, sessions, starter: session, now, scope, ownerOf });
+  const ownerOf = (repo, branch) => watcherOwner(store.dir, 'github', { project: 'github.com/' + repo, branch }, sessions, now);
+  const routes = githubRoutes(store, session, sessions, now);
+  const shares = routeResult(kept, { claims, sessions, starter: session, now, scope, ownerOf, unowned: routes.unowned });
   const closedKeys = result.closed.map(({ repo, pull }) => pullKey(repo, pull.number));
   withFileLock(store.claimsFile, () => store.saveClaims(expireClaims(store.claims(), { closedKeys, sessions, now })));
   let own = emptyShare();
@@ -696,6 +719,10 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   for (const [target, share] of shares) {
     const { now: wakeNow, batched, off } = classify(share, { scope, profile });
     recordOff(store.dir, off, now);
+    if (!target) {
+      routes.hold(mergeShares(wakeNow, batched));
+      continue;
+    }
     store.addBatch(target, batched, now);
     if (target === session) {
       own = wakeNow;
@@ -708,7 +735,7 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   }
   store.addBatch(session, { ...emptyShare(), notices: sent }, now);
   return mergeShares(
-    own,
+    own, routes.take(),
     store.takePending(session) ?? emptyShare(),
     store.takeUnread({ except: session, now, sessions, waitMs }),
     store.takeDueBatch(session, { now, waitMs }),
@@ -853,8 +880,8 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   const config = { ...found, repos };
   const session = input.session_id ?? 'session';
   const store = routingStore(stateDir());
-  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
-  const waiting = mergeShares(store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
+  updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
+  const waiting = mergeShares(githubRoutes(store, session, store.sessions(), Date.now()).take(), store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
   if (waiting.toReview.some(entry => entry.decision)) {
     await refreshReviews(waiting, { config: found, profile, reporter });
   }

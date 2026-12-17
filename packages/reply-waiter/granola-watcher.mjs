@@ -3,7 +3,8 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
+import { usageRouter } from './usage-routing.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -167,25 +168,37 @@ export function routeMatches({ matches, profile, store, session = 'session', now
     return [...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
   }
   const sessions = store.sessions?.() ?? {};
-  const own = [];
+  const router = usageRouter('granola', { dir: store.dir, now, sessions: sessions[session] ? sessions : { ...sessions, [session]: { seenAt: now, agent } } });
+  const own = heldNotes(store, session, now);
   const unrouted = [];
   for (const match of matches) {
-    const target = targetFor(match, { session, sessions, now });
+    const target = router.choose(live => match.folders ? targetFor(match, { session, sessions: live, now }) :
+      (live[session] ? session : Object.keys(live)[0]));
     if (!target) {
-      unrouted.push(match);
+      if (router.automatic) router.hold([{ ...noteRef(match), folders: match.folders }]);
+      if (!targetFor(match, { session, sessions, now })) unrouted.push(match);
+    } else if (mode === 'batch') {
+      store.pending.add('batch', target, { notes: [noteRef(match)] }, now);
     } else if (target !== session) {
       store.pending.add('pending', target, { notes: [noteRef(match)] }, now);
-    } else if (mode === 'batch') {
-      store.box.add('batch', 'granola', { notes: [noteRef(match)] }, now);
     } else {
       own.push(match);
     }
   }
   recordOff(store.dir, unrouted.map(offEntry), now);
-  return [...own, ...store.box.takeDue('batch', 'granola', { now, waitMs }).notes];
+  return [...own, ...store.pending.takeDue('batch', session, { now, waitMs }).notes];
 }
 
-export const takeHeldMatches = store => store.box.take('batch', 'granola')?.notes ?? [];
+function heldNotes(store, session, now) {
+  const sessions = store.sessions?.() ?? {};
+  return usageRouter('granola', { dir: store.dir, now, sessions }).take(session, match =>
+    !match.folders || match.folders.some(folder => sessions[session]?.cwd && insideFolder(sessions[session].cwd, folder)));
+}
+
+export function takeHeldMatches(store, session = 'session') {
+  return [...heldNotes(store, session, Date.now()), ...(store.pending.take('batch', session)?.notes ?? []),
+    ...(store.box.take('batch', 'granola')?.notes ?? [])];
+}
 
 export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/granola-watcher.mjs mute meeting.';
 
@@ -211,8 +224,8 @@ if (isMainModule(import.meta.url)) {
   const profile = readProfile();
   const store = granolaStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true });
-  updateSessions(store, sessions => touchSession(sessions, session, { at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
-  const held = [...takeHeldMatches(store), ...(store.pending.take('pending', session)?.notes ?? [])];
+  updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
+  const held = [...takeHeldMatches(store, session), ...(store.pending.take('pending', session)?.notes ?? [])];
   if (held.length > 0) {
     wakeWatcher(wakeWithHint(held, profile));
   }

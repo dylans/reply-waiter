@@ -4,6 +4,7 @@ import {
   claimItem, expireClaims as expireEngineClaims, handOff, isLive, mailbox, readJsonFile, shareShape,
   stateFiles, touchSession as touchEngineSession, unreadAfterMs, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
+import { agent } from './watcher-runtime.mjs';
 import { claimLine } from './review-claims.mjs';
 
 export { unreadAfterMs };
@@ -40,13 +41,14 @@ export function routingStore(dir) {
     takeBatch: session => box.take('batch', session),
     addBatch: (session, share, at) => box.add('batch', session, share, at),
     takeUnread: ({ except, now, sessions, waitMs }) =>
-      box.takeUnread({ kinds: ['pending', 'batch'], except, now, waitMs, isLive: session => isLive(sessions, session, now) }),
+      box.takeUnread({ kinds: ['pending', 'batch'], except, now, waitMs, isLive: session => isLive(sessions, session, now),
+        accepts: (_, target) => (sessions[target]?.agent ?? 'claude') === (sessions[except]?.agent ?? 'claude') }),
     takeDueBatch: (session, { now, waitMs }) => box.takeDue('batch', session, { now, waitMs }),
   };
 }
 
-export function touchSession(sessions, session, { at, repo, branch }) {
-  const touched = touchEngineSession(sessions, session, { at, repo, branch });
+export function touchSession(sessions, session, fields) {
+  const touched = touchEngineSession(sessions, session, fields);
   return { ...touched, [session]: { ...touched[session], commented: touched[session].commented ?? [] } };
 }
 
@@ -58,23 +60,22 @@ const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
 export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
   expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
 
-function routeTarget({ key, repo, branch }, { claims, sessions, starter, now, scope, ownerOf }) {
+function routeTarget({ key, repo, branch, review }, { claims, sessions, starter, now, scope, ownerOf, unowned }) {
   const claim = claims[key];
   if (claim && isLive(sessions, claim.session, now, claim.at)) {
     return claim.session;
   }
   const pushed = ownerOf?.(repo, branch);
   if (pushed) return pushed;
-  if (!scope) {
-    return starter;
-  }
+  const fallback = () => unowned ? unowned(repo, review) : starter;
+  if (!scope || review) return fallback();
   const live = Object.entries(sessions).filter(([session]) => isLive(sessions, session, now));
   const onBranch = live.find(([, entry]) => branch && entry.branch === branch && entry.repo?.toLowerCase() === repo.toLowerCase());
   if (onBranch) {
     return onBranch[0];
   }
   const commented = live.find(([, entry]) => (entry.commented ?? []).includes(key));
-  return commented ? commented[0] : starter;
+  return commented ? commented[0] : fallback();
 }
 
 const keyOf = ({ repo, pull }) => pullKey(repo, pull.number);
@@ -87,15 +88,15 @@ export function routeResult(result, context) {
     }
     return shares.get(session);
   };
-  const target = entry =>
-    routeTarget({ key: keyOf(entry), repo: entry.repo, branch: entry.pull.head?.ref ?? null }, context);
+  const target = (entry, review = entry.kind === 'review') =>
+    routeTarget({ key: keyOf(entry), repo: entry.repo, branch: entry.pull.head?.ref ?? null, review }, context);
   for (const field of ['feedback', 'attention', 'closed', 'updates']) {
     for (const entry of result[field] ?? []) {
       shareFor(target(entry))[field].push(entry);
     }
   }
   for (const entry of result.toReview ?? []) {
-    shareFor(context.starter).toReview.push(entry);
+    shareFor(target(entry, true)).toReview.push(entry);
   }
   return shares;
 }
@@ -198,7 +199,7 @@ export function recordToolUse(input, { store, now, branchOf, repoOf }) {
 }
 
 function recordActions(input, { store, session, at, repo, branch }) {
-  let sessions = touchSession(store.sessions(), session, { at, repo, branch });
+  let sessions = touchSession(store.sessions(), session, { at, repo, branch, agent });
   let claims = store.claims();
   const recorded = [];
   for (const action of toolActions(input)) {
