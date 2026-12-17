@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.18.0
+
+### Minor Changes
+
+- 6be17e8: Group GitHub notices by pull request, skip repeated alerts and changes the receiving session made, and add `quiet-report` to show which rules reduced wakes.
+
 ## 0.17.3
 
 ### Patch Changes
