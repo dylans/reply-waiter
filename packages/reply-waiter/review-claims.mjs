@@ -8,8 +8,8 @@ import { githubDefaults } from './watcher-defaults.mjs';
 
 export const defaultClaimHours = githubDefaults.reviewClaimHours;
 
-const githubPull = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/(\d+)/;
-const gitlabRequest = /^(https?:\/\/[^\s/]+)\/(.+?)\/-\/merge_requests\/(\d+)/;
+const githubPull = /^https:\/\/github\.com\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/pull\/([1-9]\d*)(?=[/?#]|$)/;
+const gitlabRequest = /^(https?:\/\/[^\s/]+)\/(.+?)\/-\/merge_requests\/([1-9]\d*)(?=[/?#]|$)/;
 
 export function parseTarget(url) {
   const text = String(url ?? '').trim();

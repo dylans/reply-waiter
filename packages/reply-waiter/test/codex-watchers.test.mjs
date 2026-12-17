@@ -588,9 +588,10 @@ test('push deploys stay with a live owner across agents and allow a new owner af
   await f.push();
   assert.deepEqual(store.watches().map(watch => watch.session), ['a']);
   f.write('deploy-sessions.json', { a: { agent: 'claude', seenAt: stale } });
-  store.watches().forEach(watch => store.removeWatch(watch.id));
   await f.push();
   assert.deepEqual(store.watches().map(watch => watch.session), ['c']);
+  await f.push('other');
+  assert.deepEqual(store.watches().map(watch => watch.session), ['other']);
 });
 
 test('follow command explicitly moves a GitHub PR and preserves its branch', async t => {
@@ -626,4 +627,26 @@ test('follow command refuses malformed targets and missing session IDs', async t
     assert.match(result.stderr, /--session/);
   }
   assert.deepEqual(routingStore(f.home).claims(), {});
+});
+
+test('follow command protects a current Codex owner before its first poll', async t => {
+  const f = pushFixture(t);
+  f.setup('github');
+  await f.claude('github-watcher.mjs', 'gh pr create', pullUrl);
+  const result = await f.run(['cli.mjs', 'follow', pullUrl], {}, { CODEX_THREAD_ID: 'c' });
+  assert.equal(result.code, 0, result.stderr);
+  await f.claude('github-watcher.mjs', 'git push origin topic', 'topic -> topic');
+  assert.equal(routingStore(f.home).claims()[repo + '#5'].session, 'c');
+});
+
+test('a live GitLab opener can hand off within Claude after a Codex push', async t => {
+  const f = pushFixture(t, 'gitlab.example');
+  f.setup('gitlab');
+  await f.claude('reply-waiter.mjs', 'glab mr create', mrUrl);
+  await f.push();
+  assert.equal(receiveMr(f, 'a').length, 1);
+  await f.claude('reply-waiter.mjs', 'git push origin topic', 'topic -> topic', 'b');
+  assert.equal(receiveMr(f, 'b').length, 1);
+  await f.push();
+  assert.equal(receiveMr(f, 'b').length, 1);
 });

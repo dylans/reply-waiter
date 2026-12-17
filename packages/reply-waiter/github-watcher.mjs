@@ -14,7 +14,7 @@ import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFi
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
-  applyClaim, emptyShare, expireClaims, isEmptyShare, mergeShares, movedNotice, pullKey, recordToolUse,
+  emptyShare, expireClaims, followPull, isEmptyShare, mergeShares, pullKey, recordToolUse,
   routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
   unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
@@ -797,16 +797,7 @@ if (runsAsScript && process.argv[2] === 'claim') {
     process.exit(1);
   }
   if (flag === '--session' && sessionArg) {
-    const store = routingStore(stateDir());
-    const key = pullKey(repo, Number(number));
-    const result = withFileLock(store.claimsFile, () => {
-      const claim = applyClaim(store.claims(), { key, session: sessionArg, branch: null, at: new Date().toISOString() });
-      store.saveClaims(claim.claims);
-      return claim;
-    });
-    if (result.displaced) {
-      store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, sessionArg)] });
-    }
+    followPull(routingStore(stateDir()), pullKey(repo, Number(number)), { session: sessionArg, at: new Date().toISOString() });
   }
   process.stdout.write(`claimed ${repo}#${number}\n`);
   process.exit(0);

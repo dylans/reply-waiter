@@ -150,6 +150,8 @@ Both tools follow replies to Amadan discussions. The [Amadan watcher](packages/r
 
 Watchers share locks and cursors on one machine. Updates go to the session that opened a pull or merge request, pushed a watched branch or started a deploy. For example, after Codex reviews a GitHub PR, new review requests go to one matching Codex session for up to 14 days. A later Claude Code review switches the destination. If no matching session is live, work waits unless you set `fallbackToOtherAgent` to `true`. Folder filters still apply.
 
+A push can hand work to another session of the same tool. A push from a different tool leaves a live owner in place. To redirect a PR or MR immediately, run `npx @dylans/reply-waiter@latest follow <url> [--session <id>]`. See [moving a PR or MR](packages/reply-waiter/README.md#moving-a-pr-or-mr).
+
 Codex can hold the turn open at `Stop` or deliver through [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in) after the turn ends.
 
 ### How a review poll works

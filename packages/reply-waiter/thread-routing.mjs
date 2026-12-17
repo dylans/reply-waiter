@@ -56,7 +56,8 @@ export function branchOwner(store, watch, now) {
   const { hub, repo, branch, service } = watch.thread;
   if (!branch || service !== 'amadan') return null;
   const project = hub.replace(/^https?:\/\//, '') + '/' + repo;
-  return watcherOwner(store.dir, 'amadan', { project, branch }, {}, now) ?? (watch.agent ? watch.session : null);
+  const opened = watch.agent && { session: watch.session, agent: watch.agent, at: watch.startedAt };
+  return watcherOwner(store.dir, 'amadan', { project, branch, watch: opened }, {}, now);
 }
 
 export function adoptWatches(store, { session, now, pid = process.pid, canPoll = () => true, holding = [], quietAfterMs = unreadAfterMs }) {

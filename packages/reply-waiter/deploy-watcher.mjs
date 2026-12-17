@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { rememberPush } from './watcher-ownership.mjs';
 import { registerSession } from './usage-routing.mjs';
 import { agent, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { commandOf, shellTools } from './hook-input.mjs';
@@ -167,18 +168,20 @@ const targetsFor = (request, config) => {
 
 const watchId = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20);
 
-export function watchesFor(requests, { config, session, now, credentialFor = rememberedCredentials() }) {
+export function watchesFor(requests, { config, session, now, credentialFor = rememberedCredentials(), ownerOf }) {
   const watches = [];
   const missing = new Set();
   for (const request of requests) {
+    let owner;
     for (const { target, sha = null, merge = null, environment } of targetsFor(request, config)) {
       if (!credentialFor(target.provider, target)) {
         missing.add(target.provider);
         continue;
       }
+      owner ??= request.type === 'push' && ownerOf ? ownerOf(request) : session;
       watches.push({
-        id: watchId([session, target, sha, merge]),
-        session,
+        id: request.type === 'push' ? watchId([request.host, request.branch, target, sha]) : watchId([session, target, sha, merge]),
+        session: owner,
         provider: target.provider,
         environment: environment === undefined ? (target.environment ?? null) : environment,
         target,
@@ -201,7 +204,9 @@ export function watchesFromInput(input, { config, git = gitTools(), credentialFo
     return { watches: [], notices: [] };
   }
   const requests = deployRequests(commandOf(input), { cwd: input.cwd ?? process.cwd(), git, output: outputOf(input.tool_response) });
-  return watchesFor(requests, { config, session: input.session_id ?? 'session', now, credentialFor });
+  const session = input.session_id ?? 'session';
+  const ownerOf = request => rememberPush(stateDir(), 'deploy', request, { session, agent, at: new Date(now).toISOString() });
+  return watchesFor(requests, { config, session, now, credentialFor, ownerOf });
 }
 
 export function deployStore(dir) {

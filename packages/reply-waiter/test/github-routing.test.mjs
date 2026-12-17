@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { check, deliver, verifyClaim, waitForOwn, wakeMessage } from '../github-watcher.mjs';
-import { pullsIn, recordToolUse, routingStore, toolActions, touchSession } from '../github-routing.mjs';
+import { applyClaim, movedNotice, pullsIn, recordToolUse, routingStore, toolActions, touchSession } from '../github-routing.mjs';
 
 const config = { repos: ['acme/app'], ignoreAuthors: [], ignoreCommenters: [], watchOwnPullRequests: true, watchReviewQueue: true };
 
@@ -102,6 +102,24 @@ test('a push from another session on the claimed branch moves the claim and tell
   recordToolUse(tool('d', 'git push origin feat-a', 'Everything up-to-date', '/work/d'), deps(store, '2026-12-08T11:00:00Z'));
   assert.equal(store.claims()['acme/app#1'].session, 'd');
   assert.match(wakeMessage(store.takePending('a')), /acme\/app#1 moved to another session \(d\)/);
+});
+
+test('a push moves only the expired Codex claim when two PRs share a branch', () => {
+  const store = fresh();
+  const at = '2026-12-06T10:00:00Z';
+  const first = applyClaim({}, { key: 'acme/app#1', session: 'a', branch: 'feat-a', at });
+  const second = applyClaim(first.claims, { key: 'acme/app#2', session: 'b', branch: 'feat-a', at });
+  store.saveClaims(second.claims);
+  store.saveSessions({ a: { agent: 'codex', seenAt: '2026-12-08T10:00:00Z' }, b: { agent: 'codex', seenAt: at } });
+
+  const moved = recordToolUse(tool('d', 'git push origin feat-a', 'feat-a -> feat-a', '/work/d'), deps(store, '2026-12-08T11:00:00Z'));
+
+  assert.deepEqual(moved, ['acme/app#2']);
+  assert.equal(store.claims()['acme/app#1'].session, 'a');
+  assert.equal(store.claims()['acme/app#2'].session, 'd');
+  assert.equal(store.takePending('a'), null);
+  const notices = store.takePending('b').notices.map(({ key, text }) => ({ key, text }));
+  assert.deepEqual(notices, [movedNotice('acme/app#2', 'd')]);
 });
 
 test('a merged pull request is reported to its claimant once, and its claim ends', async () => {
