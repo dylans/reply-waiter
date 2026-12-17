@@ -4,15 +4,42 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordInstall, routingReport } from './usage-routing.mjs';
-import { configPath, recordsToolUse, sourceName, watcherNames } from './watcher-runtime.mjs';
+import { configPath, recordsToolUse, sourceName, stateDir, watcherNames } from './watcher-runtime.mjs';
 import { installGroups, profilePath, profileWatchers, providers } from './presets.mjs';
 import { isMainModule, readJsonFile, withFileLock } from './wake-engine/index.mjs';
-import { reviewUsage, runReview } from './review-claims.mjs';
+import { followPull, pullKey, routingStore } from './github-routing.mjs';
+import { ownMergeRequest } from './watcher-ownership.mjs';
+import { parseTarget, reviewUsage, runReview } from './review-claims.mjs';
 import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
 export const hookFiles = ['reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'watcher-runtime.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs'];
+
+const followUsage = 'usage: reply-waiter follow <PR or MR URL> [--session <id>]';
+
+function follow(args) {
+  const [url, flag, id] = args;
+  const target = parseTarget(url);
+  const { CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID } = process.env;
+  const session = id ?? (CLAUDE_CODE_SESSION_ID || CODEX_THREAD_ID);
+  const validArgs = args.length === 1 || (args.length === 3 && flag === '--session');
+  if (!validArgs || !target || !/^[\w][\w.-]*$/.test(session ?? '')) {
+    throw new Error(followUsage);
+  }
+  const dir = stateDir();
+  const at = new Date().toISOString();
+  const agent = session === CLAUDE_CODE_SESSION_ID ? 'claude' : session === CODEX_THREAD_ID ? 'codex' : undefined;
+  if (target.service === 'github') {
+    const key = pullKey(target.repo, target.number);
+    const previous = followPull(routingStore(dir), key, { session, agent, at });
+    return `${key}: ${previous ?? 'unowned'} -> ${session}`;
+  }
+  const project = new URL(target.host).host + '/' + target.project;
+  const ref = '!' + target.iid;
+  const previous = ownMergeRequest(dir, project, ref, { session, agent, at });
+  return `${project}${ref}: ${previous ?? 'unowned'} -> ${session}`;
+}
 
 const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--profile <role>] [--dir <path>] [--dry-run]\nusage: reply-waiter routing';
 
@@ -316,6 +343,8 @@ if (isMainModule(import.meta.url)) {
   try {
     if (command === 'routing') {
       process.stdout.write(routingReport() + '\n');
+    } else if (command === 'follow') {
+      process.stdout.write(follow(args) + '\n');
     } else if (command === 'review' && args[0] === 'explain') {
       const { explainReview } = await import('./github-watcher.mjs');
       process.stdout.write(`${explainReview(args[1])}\n`);
@@ -330,7 +359,7 @@ if (isMainModule(import.meta.url)) {
     } else if (command === 'install') {
       process.stdout.write(`${installReport(install(parseInstallArgs(args)))}\n`);
     } else {
-      throw new Error(`${usage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}`);
+      throw new Error(`${usage}\n${followUsage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}`);
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

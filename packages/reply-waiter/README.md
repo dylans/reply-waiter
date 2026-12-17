@@ -341,7 +341,7 @@ By default the Codex version waits at the end of the turn:
 
 Run `npx @dylans/reply-waiter@latest routing` to see the selected agent, reason and live sessions for each provider and kind of work. Use the same state directory for both tools. They share poll locks, cursors, claims and mailboxes.
 
-1. The session that opened a PR or MR, pushed a watched branch, started a deploy or posted to a thread gets its updates. A new push can transfer a watched branch.
+1. The session that opened a PR or MR, pushed a watched branch, started a deploy or posted to a thread gets its updates. A push can transfer a branch to another session of the same tool. A different tool can take over after the owner has been idle for 24 hours.
 2. For unowned work, a watcher's explicit `agents` list wins. Use `["codex"]` or `["claude"]` to pin it, `["claude", "codex"]` to let either tool handle it, or `[]` to pause. Omit the key for automatic routing.
 3. Otherwise the most recent action of the same kind for that provider wins for 14 days. For example, approving a GitHub PR from Codex routes the next GitHub review request to Codex. GitLab reviews keep their own history.
 4. With no recent action or an exact tie, the provider's install decides. A fresh `install --codex --only github` starts GitHub on Codex. A plain `install`, both tools installed or an upgrade without history defaults to Claude Code.
@@ -429,10 +429,21 @@ Several sessions often work in one repository at once. Each of your pull request
 - When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
 - The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
 - A session that didn't start the watcher waits for its own events only, and wakes when one arrives.
-- `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. A `git push` of the pull request's branch from another session moves the claim too. The session that loses a claim is told.
+- `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. The previous owner gets a notice when a claim moves.
 - Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
 
-Both tools share the same routing records when enabled.
+### Moving a PR or MR
+
+Claude Code and Codex share local routing records. If Claude Code opens a PR and Codex pushes a fix, Claude Code keeps receiving updates. Another Claude Code session can take over by pushing the branch. After 24 hours of inactivity, a push from either tool can take over. The same rule applies to GitLab merge requests, watched Amadan branches and deploys triggered by a branch push. Direct deploy commands stay with the session that ran them.
+
+To move a PR or MR immediately, run `follow` in the receiving session or specify the target session ID on the same machine.
+
+```sh
+npx @dylans/reply-waiter@latest follow https://github.com/example/app/pull/42
+npx @dylans/reply-waiter@latest follow https://gitlab.example/team/app/-/merge_requests/7 --session my-session-id
+```
+
+The command prints the old and new owners, for example `example/app#42: previous-session -> my-session-id`. Without `--session`, it reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`. If neither is available, pass the ID explicitly. This changes local routing for future updates only. It makes no remote request and leaves review reactions alone.
 
 ### Scope
 
@@ -887,7 +898,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_AP
 
 Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl` or `wrangler` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
 
-One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that started it. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
+One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that owns the deploy. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 
 For Claude Code, [install the hooks](#install-for-claude-code) and enable both deploy entries in `settings.example.json`. Nothing is ever written to a provider or a cluster.
 

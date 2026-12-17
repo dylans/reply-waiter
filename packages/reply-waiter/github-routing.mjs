@@ -4,6 +4,7 @@ import {
   claimItem, expireClaims as expireEngineClaims, handOff, isLive, mailbox, readJsonFile, shareShape,
   stateFiles, touchSession as touchEngineSession, unreadAfterMs, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
+import { acceptsPush } from './watcher-ownership.mjs';
 import { agent } from './watcher-runtime.mjs';
 import { claimLine } from './review-claims.mjs';
 
@@ -52,10 +53,12 @@ export function touchSession(sessions, session, fields) {
   return { ...touched, [session]: { ...touched[session], commented: touched[session].commented ?? [] } };
 }
 
-export const applyClaim = (claims, { key, session, branch, at }) => claimItem(claims, key, { session, branch, at });
+export const applyClaim = (claims, { key, session, branch, at, agent }) =>
+  claimItem(claims, key, { session, branch, at, ...(agent && { agent }) });
 
-const moveClaimsOnPush = (claims, { repo, branch, session, at }) =>
-  handOff(claims, { session, at, matches: (key, claim) => Boolean(claim.branch) && claim.branch === branch && key.startsWith(`${repo}#`) });
+const moveClaimsOnPush = (claims, { repo, branch, session, sessions, at }) =>
+  handOff(claims, { session, at, matches: (key, claim) =>
+    claim.branch === branch && key.startsWith(`${repo}#`) && acceptsPush(claim, agent, sessions, at) });
 
 export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
   expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
@@ -187,6 +190,19 @@ export function toolActions(input) {
 
 export const movedNotice = (key, to) => ({ key, text: `${key} moved to another session${to ? ` (${to})` : ''}; this session no longer hears about it.` });
 
+export function followPull(store, target, { session, agent, at }) {
+  return withFileLock(store.claimsFile, () => {
+    const claims = store.claims();
+    const key = Object.keys(claims).find(name => name.toLowerCase() === target.toLowerCase()) ?? target;
+    const result = applyClaim(claims, { key, session, branch: null, at, agent });
+    store.saveClaims(result.claims);
+    if (result.displaced) {
+      store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, session)] });
+    }
+    return claims[key]?.session;
+  });
+}
+
 export function recordToolUse(input, { store, now, branchOf, repoOf }) {
   const session = input.session_id ?? 'session';
   const cwd = input.cwd ?? process.cwd();
@@ -216,7 +232,7 @@ function recordActions(input, { store, session, at, repo, branch }) {
       const entry = sessions[session];
       sessions = { ...sessions, [session]: { ...entry, commented: [...new Set([...(entry.commented ?? []), key])] } };
     } else if (action.kind === 'push' && repo && branch) {
-      const result = moveClaimsOnPush(claims, { repo, branch, session, at });
+      const result = moveClaimsOnPush(claims, { repo, branch, session, sessions, at });
       claims = result.claims;
       for (const { key, from } of result.moved) {
         recorded.push(key);
