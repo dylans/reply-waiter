@@ -32,6 +32,8 @@ See [Claude Code install options](packages/reply-waiter/README.md#install-for-cl
 
 ## Codex quick start
 
+Codex defaults to queue mode. A background worker delivers replies through `codex queue` so the session can go idle. Upgrades keep an explicit `REPLY_WAITER_CODEX_MODE`. If your CLI lacks `codex queue` or you want the same turn to wait for a reply, start Codex with `REPLY_WAITER_CODEX_MODE=stop codex`.
+
 With Node 22 or later, run this in a terminal.
 
 ```bash
@@ -154,7 +156,7 @@ Watchers share locks and cursors on one machine. Updates go to the session that 
 
 A push can hand work to another session of the same tool. A push from a different tool leaves a live owner in place. To redirect a PR or MR immediately, run `npx @dylans/reply-waiter@latest follow <url> [--session <id>]`. See [moving a PR or MR](packages/reply-waiter/README.md#moving-a-pr-or-mr).
 
-Codex can hold the turn open at `Stop` or deliver through [queue mode](packages/reply-waiter/README.md#queue-mode-opt-in) after the turn ends.
+Codex uses [queue mode](packages/reply-waiter/README.md#queue-mode) by default. Stop mode keeps the current turn open.
 
 ### How a review poll works
 

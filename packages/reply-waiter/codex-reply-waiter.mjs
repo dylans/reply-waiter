@@ -26,7 +26,7 @@ const defaultStopWaitSeconds = 3300;
 const workerPassMs = 5 * 60 * 1000;
 const scriptPath = fileURLToPath(import.meta.url);
 
-export const queueMode = (env = process.env) => env.REPLY_WAITER_CODEX_MODE === 'queue';
+export const queueMode = (env = process.env) => (env.REPLY_WAITER_CODEX_MODE || 'queue') === 'queue';
 
 const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 

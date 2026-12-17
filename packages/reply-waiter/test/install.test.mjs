@@ -186,3 +186,37 @@ test('Codex respects CODEX_HOME and quotes custom hook paths independently of fl
   assert.equal(fs.existsSync(path.join(home, '.codex')), false);
   assert.throws(() => parseInstallArgs(['--dir', '--codex']), /usage/);
 });
+
+test('installed Codex hooks use queue on fresh install and upgrade, preserve explicit modes and allow reverting', async t => {
+  const home = tempDir('codex-mode-');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { HOME: home, REPLY_WAITER_STATE_DIR: home };
+  const root = path.join(home, '.codex');
+  const upgrade = async (settings, ...args) => {
+    const result = await runCli(['install', '--codex', ...args], { env: { ...env, ...settings } });
+    assert.equal(result.code, 0, result.stderr);
+    return result.stdout;
+  };
+  const delivery = settings => {
+    execFileSync(process.execPath, [path.join(root, 'hooks', 'codex-reply-waiter.mjs'), 'post'], {
+      env: { ...env, ...settings },
+      input: JSON.stringify({ session_id: 'fresh', cwd: home }),
+    });
+    return JSON.parse(fs.readFileSync(path.join(home, 'peer-sessions.json'), 'utf8')).fresh.mode;
+  };
+  const stop = { REPLY_WAITER_CODEX_MODE: 'stop' };
+  const queue = { REPLY_WAITER_CODEX_MODE: 'queue' };
+  assert.match(await upgrade({}), /queue.*REPLY_WAITER_CODEX_MODE=stop/);
+  assert.equal(delivery({}), 'queue');
+  const config = path.join(root, 'hooks.json');
+  const original = fs.readFileSync(config, 'utf8');
+  assert.match(await upgrade(stop), /Kept .*MODE=stop/);
+  assert.equal(delivery(stop), 'block');
+  assert.match(await upgrade(queue), /Kept .*MODE=queue/);
+  assert.equal(delivery(queue), 'queue');
+  assert.match(await upgrade({}), /queue.*REPLY_WAITER_CODEX_MODE=stop/);
+  assert.equal(delivery({}), 'queue');
+  assert.equal(delivery(stop), 'block');
+  assert.equal(fs.readFileSync(config, 'utf8'), original);
+  assert.match(await upgrade({}, '--only', 'peers', '--dry-run'), /queue.*REPLY_WAITER_CODEX_MODE=stop/);
+});
