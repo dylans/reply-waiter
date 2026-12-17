@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.16.1
+
+### Patch Changes
+
+- 35c66ea: Accept `install --only errors` as an alias for `sentry`. Existing Claude Code and Codex hooks that use `errors` or `replies` keep working after an upgrade.
+
 ## 0.16.0
 
 ### Minor Changes
