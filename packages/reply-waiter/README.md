@@ -104,6 +104,7 @@ npx @dylans/reply-waiter@latest install --codex --profile product --only ops
 | `--only reviews` | `github`, `gitlab` |
 | `--only requests` | `slack`, `amadan` |
 | `--only ops` | `sentry`, `deploys` |
+| `--only errors` | `sentry` |
 | `--only meetings` | `granola` |
 | `--only all` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `granola`, `sentry`, `deploys`, `peers` |
 | `--profile engineer` | `github`, `gitlab`, `slack`, `amadan`, `linear`, `notion`, `figma`, `atlassian`, `discord`, `google`, `microsoft`, `sentry`, `deploys`, `peers` |
