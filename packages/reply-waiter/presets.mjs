@@ -51,6 +51,7 @@ export const installGroups = {
   reviews: ['github', 'gitlab'],
   requests: ['slack', 'amadan'],
   ops: ['sentry', 'deploys'],
+  errors: ['sentry'],
   meetings: ['granola'],
   all: Object.keys(providers),
 };

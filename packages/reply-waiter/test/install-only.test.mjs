@@ -48,6 +48,8 @@ const fixture = (t, codex) => {
 test('fixed groups expand to canonical provider names and mix with individual selections', () => {
   const select = (...args) => parseInstallArgs(['--only', ...args]).only;
   assert.deepEqual(select('replies'), replyProviders);
+  assert.deepEqual(select('linear,reviews'), ['github', 'gitlab', 'linear']);
+  assert.deepEqual(select('sentry,errors,ops'), ['sentry', 'deploys']);
   assert.deepEqual(select('google,requests,slack,linear'), ['slack', 'amadan', 'linear', 'google']);
   assert.deepEqual(select('reviews'), ['github', 'gitlab']);
   assert.deepEqual(select('requests'), ['slack', 'amadan']);
@@ -159,6 +161,25 @@ for (const codex of [false, true]) {
       }
     });
   }
+
+  test(tool + ' treats errors and sentry as the same provider across installs', t => {
+    const f = fixture(t, codex);
+    f.run('errors');
+    const [command] = commands(f.settings(), 'Stop');
+    assert.match(command, codex ? / stop --only sentry$/ : /sentry-watcher\.mjs"$/);
+    assert.match(f.run('sentry,errors'), /No hook changes/);
+    assert.deepEqual(commands(f.settings(), 'Stop'), [command]);
+  });
+
+  test(tool + ' upgrades without a selection keep existing hooks and all reply services', t => {
+    const f = fixture(t, codex);
+    const full = install({ home: f.home, dir: path.join(f.dir, 'hooks'), codex, dryRun: true });
+    f.write(full.settings);
+    f.installArgs();
+    assert.equal(fs.readFileSync(f.target, 'utf8'), full.settings);
+    const shared = commands(f.settings(), 'Stop').find(command => command.includes('reply-waiter.mjs'));
+    assert.doesNotMatch(shared, / --only /);
+  });
 
   test(tool + ' preview, merge, repeat and preserve unrelated settings and hook options', t => {
     const f = fixture(t, codex);
@@ -329,6 +350,15 @@ test('a custom hooks path containing the flag text is quoted, and repeated insta
   assert.equal(commands(f.settings(), 'Stop').length, 1);
   assert.match(commands(f.settings(), 'Stop')[0], / --only amadan,linear$/);
   assert.equal(f.fire('Stop')[0].status, 0);
+});
+
+test('saved errors and replies hooks still select Sentry and follow replies after an upgrade', () => {
+  const errors = hookFeatures(['--only', 'errors']);
+  assert.deepEqual(errors.names, ['sentry']);
+  assert.equal(errors.follows('linear'), false);
+  const saved = hookFeatures(['--only', 'replies']);
+  assert.ok(Object.values(replies).flat().every(saved.follows));
+  assert.equal(saved.peers, false);
 });
 
 test('each provider follows exactly its own thread services', () => {

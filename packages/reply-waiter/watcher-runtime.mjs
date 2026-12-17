@@ -5,7 +5,7 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import {
   claimLock, mailbox, readJsonFile, releaseLock, safeName, sessionFor, stateFiles, wakeSession, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
-import { providers } from './presets.mjs';
+import { installGroups, providers } from './presets.mjs';
 
 export const giveUpAfterMs = 24 * 60 * 60 * 1000;
 export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
@@ -16,7 +16,8 @@ export const sourceName = name => providers[name]?.watcher ?? name;
 
 export function hookFeatures(args) {
   const restricted = args[0] === '--only';
-  const selected = restricted ? (args[1] ?? '').split(',') : [];
+  const requested = restricted ? (args[1] ?? '').split(',') : [];
+  const selected = requested.flatMap(name => Object.hasOwn(installGroups, name) ? installGroups[name] : name);
   const names = restricted ? selected.map(sourceName) : args;
   const services = new Set(selected.flatMap(name => providers[name]?.services ?? []));
   const follows = service => !restricted || services.has(service);
