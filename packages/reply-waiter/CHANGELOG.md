@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.17.3
+
+### Patch Changes
+
+- 92b151d: Install and refresh `cli.mjs` alongside Claude Code and Codex hooks so the local CLI runs and lists `routing` and `follow`.
+
 ## 0.17.2
 
 ### Patch Changes
