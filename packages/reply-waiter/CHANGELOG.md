@@ -1,5 +1,11 @@
 # @dylans/reply-waiter
 
+## 0.19.0
+
+### Minor Changes
+
+- acc4b2f: Use queue delivery by default for Codex installs and upgrades. Keep explicit mode settings and print how to return to Stop mode.
+
 ## 0.18.0
 
 ### Minor Changes
