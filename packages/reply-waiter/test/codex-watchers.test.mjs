@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { install } from '../cli.mjs';
 import { fingerprint } from '../amadan-adapter.mjs';
-import { threadStore } from '../thread-routing.mjs';
+import { branchOwner, threadStore } from '../thread-routing.mjs';
 import { watcherNames } from '../watcher-runtime.mjs';
 import { deliver as github } from '../github-watcher.mjs';
 import { routingStore } from '../github-routing.mjs';
@@ -473,4 +473,157 @@ test('a Codex PR stays with its owner when usage favors Claude, including unread
   const later = new Date(Date.parse(now) + 3600000).toISOString();
   assert.equal(github({ result: { closed: [] }, store, session: 'a', now: later }).feedback.length, 0);
   assert.equal(store.takePending('c').feedback.length, 1);
+});
+
+function pushFixture(t, host = 'github.com') {
+  const f = fixture(t);
+  f.binary('git', [
+    'case "$*" in',
+    '  *"remote get-url origin") echo git@' + host + ':example/app.git ;;',
+    '  *"rev-parse --abbrev-ref HEAD") echo topic ;;',
+    '  *"rev-parse --verify"*) echo abc ;;',
+    '  *) exit 1 ;;',
+    'esac',
+  ].join('\n'));
+  const claude = async (file, command, stdout, session = 'a') => {
+    const result = await f.run([file, 'post'], {
+      session_id: session, hook_event_name: 'PostToolUse', tool_name: 'Bash',
+      tool_input: { command }, tool_response: { stdout },
+    });
+    assert.equal(result.code, 0, result.stderr);
+  };
+  const push = async (session = 'c') => {
+    const result = await f.post('git push origin topic', 'topic -> topic', session);
+    assert.equal(result.code, 0, result.stderr);
+  };
+  return { ...f, claude, push };
+}
+
+const stale = new Date(Date.now() - 25 * 3600000).toISOString();
+const pullUrl = 'https://github.com/example/app/pull/5';
+const mrUrl = 'https://' + project + '/-/merge_requests/4';
+
+test('a Codex push leaves a live Claude PR alone and takes it once Claude goes idle', async t => {
+  const f = pushFixture(t);
+  f.setup('github');
+  const store = routingStore(f.home);
+  await f.claude('github-watcher.mjs', 'gh pr create', pullUrl);
+  await f.push();
+  assert.equal(store.claims()[repo + '#5'].session, 'a');
+  assert.equal(store.takePending('a'), null);
+  store.saveSessions({ ...store.sessions(), a: { agent: 'claude', seenAt: stale } });
+  await f.push();
+  assert.equal(store.claims()[repo + '#5'].session, 'c');
+  assert.equal(store.takePending('a').notices.length, 1);
+  await f.push('other');
+  assert.equal(store.claims()[repo + '#5'].session, 'other');
+});
+
+test('a Claude push leaves a live Codex PR alone', async t => {
+  const f = pushFixture(t);
+  f.setup('github');
+  assert.equal((await f.post('gh pr create', pullUrl)).code, 0);
+  await f.claude('github-watcher.mjs', 'git push origin topic', 'topic -> topic');
+  assert.equal(routingStore(f.home).claims()[repo + '#5'].session, 'c');
+});
+
+function receiveMr(f, session) {
+  const event = { kind: 'comment', project, ref: '!4', branch: 'topic', detail: 'new comment' };
+  const config = { projects: [{ host: 'gitlab.example', project: repo, folder: f.home }] };
+  return gitlab({ events: [event], store: gitlabStore(f.home), session, now: new Date().toISOString(), config });
+}
+
+test('a GitLab branch push respects a live MR opener and can replace an idle one', async t => {
+  const f = pushFixture(t, 'gitlab.example');
+  f.setup('gitlab');
+  await f.claude('reply-waiter.mjs', 'glab mr create', mrUrl);
+  await f.push();
+  assert.equal(receiveMr(f, 'a').length, 1);
+  gitlabStore(f.home).saveSessions({ a: { agent: 'claude', seenAt: stale } });
+  await f.push();
+  assert.equal(receiveMr(f, 'c').length, 1);
+  await f.push('other');
+  assert.equal(receiveMr(f, 'other').length, 1);
+});
+
+test('a later push preserves the live branch owner across agents for GitLab and Amadan', async t => {
+  const f = pushFixture(t, 'gitlab.example');
+  f.setup('gitlab');
+  f.configure('amadan', {});
+  const thread = { service: 'amadan', hub: 'https://gitlab.example', repo, branch: 'topic' };
+  const watch = { thread, session: 'original' };
+  const store = threadStore(f.home);
+  await f.claude('reply-waiter.mjs', 'git push origin topic', 'topic -> topic');
+  await f.push();
+  assert.equal(branchOwner(store, watch, Date.now()), 'a');
+  assert.equal(receiveMr(f, 'a').length, 1);
+  store.json.writeSince('a', Date.parse(stale), 'seen');
+  gitlabStore(f.home).saveSessions({ a: { agent: 'claude', seenAt: stale } });
+  await f.push();
+  assert.equal(branchOwner(store, watch, Date.now()), 'c');
+  assert.equal(receiveMr(f, 'c').length, 1);
+  await f.push('other');
+  assert.equal(branchOwner(store, watch, Date.now()), 'other');
+});
+
+test('the first push respects the agent already watching an Amadan branch', async t => {
+  const f = pushFixture(t, 'git.example');
+  f.configure('amadan', {});
+  const thread = { service: 'amadan', hub: 'https://git.example', repo, branch: 'topic' };
+  const watch = { thread, session: 'a', agent: 'claude', startedAt: previous };
+  const store = threadStore(f.home);
+  store.json.writeSince('a', Date.now(), 'seen');
+  await f.push();
+  assert.equal(branchOwner(store, watch, Date.now()), 'a');
+  store.json.writeSince('a', Date.parse(stale), 'seen');
+  await f.push();
+  assert.equal(branchOwner(store, watch, Date.now()), 'c');
+});
+
+test('push deploys stay with a live owner across agents and allow a new owner after expiry', async t => {
+  const f = pushFixture(t);
+  f.configure('deploy', { targets: [{ provider: 'github-actions', repo, branch: 'topic', workflow: 'Deploy' }] });
+  const store = deployStore(f.home);
+  await f.claude('deploy-watcher.mjs', 'git push origin topic', 'topic -> topic');
+  await f.push();
+  assert.deepEqual(store.watches().map(watch => watch.session), ['a']);
+  f.write('deploy-sessions.json', { a: { agent: 'claude', seenAt: stale } });
+  store.watches().forEach(watch => store.removeWatch(watch.id));
+  await f.push();
+  assert.deepEqual(store.watches().map(watch => watch.session), ['c']);
+});
+
+test('follow command explicitly moves a GitHub PR and preserves its branch', async t => {
+  const f = pushFixture(t);
+  f.setup('github');
+  await f.claude('github-watcher.mjs', 'gh pr create', pullUrl);
+  const result = await f.run(['cli.mjs', 'follow', pullUrl + '/changes', '--session', 'c']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /example\/app#5.*a -> c/);
+  const store = routingStore(f.home);
+  assert.equal(store.claims()[repo + '#5'].branch, 'topic');
+  assert.equal(store.claims()[repo + '#5'].session, 'c');
+  assert.equal(store.takePending('a').notices.length, 1);
+});
+
+test('follow command moves a GitLab MR to the current session without a remote call', async t => {
+  const f = pushFixture(t, 'gitlab.example');
+  f.setup('gitlab');
+  await f.claude('reply-waiter.mjs', 'glab mr create', mrUrl);
+  const result = await f.run(['cli.mjs', 'follow', mrUrl], {}, { CODEX_THREAD_ID: 'c' });
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /example\/app!4.*a -> c/);
+  await f.claude('reply-waiter.mjs', 'git push origin topic', 'topic -> topic');
+  assert.equal(receiveMr(f, 'c').length, 1);
+  assert.equal(fs.existsSync(f.file('calls')), false);
+});
+
+test('follow command refuses malformed targets and missing session IDs', async t => {
+  const f = fixture(t);
+  for (const args of [[pullUrl], [pullUrl, '--session'], ['https://github.com/example/app/issues/5'], [pullUrl + 'abc']]) {
+    const result = await f.run(['cli.mjs', 'follow', ...args], {}, { CLAUDE_CODE_SESSION_ID: args.length === 1 && args[0] !== pullUrl ? 'a' : '' });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /--session/);
+  }
+  assert.deepEqual(routingStore(f.home).claims(), {});
 });
