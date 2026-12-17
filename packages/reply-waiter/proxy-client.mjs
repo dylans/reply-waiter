@@ -9,6 +9,15 @@ import { isMainModule } from './wake-engine/index.mjs';
 export const proxyDir = () => path.join(os.homedir(), '.config', 'reply-waiter', 'proxy');
 export const proxyEnabled = (env = process.env) => env.REPLY_WAITER_PROXY === '1';
 
+export function configuredOrigin(value, allowHost = false) {
+  if (typeof value !== 'string') return;
+  const address = allowHost && !value.includes('://') ? 'https://' + value : value;
+  if (!/^https?:\/\/[^\s\\/?#*@%]+\/?$/i.test(address)) return;
+  const url = URL.parse(address);
+  if (!url || url.hostname.includes('*')) return;
+  if (url.protocol === 'https:' || url.hostname === 'localhost') return url.origin;
+}
+
 const services = new Map(
   Object.entries({
     github: 'github',

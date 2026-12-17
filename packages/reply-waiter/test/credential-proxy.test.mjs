@@ -15,6 +15,9 @@ import { forward, storedCredential } from '../proxy-providers.mjs';
 const root = path.resolve(import.meta.dirname, '..');
 const cli = path.join(root, 'cli.mjs');
 const run = promisify(execFile);
+const runHook = (env, code) => run(process.execPath, ['--input-type=module', '-e', code], { cwd: root, env });
+const configure = (dir, name, config) => fs.writeFileSync(path.join(dir, '..', name + '.json'), JSON.stringify(config));
+
 function homeFor(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rw-proxy-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -251,7 +254,9 @@ test('proxy errors and reflected credentials stay private and disabled mode stil
 });
 
 test('installed CLI starts, checks and stops a private proxy without registering a login item', async t => {
-  const { env, home } = homeFor(t);
+  const { env, home, dir } = homeFor(t);
+  fs.mkdirSync(path.dirname(dir), { recursive: true });
+  configure(dir, 'sentry', { instances: { errors: { url: 'https://startup.example.test' } } });
   execFileSync(process.execPath, [cli, 'install'], { env });
   const copied = path.join(home, '.claude', 'hooks', 'cli.mjs');
   const proxy = action => execFileSync(process.execPath, [copied, 'proxy', action], { env, encoding: 'utf8', timeout: 10000 });
@@ -260,6 +265,7 @@ test('installed CLI starts, checks and stops a private proxy without registering
     assert.match(proxy('start'), /running/);
     assert.match(proxy('start'), /running/);
     assert.match(proxy('status'), /running/);
+    assert.ok(proxy('status').includes('https://startup.example.test'));
     assert.equal(fs.existsSync(path.join(home, 'Library')), false);
   } finally {
     assert.match(proxy('stop'), /stopped/);
@@ -355,4 +361,245 @@ test('proxy account lookups keep a named GitHub account separate and pin the Git
   assert.deepEqual(commands[0], ['gh', 'auth', 'token', '--hostname', 'github.com', '--user', 'reviewer']);
   assert.equal(storedCredential('reply-waiter-gitlab', undefined, run), 'fixture');
   assert.deepEqual(commands.at(-1), ['glab', 'config', 'get', 'token', '--host', 'gitlab.com']);
+  assert.equal(storedCredential('reply-waiter-gitlab:https://code.test:8443', undefined, run), undefined);
+  assert.equal(commands.at(-1)[0], 'security');
+  assert.equal(storedCredential('reply-waiter-gitlab:http://localhost:8080', undefined, run), undefined);
+  assert.equal(commands.at(-1)[0], 'security');
+});
+
+const issues = (origin, account = 'errors') => ({ provider: 'sentry', account, url: origin + '/api/0/projects/org/app/issues/' });
+const user = origin => ({ provider: 'gitlab', url: origin + '/api/v4/user' });
+
+test('the running proxy binds each issue tracker to its configured origin and reloads edits and removals', async t => {
+  const reads = [];
+  const sent = [];
+  const { dir, env } = await local(t, {
+    read: item => {
+      reads.push(item);
+      return item + '-fixture';
+    },
+    transport: async (url, init) => {
+      sent.push([url, init.headers.authorization, init.redirect]);
+      return Response.json([]);
+    },
+  });
+  const first = 'https://errors.example.test:8443';
+  const second = 'https://other.example.test';
+  const invoke = request => proxyRequest(request, undefined, dir).then(response => response.status);
+  const status = async () => (await run(process.execPath, [cli, 'proxy', 'status'], { env })).stdout;
+  assert.equal(await invoke(issues(first)), 403);
+  configure(dir, 'sentry', { instances: { errors: { url: first + '/' }, other: { url: second } } });
+  assert.equal(await invoke(issues(first)), 200);
+  assert.equal(await invoke(issues(second, 'other')), 200);
+  assert.deepEqual(sent, [
+    [issues(first).url, 'Bearer reply-waiter-errors-fixture', 'error'],
+    [issues(second).url, 'Bearer reply-waiter-other-fixture', 'error'],
+  ]);
+  const listed = await status();
+  assert.ok(listed.includes(first) && listed.includes(second));
+  assert.doesNotMatch(listed, /fixture/);
+  for (const request of [
+    issues(second),
+    issues(first, 'other'),
+    issues('https://errors.example.test'),
+    issues('https://errors.example.test:8444'),
+    issues('https://errors.example.test.evil.test:8443'),
+    issues('https://person@errors.example.test:8443'),
+    { ...issues(first), url: first + '/api/0/organizations/' },
+    user(first),
+  ])
+    assert.equal(await invoke(request), 403, request.url);
+  assert.deepEqual(reads, ['reply-waiter-errors', 'reply-waiter-other']);
+  configure(dir, 'sentry', {
+    instances: { errors: { url: first, org: 'org' } },
+    projects: [{ instance: 'errors', project: 'app' }],
+  });
+  await runHook(
+    env,
+    `
+    import { check, readConfig } from './sentry-watcher.mjs';
+    await check({ config: readConfig(), onError: error => { throw error; } });
+  `
+  );
+  assert.equal(sent.length, 3);
+  assert.equal(sent.at(-1)[0].split('?')[0], issues(first).url);
+  assert.equal(sent.at(-1)[1], 'Bearer reply-waiter-errors-fixture');
+  const replacement = path.join(dir, '..', 'replacement.json');
+  fs.writeFileSync(replacement, JSON.stringify({ instances: { errors: { url: 'https://new.example.test' } } }));
+  fs.renameSync(replacement, path.join(dir, '..', 'sentry.json'));
+  assert.equal(await invoke(issues(first)), 403);
+  assert.equal(await invoke(issues('https://new.example.test')), 200);
+  const changed = await status();
+  assert.ok(changed.includes('https://new.example.test') && !changed.includes(first) && !changed.includes(second));
+  fs.writeFileSync(path.join(dir, '..', 'sentry.json'), '{');
+  assert.equal(await invoke(issues('https://new.example.test')), 403);
+  configure(dir, 'sentry', { instances: { errors: { url: first } } });
+  assert.equal(await invoke(issues(first)), 200);
+  fs.unlinkSync(path.join(dir, '..', 'sentry.json'));
+  assert.equal(await invoke(issues(first)), 403);
+});
+
+test('only literal trusted origins reach the transport, with HTTP limited to localhost and no redirects', async t => {
+  const calls = [];
+  const { dir } = await local(t, {
+    read: () => 'fixture',
+    transport: async (url, init) => {
+      calls.push([url, init.redirect]);
+      return Response.redirect('https://unconfigured.test/');
+    },
+  });
+  for (const url of [
+    'http://other.test',
+    'http://localhost.other.test',
+    'https://*.example.test',
+    'https://%2A.example.test',
+    'https://user@errors.test',
+    'https://errors.test?token=private',
+    'https://errors.test#private',
+    'ftp://errors.test',
+    'https://errors.test/path',
+  ]) {
+    configure(dir, 'sentry', { instances: { errors: { url } } });
+    const request = issues(new URL(url).origin);
+    assert.equal((await proxyRequest(request, undefined, dir)).status, 403, url);
+  }
+  configure(dir, 'sentry', {
+    instances: {
+      errors: { url: 'https://one.test' },
+      Errors: { url: 'https://two.test' },
+      GitHub: { url: 'https://github.test' },
+    },
+  });
+  for (const request of [
+    issues('https://one.test'),
+    issues('https://two.test', 'Errors'),
+    issues('https://github.test', 'GitHub'),
+  ]) {
+    assert.equal((await proxyRequest(request, undefined, dir)).status, 403);
+  }
+  assert.equal(calls.length, 0);
+  const localhost = 'http://localhost:8100';
+  configure(dir, 'sentry', { instances: { errors: { url: localhost } } });
+  assert.equal((await proxyRequest(issues('https://localhost:8100'), undefined, dir)).status, 403);
+  assert.equal((await proxyRequest(issues(localhost), undefined, dir)).status, 502);
+  assert.deepEqual(calls, [[issues(localhost).url, 'error']]);
+});
+
+test('GitLab projects and deploys use only the credential for the destination host', async t => {
+  const sent = [];
+  const { dir, env } = await local(t, {
+    read: item => (item === 'reply-waiter-gitlab:https://missing.test' ? undefined : 'test-' + item),
+    transport: async (url, init) => {
+      sent.push([new URL(url).origin, init.headers.authorization]);
+      return Response.json([]);
+    },
+  });
+  configure(dir, 'gitlab', {
+    projects: [{ host: 'code.test:8443' }, { host: 'https://missing.test' }, { host: 'http://unsafe.test' }],
+  });
+  configure(dir, 'deploy', {
+    targets: [
+      { provider: 'gitlab', host: 'https://ci.test/' },
+      { provider: 'other', host: 'https://not-gitlab.test' },
+    ],
+  });
+  const invoke = async origin => (await proxyRequest({ ...user(origin), account: 'injected' }, undefined, dir)).status;
+  assert.equal(await invoke('https://code.test:8443'), 200);
+  assert.equal(await invoke('https://ci.test'), 200);
+  assert.equal(await invoke('https://gitlab.com'), 200);
+  assert.equal(await invoke('https://missing.test'), 503);
+  assert.deepEqual(sent, [
+    ['https://code.test:8443', 'Bearer test-reply-waiter-gitlab:https://code.test:8443'],
+    ['https://ci.test', 'Bearer test-reply-waiter-gitlab:https://ci.test'],
+    ['https://gitlab.com', 'Bearer test-reply-waiter-gitlab'],
+  ]);
+  const { stdout } = await run(process.execPath, [cli, 'proxy', 'status'], { env });
+  assert.ok(stdout.includes('https://code.test:8443') && stdout.includes('https://ci.test'));
+  for (const origin of ['https://not-gitlab.test', 'https://code.test', 'http://unsafe.test', 'https://unsafe.test'])
+    assert.equal(await invoke(origin), 403);
+  configure(dir, 'deploy', { targets: [{ provider: 'gitlab', host: 'ci.test' }] });
+  await runHook(
+    env,
+    `
+    import assert from 'node:assert/strict';
+    import { checkDeploy, gitlabBase } from './deploy-providers.mjs';
+    import { proxyCredential } from './proxy-client.mjs';
+    assert.throws(() => gitlabBase({ host: 'http://ci.test' }), /Invalid GitLab deploy host/);
+    const target = { repo: 'test/app', host: 'ci.test' };
+    await checkDeploy({ provider: 'gitlab', target }, { credentialFor: provider => proxyCredential(provider) });
+  `
+  );
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent.at(-1), ['https://ci.test', 'Bearer test-reply-waiter-gitlab:https://ci.test']);
+  configure(dir, 'gitlab', { projects: [] });
+  configure(dir, 'deploy', { targets: [] });
+  assert.equal(await invoke('https://code.test:8443'), 403);
+  assert.equal(await invoke('https://ci.test'), 403);
+});
+
+test('hook reports go only to the configured GlitchTip DSN, with no issue token or caller-supplied destination', async t => {
+  const sent = [];
+  const dsn = 'https://reportkey@errors.example.test:8443/17';
+  const { dir, env } = await local(t, {
+    read: item => (item === 'reply-waiter-sentry-dsn' ? dsn : 'issue-token'),
+    transport: async (url, init) => {
+      sent.push([url, init]);
+      return new Response(null, { status: 200 });
+    },
+  });
+  const report = () =>
+    runHook(
+      env,
+      `
+    import { errorReporter } from './error-report.mjs';
+    console.log(await errorReporter({ hook: 'probe' }).report(new Error('test')));
+  `
+    );
+  assert.equal((await report()).stdout.trim(), 'false');
+  configure(dir, 'sentry', { instances: { errors: { url: 'https://errors.example.test:8443' } } });
+  const result = await report();
+  assert.equal(result.stdout.trim(), 'true');
+  assert.doesNotMatch(result.stdout + result.stderr, /reportkey|issue-token/);
+  assert.equal(sent.length, 1);
+  const [[url, init]] = sent;
+  assert.equal(url, 'https://errors.example.test:8443/api/17/envelope/');
+  assert.equal(init.redirect, 'error');
+  assert.match(init.headers['x-sentry-auth'], /sentry_key=reportkey/);
+  assert.equal(init.headers.authorization, undefined);
+  assert.equal(JSON.parse(init.body.split('\n')[0]).dsn, dsn);
+  configure(dir, 'sentry', { instances: { errors: { url: 'https://other.example.test:8443' } } });
+  assert.equal((await report()).stdout.trim(), 'false');
+  assert.equal(sent.length, 1);
+});
+
+test('a proxied GitLab poll preserves explicit localhost HTTP and keeps the HTTPS credential separate', async t => {
+  const calls = [];
+  const { dir, env } = await local(t, {
+    read: item => 'test-' + item,
+    transport: async (url, init) => {
+      calls.push([new URL(url), init.headers.authorization]);
+      return Response.json(url.endsWith('/user') ? { username: 'reviewer' } : []);
+    },
+  });
+  const origins = ['http://localhost:8080', 'https://localhost:8080'];
+  configure(dir, 'gitlab', { projects: origins.map(host => ({ host, project: 'group/app', folder: '~/app' })) });
+  await runHook(
+    env,
+    `
+    import { check, readConfig } from './gitlab-watcher.mjs';
+    await check({ config: readConfig(), onError: error => { throw error; } });
+  `
+  );
+  for (const origin of origins) {
+    const requests = calls.filter(([url]) => url.origin === origin);
+    assert.ok(
+      requests.some(([url]) => url.pathname === '/api/v4/user'),
+      origin
+    );
+    assert.ok(
+      requests.some(([url]) => url.pathname.endsWith('/merge_requests')),
+      origin
+    );
+    assert.ok(requests.every(([, auth]) => auth === 'Bearer test-reply-waiter-gitlab:' + origin));
+  }
 });

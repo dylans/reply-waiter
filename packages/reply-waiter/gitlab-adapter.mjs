@@ -3,6 +3,8 @@ import { allPages, pollReader, trackedRequests } from './review-poll.mjs';
 
 export const projectKey = project => `${project.host}/${project.project}`;
 
+export const projectOrigin = project => project.host.startsWith('http://') ? project.host : 'https://' + project.host;
+
 export const usernamesOf = people => (people ?? []).map(person => person?.username).filter(Boolean);
 
 export const after = (stamp, since) => Date.parse(stamp ?? 0) > Date.parse(since);
@@ -113,7 +115,8 @@ async function reviewPipelines(host, source, sha) {
 export function gitlabAdapter(read, project) {
   const get = pollReader(read);
   const capabilities = new Set(['openRequests', 'request', 'reviewEvidence', 'cancellationJobs', 'reviews', 'approvals', 'approvalRules', 'comments', 'reactions', 'checks', 'threads', 'files', 'compare', 'versions', 'issues', 'jobs']);
-  const base = `https://${project.host}/api/v4/projects/${encodeURIComponent(project.project)}`;
+  const origin = projectOrigin(project);
+  const base = `${origin}/api/v4/projects/${encodeURIComponent(project.project)}`;
   const ref = id => gitlabRequest(get, `${base}/merge_requests/${id}`, capabilities);
   const opened = async (kind, field, since) => {
     const query = new URLSearchParams({ state: 'opened', per_page: '100', order_by: field, sort: 'desc' });
@@ -133,7 +136,7 @@ export function gitlabAdapter(read, project) {
       const reviewer = me && request.reviewers?.some(person => person?.username === me);
       const mine = notes.filter(note => note.author?.username === me);
       return {
-        sha, ref: `!${iid}`, target: { service: 'gitlab', host: 'https://' + project.host, project: project.project, iid },
+        sha, ref: `!${iid}`, target: { service: 'gitlab', host: origin, project: project.project, iid },
         latestComment: (page, before) => latestComment(source, page, me, before),
         commitRange: async comment => {
           const versions = await source.versions();
@@ -169,7 +172,7 @@ export function gitlabAdapter(read, project) {
           if (current?.state !== 'opened' || current.draft || current.work_in_progress || current.sha !== sha ||
               current.source_branch !== request.source_branch || !reserve()) return;
           const retried = await read.retryJob(`${base}/jobs/${job.jobId}/retry`);
-          return `https://${projectKey(project)}/-/jobs/${retried?.id ?? job.id}`;
+          return `${origin}/${project.project}/-/jobs/${retried?.id ?? job.id}`;
         }),
         reviewing: reviewer && mine.some(note => !note.system),
         approvedSince: time => mine.some(note => note.system && Date.parse(note.created_at) >= time && /^approved this merge request/i.test(note.body)),

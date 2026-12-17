@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { proxyCredential } from './proxy-client.mjs';
+import { configuredOrigin, proxyCredential, proxyEnabled } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +15,7 @@ import { retryGuidance } from './review-cancellations.mjs';
 import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
-import { gitlabAdapter, projectKey, usernamesOf, after } from './gitlab-adapter.mjs';
+import { gitlabAdapter, projectKey, projectOrigin, usernamesOf, after } from './gitlab-adapter.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import {
@@ -30,7 +30,10 @@ const reviewNote = /^(approved this merge request|unapproved this merge request|
 const readyNote = /^marked this merge request as \*\*ready\*\*/i;
 const reviewRequest = /^requested review from (.+)$/i;
 
-const hostOf = value => String(value ?? gitlabProjectDefaults.host).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+function hostOf(value = gitlabProjectDefaults.host) {
+  if (proxyEnabled()) return configuredOrigin(value, true)?.replace(/^https:\/\//, '');
+  return String(value ?? gitlabProjectDefaults.host).replace(/^https?:\/\//, '').replace(/\/+$/, '');
+}
 
 export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
   const config = readJsonFile(file, null);
@@ -42,7 +45,8 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
       folder: path.resolve(expandHome(project.folder, home)),
       repo: null,
       mineOnly: (project.mineOnly ?? gitlabProjectDefaults.mineOnly) === true,
-    }));
+    }))
+    .filter(project => project.host);
   if (projects.length === 0) {
     return null;
   }
@@ -251,7 +255,7 @@ export async function check({ config, state = {}, now = new Date().toISOString()
     const get = gitlabReader(token, fetchImpl);
     try {
       if (!logins.has(project.host)) {
-        logins.set(project.host, (await get(`https://${project.host}/api/v4/user`))?.username ?? null);
+        logins.set(project.host, (await get(`${projectOrigin(project)}/api/v4/user`))?.username ?? null);
       }
       const key = projectKey(project);
       const result = await projectEvents({

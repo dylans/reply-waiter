@@ -8,7 +8,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { claimLock, isMainModule, releaseLock } from './wake-engine/index.mjs';
 import { checkDirectory, proxyDir, proxyRequest, readSecret, responseSignature, signature } from './proxy-client.mjs';
-import { forward } from './proxy-providers.mjs';
+import { forward, originPolicy } from './proxy-providers.mjs';
 
 function installationSecret(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -30,6 +30,7 @@ function authenticated(secret, body, header, seen) {
 
 export async function listen(dir = proxyDir(), options) {
   const secret = installationSecret(dir);
+  const policy = originPolicy(dir);
   const portFile = path.join(dir, 'port');
   const lock = path.join(dir, 'daemon.lock');
   if (!claimLock(lock)) throw new Error('Proxy already running');
@@ -58,13 +59,16 @@ export async function listen(dir = proxyDir(), options) {
       const request = authenticated(secret, Buffer.concat(chunks).toString('utf8'), req.headers['x-reply-signature'], seen);
       if (!request) return finish(401);
       verified = req.headers['x-reply-signature'];
-      if (request.control === 'status') return finish(204);
+      if (request.control === 'status') {
+        if (!request.origins) return finish(204);
+        return finish(200, new Headers({ 'content-type': 'application/json' }), Buffer.from(JSON.stringify(policy().custom)));
+      }
       if (request.control === 'stop') {
         finish(204);
         server.close();
         return;
       }
-      const response = await forward(request, { ...options, dir });
+      const response = await forward(request, { ...options, policy });
       const data = Buffer.from(await response.arrayBuffer());
       finish(response.status, response.headers, data);
     } catch {
@@ -89,11 +93,16 @@ export async function listen(dir = proxyDir(), options) {
   return server;
 }
 
-const running = async () => {
+const proxyStatus = async () => {
   try {
-    return (await proxyRequest({ control: 'status' }, AbortSignal.timeout(800))).status === 204;
+    const response = await proxyRequest({ control: 'status', origins: true }, AbortSignal.timeout(800));
+    if (response.status === 204) return 'Credential proxy running.';
+    if (response.ok) {
+      const origins = await response.json();
+      return ['Credential proxy running.', ...origins.map(origin => 'Allowed custom origin: ' + origin)].join('\n');
+    }
   } catch {
-    return false;
+    return null;
   }
 };
 
@@ -101,7 +110,7 @@ export async function proxyCommand(args) {
   if (args.length !== 1 || !['status', 'stop', 'start'].includes(args[0]))
     throw new Error('usage: reply-waiter proxy start|stop|status');
   const [action] = args;
-  const active = await running();
+  const active = await proxyStatus();
   if (action === 'stop' && active) {
     const result = await proxyRequest({ control: 'stop' }, AbortSignal.timeout(3000));
     if (result.status !== 204) throw new Error('Could not stop the credential proxy.');
@@ -109,7 +118,7 @@ export async function proxyCommand(args) {
     if (fs.existsSync(path.join(proxyDir(), 'daemon.lock'))) throw new Error('Proxy is finishing a request. Check status again.');
     return 'Credential proxy stopped.';
   }
-  if (action !== 'start' || active) return 'Credential proxy ' + (active ? 'running.' : 'stopped.');
+  if (action !== 'start' || active) return active ?? 'Credential proxy stopped.';
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve'], {
     detached: true,
     stdio: 'ignore',
@@ -118,7 +127,7 @@ export async function proxyCommand(args) {
   child.unref();
   for (let i = 0; i < 100; i++) {
     await wait(40);
-    if (await running()) return 'Credential proxy running. Set REPLY_WAITER_PROXY=1 in the hook environment.';
+    if (await proxyStatus()) return 'Credential proxy running. Set REPLY_WAITER_PROXY=1 in the hook environment.';
     if (child.exitCode !== null) break;
   }
   throw new Error('Proxy did not start. Check the proxy directory permissions and local network access.');

@@ -270,7 +270,7 @@ const kubectlNotice = (watch, problem) => {
 };
 
 const setupNotice = (watch, problem) => {
-  const fix = problem.reason === 'no-account' ? '' : ` To fix it, ${credentialHelp[watch.provider]}.`;
+  const fix = ['no-account', 'invalid-host'].includes(problem.reason) ? '' : ` To fix it, ${credentialHelp[watch.provider]}.`;
   return `reply-waiter can't read ${providerNames[watch.provider]} deploys: ${problem.message}.${fix} This deploy won't wake the session; tell the person once, then carry on.`;
 };
 
