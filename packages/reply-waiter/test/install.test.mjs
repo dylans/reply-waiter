@@ -96,6 +96,41 @@ test("@dylans/reply-waiter's npm tarball carries the engine files, and @dylans/a
   assert.ok(!engineFiles.some(file => file.startsWith('test/')));
 });
 
+test('the packed package exposes the review thread and wake engine APIs', t => {
+  const cwd = tempDir('reply-waiter-api-');
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const pkg = path.join(cwd, 'node_modules', '@dylans', 'reply-waiter');
+  fs.mkdirSync(pkg, { recursive: true });
+  const [pack] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', cwd], {
+    cwd: repoDir, encoding: 'utf8',
+  }));
+  execFileSync('tar', ['-xzf', path.join(cwd, pack.filename), '-C', pkg, '--strip-components=1']);
+  fs.writeFileSync(path.join(cwd, 'consumer.mjs'), `
+    import assert from 'node:assert/strict';
+    import { readFileSync } from 'node:fs';
+    import { reviewThreadChanges } from '@dylans/reply-waiter/github-watcher.mjs';
+    import { isMainModule, writeJsonFile } from '@dylans/reply-waiter/wake-engine/index.mjs';
+
+    assert.equal(isMainModule(import.meta.url), true);
+    const result = reviewThreadChanges([
+      { id: 'new', isResolved: true },
+      { id: 'open', isResolved: false },
+      { id: 'closed', isResolved: true, path: 'src/index.mjs' },
+      { id: 'unchanged', isResolved: false },
+    ], { open: true, closed: false, unchanged: false, removed: true });
+    assert.deepEqual(result, {
+      changes: [
+        'a review thread on the pull request was unresolved',
+        'a review thread on src/index.mjs was resolved',
+      ],
+      next: { new: true, open: false, closed: true, unchanged: false },
+    });
+    writeJsonFile('threads.json', result.next);
+    assert.deepEqual(JSON.parse(readFileSync('threads.json', 'utf8')), result.next);
+  `);
+  execFileSync(process.execPath, ['consumer.mjs'], { cwd });
+});
+
 test('the npm bin is still called reply-waiter', () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(repoDir, 'package.json'), 'utf8')).bin, { 'reply-waiter': 'cli.mjs' });
 });

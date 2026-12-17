@@ -217,6 +217,10 @@ npm test
 
 `npm test` runs every test in both packages. They use fake APIs and no network.
 
+### Public API
+
+See the [supported ESM imports](packages/reply-waiter/README.md#public-api) for comparing GitHub review threads, checking the entry point and writing JSON.
+
 ### Adding a feature
 
 Work in `packages/reply-waiter`. [Review CI](packages/reply-waiter/review-ci.mjs) is an example of a feature shared by GitHub and GitLab.

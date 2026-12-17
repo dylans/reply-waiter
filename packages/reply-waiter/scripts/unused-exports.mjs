@@ -4,7 +4,7 @@ import { SourceTextModule, SyntheticModule } from 'node:vm';
 
 const root = path.resolve(process.argv[2] ?? path.join(import.meta.dirname, '..'));
 const modules = new Map();
-const consumers = new Set();
+const consumers = new Set(['github-watcher.mjs: reviewThreadChanges']);
 const symbol = (file, name) => path.relative(root, file) + ': ' + name;
 
 function recordImports(file, source) {

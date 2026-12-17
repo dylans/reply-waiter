@@ -970,6 +970,21 @@ Copying new hook files over old ones is enough. Each watcher that is still polli
 
 If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
 
+## Public API
+
+These ESM imports are supported from the installed package.
+
+```js
+import { reviewThreadChanges } from '@dylans/reply-waiter/github-watcher.mjs';
+import { isMainModule, writeJsonFile } from '@dylans/reply-waiter/wake-engine/index.mjs';
+
+const { changes, next } = reviewThreadChanges(threads, previous);
+```
+
+Pass an array of GitHub review threads with `id`, `isResolved` and an optional `path`. Start with `{}` for `previous` and pass back `next` on the next poll. It maps current thread IDs to their resolution state. `changes` lists messages in input order for known threads that changed state. New or removed threads produce no message.
+
+`isMainModule(import.meta.url)` returns whether Node started this file as the entry point. `writeJsonFile(file, value)` writes a JSON value to disk.
+
 ## The wake engine
 
 `wake-engine/` holds what every waiter here shares, as zero-dependency ES modules that import only each other and `node:` builtins: the process lock, per-session state files, a session's scope from its transcript, claims and hand-offs, the one-decider marker, the takeover timer, and the asyncRewake and `UserPromptSubmit` helpers. The hooks reach it by the relative path `./wake-engine/index.mjs`, so a folder with the hook files and the `wake-engine` folder runs with no `node_modules`. Its API is in [wake-engine/README.md](wake-engine/README.md).
@@ -983,7 +998,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) for the adapter, registry and packaging steps. To check the generated settings without writing files, run `node scripts/watcher-config.mjs --check` from `packages/reply-waiter`.
 
 - `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
-- `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The separately published wake engine has its own public API.
+- `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The check exempts the [public thread helper](#public-api). The separately published wake engine has its own public API.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
 

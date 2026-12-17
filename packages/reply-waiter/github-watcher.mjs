@@ -28,6 +28,7 @@ import { retryGuidance, watchJobs } from './review-cancellations.mjs';
 import { defaultClaimHours, othersClaims } from './review-claims.mjs';
 
 export { reviewTabNotifier };
+export { reviewThreadChanges } from './github-threads.mjs';
 
 export function readConfig(file = configPath('github'), profile = null) {
   const config = readJsonFile(file, {});
