@@ -281,16 +281,25 @@ for (const name of ['github', 'gitlab', 'sentry', 'granola', 'amadan', 'slack'])
     const f = fixture(t);
     f.setup(name);
     const script = name === 'amadan' ? 'reply-waiter.mjs' : name + '-watcher.mjs';
-    const [claude, codex] = await Promise.all([
-      f.run([script], { session_id: 'a', hook_event_name: 'Stop' }, {}, 1800),
-      f.stop({ REPLY_WAITER_CODEX_WAIT_SECONDS: '1.1' }),
-    ]);
-    assert.ok([2, -1].includes(claude.code), claude.stderr);
+    const pollClaude = () => f.run([script, '--once'], { session_id: 'a', hook_event_name: 'Stop' });
+    const [claude, codex] = await Promise.all([pollClaude(), f.queue()]);
+    assert.ok([0, 2].includes(claude.code), JSON.stringify(claude));
     assert.equal(codex.code, 0, codex.stderr);
-    const wakes = [claude.stderr, codex.stdout].filter(text => examples[name].test(text));
-    assert.equal(wakes.length, 1, JSON.stringify({ claude, codex }));
-    await f.queue();
-    assert.equal(f.queued().length, 0);
+    const wakes = claude.code === 2 ? [claude.stderr] : [];
+    if (fs.existsSync(f.file(name + '-pending-a.json'))) {
+      const pending = await pollClaude();
+      assert.equal(pending.code, 2, pending.stderr);
+      wakes.push(pending.stderr);
+    }
+    if (fs.existsSync(f.file(name + '-pending-c.json'))) {
+      assert.equal((await f.queue()).code, 0);
+    }
+    wakes.push(...f.queued().map(args => args[4]));
+    assert.equal(wakes.length, 1, JSON.stringify(wakes));
+    assert.match(wakes[0], examples[name]);
+    const delivered = f.queued().length;
+    assert.equal((await f.queue()).code, 0);
+    assert.equal(f.queued().length, delivered);
   });
 }
 

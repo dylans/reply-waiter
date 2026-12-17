@@ -47,7 +47,7 @@ export function wakeWatcher(message) {
 }
 
 export function schedulePoll(ms) {
-  if (!codexPoll) return false;
+  if (!codexPoll) return process.argv[2] === '--once';
   fs.writeSync(1, String(ms));
   return true;
 }
