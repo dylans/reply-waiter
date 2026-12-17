@@ -20,6 +20,7 @@
     "codex-reply-waiter.mjs",
     "codex-watchers.mjs",
     "github-watcher.mjs",
+    "github-quiet.mjs",
     "github-adapter.mjs",
     "github-tabs.mjs",
     "github-threads.mjs",

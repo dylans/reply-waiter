@@ -41,6 +41,7 @@ test('the packed CLI and documented manual installs run outside the workspace', 
     await t.test(tool + ' installs the CLI with routing, follow and command usage', () => {
       const cli = path.join(dir, 'cli.mjs');
       assert.match(run(cli, ['routing']), /^github\/review\s+/m);
+      assert.match(run(cli, ['quiet-report', '--since', '1h']), /sent: 0/);
       const follow = session => run(cli, ['follow', 'https://github.com/example/app/pull/42', '--session', session]);
       assert.match(follow('next'), /example\/app#42: .* -> next/);
       assert.equal(follow('owner'), 'example/app#42: next -> owner\n');

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { toolEffects } from './github-quiet.mjs';
 import { commandOf, stringsIn } from './hook-input.mjs';
 import {
   claimItem, expireClaims as expireEngineClaims, handOff, isLive, mailbox, readJsonFile, shareShape,
@@ -203,19 +204,24 @@ export function followPull(store, target, { session, agent, at }) {
   });
 }
 
-export function recordToolUse(input, { store, now, branchOf, repoOf }) {
+export function recordToolUse(input, { store, now, branchOf, repoOf, actor, git }) {
   const session = input.session_id ?? 'session';
   const cwd = input.cwd ?? process.cwd();
   const at = now();
   const branch = branchOf(cwd);
   const repo = repoOf(cwd);
+  const effects = toolEffects(input, { repo, branch, at, actor, git });
   return withFileLock(store.claimsFile, () => withFileLock(store.sessionsFile, () =>
-    recordActions(input, { store, session, at, repo, branch }),
+    recordActions(input, { store, session, at, repo, branch, effects }),
   ));
 }
 
-function recordActions(input, { store, session, at, repo, branch }) {
+function recordActions(input, { store, session, at, repo, branch, effects }) {
   let sessions = touchSession(store.sessions(), session, { at, repo, branch, agent });
+  const entry = sessions[session];
+  if (entry.effects || effects.length) {
+    entry.effects = [...(entry.effects ?? []), ...effects].filter(item => Date.parse(at) - item.at <= 300000).slice(-100);
+  }
   let claims = store.claims();
   const recorded = [];
   for (const action of toolActions(input)) {

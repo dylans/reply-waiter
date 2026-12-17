@@ -23,6 +23,15 @@
   "ignoreAuthors": [
     "dependabot[bot]"
   ],
+  "quiet": {
+    "selfCaused": true,
+    "mergeOnly": true,
+    "botComments": true,
+    "respectStance": true,
+    "digest": true,
+    "repeatCap": true
+  },
+  "reviewBots": [],
   "ignoreCommenters": [],
   "reviewRules": [],
   "openReviewTabs": false,

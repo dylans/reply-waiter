@@ -8,7 +8,7 @@ import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
 import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
-import { parsed, shellTools } from './hook-input.mjs';
+import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
 import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, sessionFor, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
@@ -20,6 +20,7 @@ import {
 } from './github-routing.mjs';
 import { approvalNotice, githubAdapter, login, needsApproval } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
+import { githubMessage, quietSettings, reviewStance, unchangedMerge } from './github-quiet.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { retryGuidance, watchJobs } from './review-cancellations.mjs';
@@ -36,6 +37,8 @@ export function readConfig(file = configPath('github'), profile = null) {
   return {
     repos,
     ...reviewSettings(config, defaults),
+    quiet: quietSettings(config.quiet),
+    reviewBots: Array.isArray(config.reviewBots) ? config.reviewBots.filter(name => typeof name === 'string') : [],
     readyReviewer: config.readyReviewer,
     readyReviewerCheck: config.readyReviewerCheck,
     readyReviewerGraceSeconds: config.readyReviewerGraceSeconds,
@@ -269,7 +272,7 @@ export function explainReview(target, { profile = readProfile(), config = readCo
   return `${repo}#${pull.number}@${pull.head.sha} ${action} (${timing}) — ${why}`;
 }
 
-function currentReview({ repo, pull, gh, me, handled, profile, config, now }) {
+function currentReview({ repo, pull, gh, me, handled, profile, config, now, request }) {
   if (!me || !pull?.head?.sha) throw new Error('Cannot read GitHub account or pull request head');
   const key = pullKey(repo, pull.number);
   const skip = why => ({ action: 'ignore', why });
@@ -280,8 +283,13 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now }) {
   if (handled[key] === pull.head.sha) return skip('already handled');
   if (activeBound(routingStore(stateDir()).bound(), now)[key]) return skip('bound to another watcher');
   const host = githubAdapter(gh, repo);
-  const previous = lastReview(host.reviews(pull.number), me);
-  if (previous === pull.head.sha) return skip('already reviewed');
+  const reviews = host.reviews(pull.number);
+  const previous = lastReview(reviews, me);
+  if (previous === pull.head.sha) {
+    const requested = request && pull.requested_reviewers?.some(user => user.login === me);
+    if (!requested || reviews.some(review => login(review) === me && review.commit_id === pull.head.sha &&
+      Date.parse(review.submitted_at) >= Date.parse(request))) return skip('already reviewed');
+  }
   const { decision, error } = reviewFor({ config, host, repo, pull, me, previous, commits: reviewFeatures(host, config).commits });
   const rule = config.reviewRules?.find(item => item.name === decision.rule);
   const why = error
@@ -309,7 +317,7 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
       me ??= gh('user')[0]?.login;
       const current = githubAdapter(gh, repo).request(pull.number, { fresh: true });
       if (pull.head.sha !== current?.head?.sha) return false;
-      const latest = currentReview({ repo, pull: current, config, profile, gh, me, handled, now });
+      const latest = currentReview({ repo, pull: current, config, profile, gh, me, handled, now, request: entry.request });
       if (latest.error) {
         reports.push(reportPolicyError(reporter, key, pull.head.sha, latest.error));
         entry.decision = { action: latest.action, rule: latest.rule, direct: latest.direct };
@@ -345,7 +353,6 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
   const holds = new Map();
   const firstRun = !state.started;
   const nextState = {
-    lastMessage: state.lastMessage ?? null,
     started: state.started ?? now(),
     feedbackSeen: { ...state.feedbackSeen },
     announcedHeads: { ...state.announcedHeads },
@@ -361,6 +368,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     ...(config.watchReady ? { readiness: { ...state.readiness } } : {}),
     threadsSeen: { ...state.threadsSeen },
     editsSeen: { ...state.editsSeen },
+    stances: {},
+    unchanged: {},
   };
   const closed = [];
   const openNow = new Set();
@@ -454,8 +463,17 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (checkRuns) await runFeature('cancellations', evidence, 'cancelled', { claimChecked: checkCI });
       if (skipQueue || hold?.held) continue;
       const released = hold?.released;
+      const priorMerge = state.unchanged?.[key];
+      let mergeOnly = priorMerge?.head === pull.head.sha && priorMerge.previous === lastReviewed;
+      if (mergeOnly) nextState.unchanged[key] = priorMerge;
+      const prior = state.stances?.[key];
+      const stance = config.quiet?.respectStance && candidate && reviewStance({
+        pull, me, host, reviews, prior, now: now(),
+        due: prior?.sha === pull.head.sha && !announcedRecently(key) && lastReviewed !== pull.head.sha,
+      });
+      if (stance) nextState.stances[key] = stance.state;
       if (released) delete nextState.announcedHeads[key];
-      const reason = released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
+      const reason = stance?.renewed ? 'review requested again' : released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
       if (!reason) continue;
       let diff;
       if (nextState.reviewInputs) {
@@ -464,7 +482,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           pull.requested_teams?.map(team => team.slug), lastReviewed];
         const fingerprint = createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
         nextState.reviewInputs[key] = fingerprint;
-        if (!released && state.reviewInputs?.[key] === fingerprint) {
+        if (!released && !stance?.renewed && state.reviewInputs?.[key] === fingerprint) {
           const ignored = state.reviewActions?.[key] === 'ignore';
           if (ignored && !hasCiRules) continue;
           if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) continue;
@@ -485,7 +503,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         nextState.reviewActions[key] = decision.action;
       }
       if (decision.action === 'ignore') continue;
-      const reminder = nextState.announcedHeads[key] === pull.head.sha && sameAction;
+      const reminder = !stance?.renewed && nextState.announcedHeads[key] === pull.head.sha && sameAction;
       const announce = !reminder || !announcedRecently(key);
       const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
       let claimedBy;
@@ -493,9 +511,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       await features.tabs?.({ notifyReview, repo, pull, recent, decision, now, claims });
       if (announce) {
         let described = reason;
-        if (lastReviewed && !released && !reminder) {
+        if (lastReviewed && !released && !reminder && !stance?.request) {
           try {
-            described = changes().reason;
+            const change = changes();
+            described = change.reason;
+            if (config.quiet?.mergeOnly && change.mergeOnly && unchangedMerge(host, pull, lastReviewed)) {
+              mergeOnly = true;
+              nextState.unchanged[key] = { head: pull.head.sha, previous: lastReviewed };
+            }
           } catch (error) {
             await reporter?.reportOnce(`compare:${key}@${pull.head.sha}`, error, { service: 'github' });
           }
@@ -511,6 +534,9 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
             repo,
             pull,
             ...(config.reviewRules?.length ? { decision } : {}),
+            ...(mergeOnly && { mergeOnly }),
+            ...(stance?.stance && { stance: true }),
+            ...(stance?.request && { request: stance.request }),
             reason: reminder ? `${reason}, still not reviewed` : described,
             ...(reviewers.length > 0 ? { claimedBy: reviewers } : {}),
           });
@@ -531,6 +557,13 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } },
         merged: Boolean(detail.merged_at),
       });
+    }
+  }
+  if (config.quiet) {
+    const observed = Date.parse(now());
+    for (const entry of [...feedback, ...toReview, ...attention, ...updates]) {
+      entry.viewer = me;
+      entry.observed = observed;
     }
   }
   return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.size ? { holds: [...holds.values()] } : {}) };
@@ -767,15 +800,31 @@ export function verifyClaim(gh, me, repo, number) {
 const runsAsScript = isMainModule(import.meta.url);
 const repoOfFolder = folders => cwd => sessionRepo(cwd) ?? folderRepo(cwd, folders);
 
+export function alertMessage(share, { store, config, session, now }) {
+  if (isEmptyShare(share)) return null;
+  return githubMessage(share, { store, config, session, now, summarize: offSummary, legacy: wakeMessage, pullUrl });
+}
+
+function toolLogin(input) {
+  if (!/\b(?:git\b.*\bpush|gh\s+(?:pr\s+(?:edit|review|comment)|run\s+rerun|api\b.*(?:-X|--method|-f|-F)))\b/.test(commandOf(input))) return;
+  try {
+    return execFileSync('gh', ['api', 'user', '--jq', '.login'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 if (runsAsScript && process.argv[2] === 'post') {
   if (!watches('github')) process.exit(0);
   const input = readHookInput();
   if (shellTools.test(input.tool_name ?? '')) {
+    const config = readConfig(configPath('github'), readProfile());
     recordToolUse(input, {
+      actor: config?.quiet.selfCaused ? toolLogin(input) : undefined,
       store: routingStore(stateDir()),
       now: () => new Date().toISOString(),
       branchOf: currentBranch,
-      repoOf: repoOfFolder(readConfig()?.folders ?? {}),
+      repoOf: repoOfFolder(config?.folders ?? {}),
     });
   }
   process.exit(0);
@@ -871,26 +920,43 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   const session = input.session_id ?? 'session';
   const store = routingStore(stateDir());
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), repo: slug, branch: currentBranch(cwd) }));
-  const waiting = mergeShares(githubRoutes(store, session, store.sessions(), Date.now()).take(), store.takeBatch(session) ?? emptyShare(), store.takePending(session) ?? emptyShare());
-  if (waiting.toReview.some(entry => entry.decision)) {
-    await refreshReviews(waiting, { config: found, profile, reporter });
-  }
-  if (!isEmptyShare(waiting)) {
-    wakeWatcher(wakeMessage(waiting, config));
+  const takeWaiting = () => mergeShares(
+    githubRoutes(store, session, store.sessions(), new Date().toISOString()).take(),
+    store.takeBatch(session) ?? emptyShare(),
+    store.takePending(session) ?? emptyShare(),
+  );
+  const messageFor = async (share, gh, me) => {
+    if (share.toReview.some(entry => entry.decision && entry.queuedAt)) {
+      await refreshReviews(share, { config: found, profile, gh, me, reporter });
+    }
+    const wake = alertMessage(share, { config, store, session });
+    const hint = profile && wake ? muteLine(share) : null;
+    return wake && hint ? `${wake}\n${hint}` : wake;
+  };
+  if (!config.quiet.digest) {
+    const message = await messageFor(takeWaiting());
+    if (message) wakeWatcher(message);
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
   fs.mkdirSync(stateDir(), { recursive: true });
   if (!claimLock(lock)) {
+    const pending = await messageFor(takeWaiting());
+    if (pending) wakeWatcher(pending);
     const own = path.join(stateDir(), `github-session-${repoKey(session)}.lock`);
     if (!claimLock(own)) {
       process.exit(0);
     }
     try {
-      const share = await waitForOwn({ store, session, giveUpAt: Date.now() + giveUpAfterMs });
-      if (share) {
-        releaseLock(own);
-        wakeWatcher(wakeMessage(share, config));
+      const giveUpAt = Date.now() + giveUpAfterMs;
+      while (Date.now() < giveUpAt) {
+        const share = await waitForOwn({ store, session, giveUpAt });
+        if (!share) break;
+        const message = await messageFor(share);
+        if (message) {
+          releaseLock(own);
+          wakeWatcher(message);
+        }
       }
     } finally {
       releaseLock(own);
@@ -898,30 +964,33 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     process.exit(0);
   }
   try {
-    const gh = makeGh(config);
-    const me = gh('user')[0]?.login;
     const diffCache = new Map();
     const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
     const giveUpAt = Date.now() + giveUpAfterMs;
-    while (me && Date.now() < giveUpAt) {
-      const result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache }).catch(error =>
-        reporter.reportOnce(`check:${error.message}`, error, { service: 'github' }).then(() => null),
-      );
+    let gh, me;
+    let initial = true;
+    while (Date.now() < giveUpAt) {
+      let result;
+      try {
+        gh ??= makeGh(config);
+        me ??= gh('user')[0]?.login;
+        if (me) result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
+      } catch (error) {
+        await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
+      }
+      let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
+      initial = false;
       if (result) {
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
-        if (own.toReview.some(entry => entry.decision && entry.queuedAt)) {
-          await refreshReviews(own, { config: found, profile, gh, me, reporter });
-        }
-        const wake = wakeMessage(own, config);
-        const hint = profile && wake ? muteLine(own) : null;
-        const message = wake && hint ? `${wake}\n${hint}` : wake;
-        const repeated = !own.feedback.length && message === result.state.lastMessage;
-        writeState({ ...result.state, lastMessage: message ?? result.state.lastMessage });
-        if (message && !repeated) {
-          releaseLock(lock);
-          wakeWatcher(message);
-        }
+        waiting = mergeShares(waiting, own);
       }
+      const message = await messageFor(waiting, gh, me);
+      if (result) writeState(result.state);
+      if (message) {
+        releaseLock(lock);
+        wakeWatcher(message);
+      }
+      if (!me) break;
       if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }
