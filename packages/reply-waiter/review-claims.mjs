@@ -1,3 +1,4 @@
+import { proxyCredential, providerFetch } from './proxy-client.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -183,6 +184,8 @@ function ghToken(user = null, run = execFileSync) {
 }
 
 export async function tokenFor(target, { env = process.env, ghUser = null, readKeychain, readGlab, readGh = ghToken } = {}) {
+  const proxied = proxyCredential(target.service, env, ghUser);
+  if (proxied) return proxied;
   const helpers = readKeychain && readGlab ? null : await import('./reply-waiter.mjs');
   const keychain = readKeychain ?? helpers.keychainSecret;
   const glab = readGlab ?? helpers.glabToken;
@@ -205,6 +208,7 @@ export async function runReview(args, { tokenOf = tokenFor, fetchImpl = fetch, n
   if (!token) {
     throw new Error(`No ${target.service === 'github' ? 'GitHub' : 'GitLab'} token: sign in with ${target.service === 'github' ? '`gh auth login`' : '`glab auth login`'} or set ${target.service === 'github' ? 'GITHUB_TOKEN' : 'GITLAB_TOKEN'}`);
   }
+  if (target.service === 'github') fetchImpl = providerFetch(token, fetchImpl);
   if (action === 'claim') {
     return claimReview(target, { token, fetchImpl });
   }

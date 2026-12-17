@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyCredential, providerFetch, proxyEnabled } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -338,7 +339,7 @@ const linearNode = node => ({
 
 export async function linearReplies(thread, apiKey, fetchImpl = fetch) {
   const fields = 'id body createdAt user { name } botActor { name }';
-  const response = await fetchImpl(linearUrl, {
+  const response = await providerFetch(apiKey, fetchImpl)(linearUrl, {
     method: 'POST',
     headers: { authorization: apiKey, 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -467,7 +468,7 @@ export function gitlabEvents({ activity, seenDiscussions, ciSeen }) {
 }
 
 export async function figmaReplies(thread, token, fetchImpl = fetch) {
-  const response = await fetchImpl(`${figmaUrl}/${thread.fileKey}/comments`, {
+  const response = await providerFetch(token, fetchImpl)(`${figmaUrl}/${thread.fileKey}/comments`, {
     headers: { 'x-figma-token': token },
     signal: AbortSignal.timeout(30 * 1000),
   });
@@ -502,7 +503,7 @@ export async function slackReplies(thread, token, fetchImpl = fetch) {
     if (cursor) {
       query.set('cursor', cursor);
     }
-    const response = await fetchImpl(`https://slack.com/api/conversations.replies?${query}`, {
+    const response = await providerFetch(token, fetchImpl)(`https://slack.com/api/conversations.replies?${query}`, {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(30 * 1000),
     });
@@ -531,8 +532,8 @@ async function googleAccessToken(credential, fetchImpl = fetch) {
 }
 
 const googleGet = async (url, credential, fetchImpl) => {
-  const token = await googleAccessToken(credential, fetchImpl);
-  const response = await fetchImpl(url, {
+  const token = credential?.provider ? undefined : await googleAccessToken(credential, fetchImpl);
+  const response = await providerFetch(credential, fetchImpl)(url, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30 * 1000),
   });
@@ -593,7 +594,7 @@ export async function notionReplies(thread, token, fetchImpl = fetch) {
     if (cursor) {
       query.set('start_cursor', cursor);
     }
-    const response = await fetchImpl(`${notionUrl}?${query}`, {
+    const response = await providerFetch(token, fetchImpl)(`${notionUrl}?${query}`, {
       headers: {
         authorization: `Bearer ${token}`,
         'notion-version': notionVersion,
@@ -743,6 +744,7 @@ export function wakeTargets(thread) {
 }
 
 export function accessToken(wakeUrl, run = execFileSync) {
+  if (proxyEnabled()) return null;
   try {
     const token = run('cloudflared', ['access', 'token', `-app=${wakeUrl}`], {
       encoding: 'utf8',
@@ -899,6 +901,7 @@ const credentialSource = {
 };
 
 export function keychainSecret(service, run = execFileSync) {
+  if (proxyEnabled()) return;
   try {
     return run('security', ['find-generic-password', '-s', service, '-w'], {
       encoding: 'utf8',
@@ -910,6 +913,7 @@ export function keychainSecret(service, run = execFileSync) {
 }
 
 export function glabToken(host = 'gitlab.com', run = execFileSync) {
+  if (proxyEnabled()) return;
   try {
     return run('glab', ['config', 'get', 'token', '--host', host], {
       encoding: 'utf8',
@@ -926,6 +930,7 @@ export function serviceCredential(
   readKeychain = keychainSecret,
   readGlab = glabToken,
 ) {
+  if (proxyEnabled(env) && service !== 'amadan') return proxyCredential(service, env);
   const source = credentialSource[service];
   if (source.read) {
     return source.read(env, readKeychain);
@@ -970,6 +975,7 @@ export function missingWakeSignInNotice(wakeUrl) {
 }
 
 export function missingKeyNotice(service) {
+  if (proxyEnabled() && service === 'discord') return 'Discord replies are unavailable in credential proxy mode.';
   return [
     `reply-waiter: replies to your ${serviceName[service]} comments won't wake this session.`,
     `${keyHelp[service]}, put it in your shell profile or Claude Code settings, and start a new session.`,
@@ -1236,7 +1242,7 @@ if (isMainModule(import.meta.url)) {
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const reportedNull = tags => error => reporter.report(error, tags).then(() => null);
   const input = readHookInput();
-  if (process.env.REPLY_WAITER_LOG) {
+  if (!proxyEnabled() && process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
@@ -1264,7 +1270,7 @@ if (isMainModule(import.meta.url)) {
     };
     if (!Array.isArray(watched.targets) || !watched.targets.length || !watched.targets.every(selected)) process.exit(0);
   }
-  const wakeAt = process.env.WAKE_URL?.replace(/\/+$/, '');
+  const wakeAt = !proxyEnabled() && process.env.WAKE_URL?.replace(/\/+$/, '');
   if (watched && wakeAt) {
     const token = accessToken(wakeAt);
     if (!token) {

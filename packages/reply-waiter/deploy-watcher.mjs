@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { proxyEnabled } from './proxy-client.mjs';
 import { rememberPush } from './watcher-ownership.mjs';
 import { registerSession } from './usage-routing.mjs';
 import { agent, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
@@ -70,6 +71,7 @@ export function deployCredential(provider, target = {}, { env = process.env, rea
   if (provider === 'gitlab') {
     return serviceCredential('gitlab', env, readKeychain, () => readGlab(hostnameOf(target.host ?? 'https://gitlab.com')));
   }
+  if (proxyEnabled(env) && (provider === 'railway' || credentialItems[provider])) return;
   if (provider === 'railway') {
     return railwayCredential(env, readKeychain);
   }
@@ -103,7 +105,7 @@ const credentialHelp = {
 };
 
 const missingCredentialNotice = provider =>
-  [
+  proxyEnabled() ? `reply-waiter: ${providerNames[provider]} requires a credential outside the proxy allowlist. Deploy alerts are unavailable in proxy mode.` : [
     `reply-waiter: ${providerNames[provider]} deploys won't wake this session.`,
     `To change that, ${credentialHelp[provider]}, then start a new session.`,
     'Tell the person this once, then carry on.',

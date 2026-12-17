@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { proxyCredential } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,7 +59,7 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
 }
 
 export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
-  env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
+  proxyCredential('gitlab', env) || env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
 
 function gitlabReader(token, fetchImpl) {
   const request = async (url, init) => {

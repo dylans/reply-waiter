@@ -123,9 +123,39 @@ All hook files are copied. Only the selected features get new entries. Credentia
 
 Rerun with another list to add providers. Shared commands gain the new names once. A full install stays enabled. If you customized the Codex tool matcher, add any new tool patterns to it yourself. The installer preserves custom matchers. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want.
 
+## Local credential proxy
+
+This optional macOS process signs in to services on behalf of the installed hooks. Leave `REPLY_WAITER_PROXY` unset for the existing direct connections. No token migration is needed if the services already use Keychain or the supported CLI sign-ins.
+
+1. Install or update each agent's hooks. Remove provider token variables from the environment that launches your agents and hooks. A process inherits exported variables before any hook code runs.
+2. Start one proxy for your login. Both agents use it.
+
+   ```bash
+   npx @dylans/reply-waiter@latest proxy start
+   npx @dylans/reply-waiter@latest proxy status
+   ```
+
+3. Set `REPLY_WAITER_PROXY=1` in the hook environment and restart the agent. A missing secret, stopped proxy or denied host fails the request. The hook never retries it with direct credentials.
+4. To switch back, unset the variable, restart the agent and run `npx @dylans/reply-waiter@latest proxy stop`. Restart the proxy after updating the hooks to load the new code.
+
+The same commands work with an installed CLI such as `node ~/.codex/hooks/cli.mjs proxy status`. For automatic startup at the next macOS login, add `--proxy-login` to **one** install command, such as `install --codex --proxy-login`. Preview it with `--dry-run`. The [LaunchAgent](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html) points to that hook directory. To prevent startup at later logins, remove `~/Library/LaunchAgents/com.reply-waiter.credential-proxy.plist`. A regular install leaves login items alone.
+
+### Services and limits
+
+- GitHub.com and GitLab.com support watches, claims and deployment reads. The proxy uses the [Keychain items](#tokens) below or the installed CLI sign-in. With `ghUser`, it asks [GitHub CLI for that account](https://cli.github.com/manual/gh_auth_token). A missing named account fails the request. The proxy looks for the CLIs on the system path and in the standard Homebrew locations.
+- Slack, Linear, Notion, Figma, Atlassian Cloud, Google, Microsoft and Granola use the existing Keychain items. The proxy refreshes Google and Microsoft access tokens. SharePoint and Atlassian site URLs must use their cloud domains.
+- Sentry and GlitchTip issue reads support `sentry.io` and `app.glitchtip.com` with the matching instance in `~/.config/reply-waiter/sentry.json`. Use a distinct instance name and the existing `reply-waiter-<instance>` Keychain item. Hook error reports support hosted Sentry ingestion with `reply-waiter-sentry-dsn`.
+- Self-hosted destinations, Discord and deployment providers requiring other tokens are unavailable in proxy mode. Use direct mode if you need them. Thread and issue watchers poll instead of using a custom Wake server. Amadan continues to use its own CLI sign-in.
+
+### Security limits
+
+The proxy listens on an ephemeral port on `127.0.0.1`. A random secret in `~/.config/reply-waiter/proxy/secret` (mode `0600`) authenticates requests and responses. The proxy rejects stale or repeated requests, checks each service's HTTPS host and operation, and refuses [redirects](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html). It drops caller authentication headers and returns status codes for provider errors. Raw hook input logging is disabled in proxy mode.
+
+Anyone who can read the local secret can request allowed operations. Keep other processes running under your account in mind. The proxy can use the access your tokens grant, including review claims and job retries. Give each token only the permissions you need.
+
 ## Tokens
 
-Read-only tokens suffice for watching. [Automatic job retries](#retry-jobs-automatically) require write access. Keep tokens in macOS Keychain. The hook reads Keychain when the environment has no value.
+Read-only tokens suffice for watching. [Automatic job retries](#retry-jobs-automatically) require write access. Keep tokens in macOS Keychain. In direct mode, the hook reads Keychain when the environment has no value. In [proxy mode](#local-credential-proxy), the proxy ignores environment overrides.
 
 | Service | Keychain item (`-s`) | Environment override | Where to make it |
 |---|---|---|---|
@@ -139,7 +169,7 @@ Read-only tokens suffice for watching. [Automatic job retries](#retry-jobs-autom
 | Discord | `reply-waiter-discord` | `DISCORD_BOT_TOKEN` | discord.com/developers/applications → your app → Bot → Reset Token, and turn on **Message Content Intent** on the same page. Invite the bot to the server with **View Channels** and **Read Message History**, and make sure it can see the channels and private threads the agent posts in. |
 | Microsoft Teams, Outlook and SharePoint | `reply-waiter-microsoft` | `MICROSOFT_REPLY_WAITER` | Your own Microsoft Entra app, signed in once with `node microsoft-sign-in.mjs`. See [Microsoft Teams, Outlook and SharePoint](#microsoft-teams-outlook-and-sharepoint). Many organizations need an admin to approve the app. |
 | Amadan | none | `AMADAN_HUB` picks the hub | Nothing extra: the hook runs the `amadan` CLI, which uses the agent's own sign-in (`amadan agent connect`) or yours (`amadan auth login`). See [Amadan](#amadan). |
-| GitHub | none | none | Not used yet. When GitHub threads are added, the hook will call `gh api` with your existing `gh auth login`, so no extra token is needed. |
+| GitHub | `reply-waiter-github` | `GITHUB_TOKEN` or `GH_TOKEN` for review claims | Use `gh auth login` for the watcher or configure the proxy. |
 
 Save a token by copying it, then running this in a terminal (it reads the clipboard and clears it, so the token never appears in shell history):
 

@@ -15,6 +15,10 @@ Claude Code and Codex share [watcher routing](packages/reply-waiter/README.md#wa
 - **Errors and deploys**: [GlitchTip and Sentry issues](packages/reply-waiter/README.md#glitchtip-and-sentry-errors-in-projects-you-work-on) and [deploy status](packages/reply-waiter/README.md#deploy-status-deploys-a-session-started)
 - **Meetings**: [Granola notes](packages/reply-waiter/README.md#granola-meeting-notes-that-match-your-filters)
 
+## Optional credential proxy
+
+On macOS, the [local proxy](packages/reply-waiter/README.md#local-credential-proxy) can read Keychain credentials and authenticate requests for both agents. It is off by default. Start it with `npx @dylans/reply-waiter@latest proxy start`, remove provider tokens from the agent environment, then set `REPLY_WAITER_PROXY=1` for the hooks. See the supported services and limits before enabling it.
+
 ## Claude Code quick start
 
 With Node 22 or later, run this in a terminal.

@@ -3,6 +3,7 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { proxyEnabled } from './proxy-client.mjs';
 import { recordUsage } from './usage-routing.mjs';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
 import { shellTools, argsOf } from './hook-input.mjs';
@@ -64,6 +65,7 @@ export function liveThreads(threads, now = Date.now()) {
 const fetchRepliesFor = (thread, credential, budget) => {
   if (!budget) return repliesFor(thread, credential);
   const limit = AbortSignal.timeout(Math.max(1, Math.floor(Math.min(8000, budget))));
+  if (credential?.provider) return repliesFor(thread, { ...credential, signal: limit });
   return repliesFor(thread, credential, (url, init = {}) =>
     fetch(url, { ...init, signal: init.signal ? AbortSignal.any([limit, init.signal]) : limit }),
   );
@@ -264,7 +266,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(0);
   }
   const input = readHookInput();
-  if (process.env.REPLY_WAITER_LOG) {
+  if (!proxyEnabled() && process.env.REPLY_WAITER_LOG) {
     fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
   }
   const sessionId = input.session_id ?? 'session';

@@ -1,3 +1,4 @@
+import { proxyEnabled, proxyGithub } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -233,7 +234,25 @@ export function makeKubectl(run = execFileSync) {
   };
 }
 
+function githubDeployRead(args) {
+  const gh = proxyGithub();
+  if (args[0] === 'api') return gh.page(args[1]);
+  const repo = args[args.indexOf('--repo') + 1];
+  if (args[0] === 'run') {
+    const sha = args[args.indexOf('--commit') + 1];
+    const runs = gh(`repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`);
+    return runs.flatMap(page => page.workflow_runs.map(run => ({ ...run, workflowName: run.name, url: run.html_url })));
+  }
+  const ref = args[2];
+  const pulls = /^\d+$/.test(ref) ? gh(`repos/${repo}/pulls/${ref}`)
+    : gh(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(repo.split('/')[0] + ':' + ref)}`);
+  const pull = pulls[0];
+  if (!pull) throw new Error('Cannot read pull request');
+  return { state: pull.merged_at ? 'MERGED' : pull.state.toUpperCase(), mergeCommit: { oid: pull.merge_commit_sha }, baseRefName: pull.base.ref };
+}
+
 export function makeGhJson(run = execFileSync) {
+  if (proxyEnabled()) return githubDeployRead;
   return args =>
     JSON.parse(
       run('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30 * 1000 }) || 'null',

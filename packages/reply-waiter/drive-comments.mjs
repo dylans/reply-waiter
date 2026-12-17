@@ -1,3 +1,4 @@
+import { providerFetch } from './proxy-client.mjs';
 import { argsOf, commandOf, parsed, visitAll } from './hook-input.mjs';
 
 export const driveScope = 'https://www.googleapis.com/auth/drive.readonly';
@@ -92,7 +93,7 @@ export { fromCommand as driveCommentFromCommand, fromTool as driveCommentFromToo
 const credentialOf = credential => parsed(credential) ?? {};
 
 export const driveSignInCurrent = credential =>
-  String(credentialOf(credential).scope ?? '')
+  credential?.provider === 'google' || String(credentialOf(credential).scope ?? '')
     .split(/\s+/)
     .includes(driveScope);
 
@@ -104,7 +105,7 @@ export function driveScopeNotice() {
   ].join('\n');
 }
 
-async function driveAccessToken(credential, fetchImpl) {
+export async function driveAccessToken(credential, fetchImpl) {
   const { client_id, client_secret, refresh_token } = credentialOf(credential);
   const response = await fetchImpl(tokenUrl, {
     method: 'POST',
@@ -134,9 +135,9 @@ const asReply = item => ({
 });
 
 export async function driveReplies(thread, credential, fetchImpl = fetch) {
-  const token = await driveAccessToken(credential, fetchImpl);
+  const token = credential?.provider ? undefined : await driveAccessToken(credential, fetchImpl);
   const query = new URLSearchParams({ includeDeleted: 'false', fields: commentFields });
-  const response = await fetchImpl(`${driveApi}/${encodeURIComponent(thread.fileId)}/comments/${encodeURIComponent(thread.threadId)}?${query}`, {
+  const response = await providerFetch(credential, fetchImpl)(`${driveApi}/${encodeURIComponent(thread.fileId)}/comments/${encodeURIComponent(thread.threadId)}?${query}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30 * 1000),
   });
