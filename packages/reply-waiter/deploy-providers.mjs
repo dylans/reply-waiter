@@ -1,4 +1,4 @@
-import { proxyEnabled, proxyGithub } from './proxy-client.mjs';
+import { configuredOrigin, proxyEnabled, proxyGithub } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -308,7 +308,13 @@ const jsonFrom = async (response, service) => {
   return response.json();
 };
 
-export const gitlabBase = target => `${(target.host ?? 'https://gitlab.com').replace(/\/+$/, '')}/api/v4/projects/${encodeURIComponent(target.repo)}`;
+export function gitlabBase(target) {
+  const host = target.host ?? 'https://gitlab.com';
+  const proxied = proxyEnabled();
+  const origin = proxied ? configuredOrigin(host, true) : host.replace(/\/+$/, '');
+  if (proxied && !origin) throw new SetupProblem('invalid-host', 'Invalid GitLab deploy host in deploy.json');
+  return `${origin}/api/v4/projects/${encodeURIComponent(target.repo)}`;
+}
 
 async function gitlabCheck(watch, { fetchImpl, credentialFor }) {
   const { target } = watch;

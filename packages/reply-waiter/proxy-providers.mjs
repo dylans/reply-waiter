@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
+import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { keychainItem, parseDsn, readJsonFile } from './wake-engine/index.mjs';
 import { microsoftAccessToken, sharepointScope } from './microsoft-graph.mjs';
 import { driveAccessToken } from './drive-comments.mjs';
-import { proxyDir } from './proxy-client.mjs';
+import { configuredOrigin, proxyDir } from './proxy-client.mjs';
 
 const origins = new Map(
   Object.entries({
@@ -27,8 +28,11 @@ const site = (provider, host) =>
   (provider === 'microsoft' && /^[a-z0-9-]+\.sharepoint\.com$/.test(host));
 
 function allowed(provider, url, method, body) {
-  if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash) return false;
-  if (!origins.get(provider)?.includes(url.hostname) && !site(provider, url.hostname)) return false;
+  if (url.username || url.password || url.hash) return false;
+  if (provider !== 'sentry' && provider !== 'gitlab') {
+    if (url.protocol !== 'https:' || url.port) return false;
+    if (!origins.get(provider)?.includes(url.hostname) && !site(provider, url.hostname)) return false;
+  }
   const route = url.pathname;
   if (method === 'GET' && body === undefined) {
     switch (provider) {
@@ -80,13 +84,66 @@ function allowed(provider, url, method, body) {
 
 const reserved = new Set([...origins.keys(), 'sentry-dsn', 'discord', 'vercel', 'netlify', 'render', 'fly', 'railway', 'cloudflare']);
 reserved.delete('sentry');
-function itemFor(provider, account, url, dir) {
+
+function originBindings([sentry, gitlab, deploy]) {
+  const instances = new Map();
+  const names = new Map();
+  for (const [name, instance] of Object.entries(sentry?.instances ?? {})) {
+    const key = name.toLowerCase();
+    if (!/^[a-z0-9_-]+$/.test(key) || reserved.has(key) || key.startsWith('github-')) continue;
+    if (names.has(key)) {
+      instances.delete(names.get(key));
+      continue;
+    }
+    names.set(key, name);
+    const origin = configuredOrigin(instance?.url);
+    if (origin) instances.set(name, origin);
+  }
+  const reports = new Set(instances.values());
+  const projects = Array.isArray(gitlab?.projects) ? gitlab.projects : [];
+  const targets = Array.isArray(deploy?.targets) ? deploy.targets.filter(t => t?.provider === 'gitlab') : [];
+  const hosts = new Set([...projects, ...targets].map(entry => configuredOrigin(entry?.host, true)).filter(Boolean));
+  const custom = new Set();
+  for (const [provider, urls] of [
+    ['sentry', reports],
+    ['gitlab', hosts],
+  ]) {
+    for (const url of urls) {
+      if (!origins.get(provider).some(host => 'https://' + host === url)) custom.add(url);
+    }
+  }
+  return { instances, reports, hosts, custom: [...custom].sort() };
+}
+
+export function originPolicy(dir) {
+  const files = ['sentry', 'gitlab', 'deploy'].map(name => path.join(dir, '..', name + '.json'));
+  let last, bindings;
+  const current = () => {
+    const stamp = files
+      .map(file => {
+        const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat && [stat.ino, stat.ctimeNs, stat.mtimeNs].join(':');
+      })
+      .join('|');
+    if (stamp !== last) {
+      bindings = originBindings(files.map(file => readJsonFile(file)));
+      last = stamp;
+    }
+    return bindings;
+  };
+  current();
+  return current;
+}
+
+function itemFor(provider, account, url, policy) {
   if (provider === 'sentry') {
-    if (typeof account !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(account) || reserved.has(account) || account.startsWith('github-'))
-      return;
-    const config = readJsonFile(path.join(dir, '..', 'sentry.json'), {});
-    if (config.instances?.[account]?.url?.replace(/\/+$/, '') !== url.origin) return;
+    if (policy().instances.get(account) !== url.origin) return;
     return 'reply-waiter-' + account;
+  }
+  if (provider === 'gitlab') {
+    if (url.origin === 'https://gitlab.com') return 'reply-waiter-gitlab';
+    if (!policy().hosts.has(url.origin)) return;
+    return 'reply-waiter-gitlab:' + url.origin;
   }
   if (provider === 'github' && account) {
     if (typeof account !== 'string' || !/^[a-z0-9-]+$/i.test(account)) return;
@@ -125,11 +182,12 @@ function authHeaders(provider, token) {
 }
 const outbound = (url, init, transport) => transport(url, { ...init, signal: AbortSignal.timeout(30000), redirect: 'error' });
 
-async function report(body, read, transport) {
+async function report(body, read, transport, policy) {
   const dsn = parseDsn(read('reply-waiter-sentry-dsn'));
   if (!dsn) return failure(503);
   const url = new URL(dsn.endpoint);
-  if (url.protocol !== 'https:' || url.port || !/^o\d+\.ingest(\.[a-z]+)?\.sentry\.io$/.test(url.hostname)) return failure(403);
+  const hosted = url.protocol === 'https:' && !url.port && /^o\d+\.ingest(\.[a-z]+)?\.sentry\.io$/.test(url.hostname);
+  if (!hosted && !policy().reports.has(url.origin)) return failure(403);
   const lines = body.split('\n');
   lines[0] = JSON.stringify({ ...JSON.parse(lines[0]), dsn: dsn.dsn });
   const response = await outbound(
@@ -149,12 +207,12 @@ async function report(body, read, transport) {
 
 export async function forward(
   { provider, account, url: address, method = 'GET', headers = {}, body },
-  { read = storedCredential, transport = fetch, dir = proxyDir() } = {}
+  { read = storedCredential, transport = fetch, dir = proxyDir(), policy = originPolicy(dir) } = {}
 ) {
-  if (provider === 'report') return report(body, read, transport);
+  if (provider === 'report') return report(body, read, transport, policy);
   const url = new URL(address);
   if (!allowed(provider, url, method, body)) return failure(403);
-  const item = itemFor(provider, account, url, dir);
+  const item = itemFor(provider, account, url, policy);
   if (!item) return failure(403);
   const credential = read(item, account);
   if (!credential) return failure(503);
