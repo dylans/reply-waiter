@@ -288,11 +288,11 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
       fs.copyFileSync(path.join(from, file), path.join(dir, file));
     }
   });
-  const result = { dir, files, copied: !dryRun, settings };
+  const result = { dir, files, copied: !dryRun, settings, codex };
   if (only) {
     const target = configFile ?? path.join(home, ...(codex ? ['.codex', 'hooks.json'] : ['.claude', 'settings.json']));
     const selected = installSelected({ target, requested: JSON.parse(settings).hooks, dryRun, copy, profile, profileFile: profilePath(home) });
-    return { ...result, codex, ...selected };
+    return { ...result, ...selected };
   }
   if (!dryRun) copy();
   if (!codex) return result;
@@ -311,6 +311,11 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
 
 function installReport({ dir, files, copied, settings, target, created, codex, changed, profile, profileFile, profileChanged }) {
   const lines = [`${copied ? 'Copied' : 'Would copy'} to ${dir}:`, ...files.map(file => `  ${file}`), ''];
+  if (codex) {
+    const mode = process.env.REPLY_WAITER_CODEX_MODE;
+    if (mode) lines.push('Kept REPLY_WAITER_CODEX_MODE=' + (['queue', 'stop', 'block'].includes(mode) ? mode : 'an explicit value') + '.');
+    else lines.push('Codex now defaults to queue mode. To restore Stop mode, start Codex with REPLY_WAITER_CODEX_MODE=stop.');
+  }
   if (changed !== undefined) {
     if (profile) {
       const verb = profileChanged ? (copied ? 'Set' : 'Would set') : 'Kept';

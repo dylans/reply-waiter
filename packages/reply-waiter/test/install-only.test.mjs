@@ -30,7 +30,7 @@ const fixture = (t, codex) => {
   t.after(() => fs.rmSync(home, { force: true, recursive: true }));
   const dir = path.join(home, codex ? '.codex' : '.claude');
   const target = path.join(dir, codex ? 'hooks.json' : 'settings.json');
-  const env = { HOME: home, PATH: path.dirname(process.execPath), REPLY_WAITER_STATE_DIR: path.join(home, 'state') };
+  const env = { HOME: home, PATH: path.dirname(process.execPath), REPLY_WAITER_CODEX_MODE: 'stop', REPLY_WAITER_STATE_DIR: path.join(home, 'state') };
   const args = only => [...(codex ? ['--codex'] : []), '--only', only];
   const installArgs = (...args) => execFileSync(process.execPath, [cli, 'install', ...(codex ? ['--codex'] : []), ...args], { env, encoding: 'utf8' });
   const run = (only, ...extra) => installArgs('--only', only, ...extra);

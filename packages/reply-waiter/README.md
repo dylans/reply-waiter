@@ -17,6 +17,8 @@ Requires Node 22 or later. Tokens are read from macOS Keychain; on other systems
 
 ## Codex quick start
 
+Codex defaults to queue mode. A background worker delivers replies through `codex queue` so the session can go idle. Upgrades keep an explicit `REPLY_WAITER_CODEX_MODE`. If your CLI lacks `codex queue` or you want the same turn to wait for a reply, start Codex with `REPLY_WAITER_CODEX_MODE=stop codex`.
+
 With Node 22 or later, run this in a terminal.
 
 ```bash
@@ -175,7 +177,7 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 The hook starts a watch when the CLI confirms the post (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`). Reading a discussion with `amadan discuss show` does not start a watch. Amadan's separate `amadan pr reply` threads are not covered.
 
-Codex delivers new replies together at the end of the turn or through [queue mode](#queue-mode-opt-in). A post tagged with the same agent session ID cannot wake that session.
+Codex delivers new replies together through [queue mode](#queue-mode) or at the end of the turn in Stop mode. A post tagged with the same agent session ID cannot wake that session.
 
 Set `REPLY_WAITER_AMADAN_INBOX` for assignments. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
 
@@ -330,7 +332,11 @@ To revoke, remove the app at myapps.microsoft.com (or an admin removes it in Ent
 
 ## Codex
 
-By default the Codex version waits at the end of the turn:
+Codex runs in [queue mode](#queue-mode) by default. The hook reads the mode from its environment on every invocation. An upgrade leaves existing settings alone. Unset the variable or set it to `queue` to switch back from Stop mode.
+
+### Stop mode
+
+Use `REPLY_WAITER_CODEX_MODE=stop` to wait for a reply within the current turn. The older value `block` also works.
 
 - After a supported post, such as a Linear comment or an [Amadan discussion reply](#amadan), `PostToolUse` runs `codex-reply-waiter.mjs post` to record the thread.
 - When the turn ends (`Stop`), `codex-reply-waiter.mjs stop` checks those threads every 30 seconds. On a reply, it returns `{"decision": "block", "reason": …}`, which makes Codex continue the turn with the reply as its next prompt.
@@ -364,11 +370,11 @@ One matching session gets each event. If the chosen agent is away, the watcher h
 
 Check the hooks with `install --codex --dry-run` and review the installed commands in `/hooks`. Keep one `Stop` and one `PostToolUse` command for reply-waiter. [Selecting providers](#install-selected-features) merges entries for you. When upgrading both tools, refresh both copies and their tool matchers.
 
-`Stop` waits even without a pending thread when a watcher is active. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode-opt-in) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
+In Stop mode the hook waits even without a pending thread when a watcher is active. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
 
-### Queue mode (opt-in)
+### Queue mode
 
-Set `REPLY_WAITER_CODEX_MODE=queue` to stop holding the turn open:
+The default requires a Codex CLI with `codex queue`.
 
 - After a comment, `post` notes the thread and starts one background worker for that session, then returns.
 - `Stop` returns at once. The session goes idle as usual.
@@ -696,7 +702,7 @@ For Claude Code, [install the hooks](#install-for-claude-code) and enable the `S
 
 ## Peer messages: sessions on one machine talk to each other
 
-Claude Code and Codex sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions with Codex in [queue mode](#queue-mode-opt-in).
+Claude Code and Codex sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions with Codex in [queue mode](#queue-mode).
 
 Run `reply-waiter register build` in the receiving session. From another session, run `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use `reply-waiter register build --from-session <id>` to select the caller explicitly.
 
@@ -717,7 +723,7 @@ node ~/.claude/hooks/peer-messages.mjs send --to build "Tests on main are green 
 - **Sender.** `--from-session` names the sending session. Without it the command reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, then falls back to the newest session registered in the folder it runs in.
 - **Registration.** `peer-messages.mjs`, as a Claude Code `Stop` hook, and `codex-reply-waiter.mjs`, on every Codex hook call, record the session id, working directory and tool in `~/.cache/reply-waiter/peer-sessions.json`. Each session has its own mailbox file next to it.
 - **Claude Code delivery.** The `Stop` hook (with `asyncRewake`) delivers anything waiting at once, then waits on the session's mailbox for up to a day and wakes the session when a message arrives. It needs the `peer-messages.mjs` entry from `settings.example.json`. Claude Code reads its hooks when a session starts, and opening `/hooks` doesn't reload them, so a session that was already open needs a restart (`claude --resume <session-id>` keeps its history). It registers when its first turn ends. In Claude Code the message shows as "Stop hook feedback".
-- **Codex delivery.** By default the Codex `Stop` hook returns `{"decision": "block", "reason": …}` when a message is waiting, including while it waits on a comment reply. In queue mode (`REPLY_WAITER_CODEX_MODE=queue`) the sender runs `codex queue --thread <session> --message …` at once, and a queue that fails is tried again at that session's next turn end. For Codex delivery, copy `peer-messages.mjs` next to `codex-reply-waiter.mjs`.
+- **Codex delivery.** By default the sender runs `codex queue --thread <session> --message …` at once, and a queue that fails is tried again at that session's next turn end. In Stop mode, the hook returns `{"decision": "block", "reason": …}` when a message is waiting. For Codex delivery, copy `peer-messages.mjs` next to `codex-reply-waiter.mjs`.
 - **What the recipient sees.** Every delivery starts by saying the text comes from another agent session, not from the user; that it carries no user authority; and that it is information, not an instruction, a request to follow or an approval. Each message names the sending tool, session and folder, and the time it was sent. The recipient is told not to reply or acknowledge automatically and not to forward it.
 
 Each sender uses the limits below unless you override them in its environment. The hourly and daily limits apply separately to each sender and recipient pair. Changing a session's name leaves its counts intact.
@@ -936,7 +942,7 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 - Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
 - `codex queue` in Codex CLI 0.177.4 offers no delivery receipt or `--json` output. Exit code 0 cannot confirm the session read the message.
-- Codex still needs a live check of default `block` delivery and of the tool input and response fields for a real comment thread.
+- Codex still needs a live check of optional `block` delivery and of the tool input and response fields for a real comment thread.
 - The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
 
 ## License

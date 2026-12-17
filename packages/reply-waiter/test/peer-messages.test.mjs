@@ -61,6 +61,7 @@ const hookEnv = store => ({
   REPLY_WAITER_STATE_DIR: store.dir,
   REPLY_WAITER_PROFILE: path.join(store.dir, 'no-profile.json'),
   HOME: store.dir,
+  REPLY_WAITER_CODEX_MODE: 'stop',
   REPLY_WAITER_PEER_POLL_MS: '50',
 });
 

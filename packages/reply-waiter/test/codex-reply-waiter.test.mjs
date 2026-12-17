@@ -123,6 +123,7 @@ const runHook = (event, input, stateDir, extraEnv = {}) =>
         env: {
           PATH: path.dirname(process.execPath),
           HOME: stateDir,
+          REPLY_WAITER_CODEX_MODE: 'stop',
           REPLY_WAITER_STATE_DIR: stateDir,
           LINEAR_API_KEY: '',
           ...extraEnv,
@@ -223,8 +224,10 @@ const recordingQueue = results => {
   };
 };
 
-test('queue mode is opt-in', () => {
-  assert.equal(queueMode({}), false);
+test('queue mode defaults on and respects explicit Stop settings', () => {
+  assert.equal(queueMode({}), true);
+  assert.equal(queueMode({ REPLY_WAITER_CODEX_MODE: 'stop' }), false);
+  assert.equal(queueMode({ REPLY_WAITER_CODEX_MODE: 'block' }), false);
   assert.equal(queueMode({ REPLY_WAITER_CODEX_MODE: 'queue' }), true);
 });
 

@@ -31,7 +31,7 @@ const fixture = t => {
     write('.config/reply-waiter/' + name + '.json', { ...settings, agents });
   };
   const env = {
-    HOME: home, PATH: home, REPLY_WAITER_STATE_DIR: home, REPLY_WAITER_CODEX_WAIT_SECONDS: '3',
+    HOME: home, PATH: home, REPLY_WAITER_STATE_DIR: home, REPLY_WAITER_CODEX_MODE: 'stop', REPLY_WAITER_CODEX_WAIT_SECONDS: '3',
     REPLY_WAITER_CODEX_BIN: file('codex'), GRANOLA_API_KEY: 'fixture', SLACK_TOKEN: 'fixture',
     REPLY_WAITER_ERRORS_TOKEN: 'fixture', GITLAB_TOKEN: 'fixture',
     NODE_OPTIONS: '--import=' + JSON.stringify(file('fetch.mjs')),
