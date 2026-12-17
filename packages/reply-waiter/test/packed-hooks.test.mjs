@@ -19,6 +19,8 @@ test('the packed CLI and documented manual installs run outside the workspace', 
     cwd: home, env: { ...env, ...extraEnv }, input: JSON.stringify(input), encoding: 'utf8', timeout: 10000, stdio: 'pipe',
   });
   const installed = path.join(home, 'installed hooks');
+  fs.mkdirSync(installed);
+  fs.writeFileSync(path.join(installed, 'cli.mjs'), "process.stderr.write('old CLI'); process.exitCode = 1;");
   run(path.join(source, 'cli.mjs'), ['install', '--dir', installed]);
   const profile = path.join(home, 'codex profile');
   run(path.join(source, 'cli.mjs'), ['install', '--codex'], {}, { CODEX_HOME: profile });
@@ -35,6 +37,16 @@ test('the packed CLI and documented manual installs run outside the workspace', 
   const claude = manual('claude');
   const codex = manual('codex');
   fs.renameSync(source, path.join(home, 'unpacked'));
+  for (const [tool, dir] of [['Claude', installed], ['Codex', path.join(profile, 'hooks')]]) {
+    await t.test(tool + ' installs the CLI with routing, follow and command usage', () => {
+      const cli = path.join(dir, 'cli.mjs');
+      assert.match(run(cli, ['routing']), /^github\/review\s+/m);
+      const follow = session => run(cli, ['follow', 'https://github.com/example/app/pull/42', '--session', session]);
+      assert.match(follow('next'), /example\/app#42: .* -> next/);
+      assert.equal(follow('owner'), 'example/app#42: next -> owner\n');
+      assert.throws(() => run(cli), { status: 1, stderr: /usage: reply-waiter routing\nusage: reply-waiter follow / });
+    });
+  }
   await t.test('installed watchers and Claude hook', () => {
     assert.match(run(path.join(installed, 'github-watcher.mjs'), ['digest']), /Nothing was switched off/);
     assert.equal(run(path.join(installed, 'gitlab-watcher.mjs')), '');

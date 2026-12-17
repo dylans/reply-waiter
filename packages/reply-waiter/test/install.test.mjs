@@ -101,7 +101,7 @@ test('the npm bin is still called reply-waiter', () => {
 });
 
 test('every hook file reaches the engine by the relative path ./wake-engine/index.mjs', () => {
-  for (const file of [...hookFiles, 'codex-reply-waiter.mjs', 'codex-watchers.mjs', 'cli.mjs']) {
+  for (const file of [...hookFiles, 'codex-reply-waiter.mjs', 'codex-watchers.mjs']) {
     const source = fs.readFileSync(path.join(repoDir, file), 'utf8');
     for (const [, specifier] of source.matchAll(/from\s+'([^']+)'/g)) {
       assert.ok(specifier.startsWith('node:') || /^\.\/[\w-]+\.mjs$/.test(specifier) || specifier === './wake-engine/index.mjs', `${file} imports ${specifier}`);

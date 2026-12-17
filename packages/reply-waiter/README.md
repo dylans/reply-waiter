@@ -341,6 +341,8 @@ By default the Codex version waits at the end of the turn:
 
 Run `npx @dylans/reply-waiter@latest routing` to see the selected agent, reason and live sessions for each provider and kind of work. Use the same state directory for both tools. They share poll locks, cursors, claims and mailboxes.
 
+You can also run `routing` and [`follow`](#moving-a-pr-or-mr) with the installed CLI. Use `node ~/.claude/hooks/cli.mjs routing` for Claude Code or `node ~/.codex/hooks/cli.mjs routing` for Codex. If you installed to a custom directory, use the path to its `cli.mjs`. Rerun the package installer to update an older copy.
+
 1. The session that opened a PR or MR, pushed a watched branch, started a deploy or posted to a thread gets its updates. A push can transfer a branch to another session of the same tool. A different tool can take over after the owner has been idle for 24 hours.
 2. For unowned work, a watcher's explicit `agents` list wins. Use `["codex"]` or `["claude"]` to pin it, `["claude", "codex"]` to let either tool handle it, or `[]` to pause. Omit the key for automatic routing.
 3. Otherwise the most recent action of the same kind for that provider wins for 14 days. For example, approving a GitHub PR from Codex routes the next GitHub review request to Codex. GitLab reviews keep their own history.
