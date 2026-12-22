@@ -422,7 +422,31 @@ test('same-second feedback survives restart, missing items, and overlapping comm
   comments.push(newer);
   const advanced = await poll(routes, review.state, 5);
   assert.deepEqual(advanced.feedback[0].items, [newer]);
-  assert.equal(advanced.state.feedbackSeen['acme/app#1'].ids.length, 1);
+  assert.equal(advanced.state.feedbackSeen['acme/app#1'].comments.ids.length, 1);
+});
+
+test('a review that lands after reviews are read but before a newer inline comment is still reported', async () => {
+  const inline = { id: 5, path: 'a.ts', user: { login: 'sam' }, created_at: '2026-12-08T10:00:30Z', body: 'Here' };
+  const late = { id: 6, user: { login: 'ana' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-08T10:00:20Z' };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1/comments': [inline], 'repos/acme/app/pulls/1/reviews': [] };
+  const first = await poll(routes, start, 1);
+  assert.deepEqual(first.feedback[0].items, [inline]);
+  routes['repos/acme/app/pulls/1/reviews'] = [late];
+  const second = await poll(routes, JSON.parse(JSON.stringify(first.state)), 2);
+  assert.deepEqual(second.feedback.flatMap(({ items }) => items), [late]);
+  assert.deepEqual((await poll(routes, second.state, 3)).feedback, []);
+});
+
+test('a saved cursor shared by every kind of feedback still applies to each kind', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const old = { id: 5, user: { login: 'sam' }, created_at: at, body: 'Seen' };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/issues/1/comments': [old] };
+  const saved = { ...start, feedbackSeen: { 'acme/app#1': { at, ids: ['comment:5'] } } };
+  const first = await poll(routes, saved, 1);
+  assert.deepEqual(first.feedback, []);
+  const review = { id: 6, user: { login: 'ana' }, state: 'APPROVED', submitted_at: at };
+  routes['repos/acme/app/pulls/1/reviews'] = [review];
+  assert.deepEqual((await poll(routes, first.state, 2)).feedback.flatMap(({ items }) => items), [review]);
 });
 
 test('a legacy timestamp silently baselines existing feedback and admits later ids in that second', async () => {

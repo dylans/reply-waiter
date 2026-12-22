@@ -10,3 +10,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - "All checks passed" on your own GitHub pull requests now needs every check to end as success, neutral or skipped, and every commit status to succeed. Failing commit statuses and startup failures are reported as failing checks.
 - GitLab reads each merge request's notes from the newest back to the last one it saw, so comments past the first 100 notes arrive.
 - One pull request or merge request that fails to load no longer hides the others. It keeps its place, catches up when it loads again, and is reported after three failures in a row.
+- GitHub feedback that lands while a poll is reading reviews and comments is no longer lost.

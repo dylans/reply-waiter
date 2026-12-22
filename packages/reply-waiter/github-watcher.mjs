@@ -148,6 +148,21 @@ function feedbackCursor(items, fresh, previous) {
   return { at, ids: [...ids] };
 }
 
+function readFeedback(host, number, { seen, start, me, ignore }) {
+  const feeds = { reviews: host.reviews(number), comments: host.comments(number), inline: host.reviewComments(number) };
+  const shared = typeof seen === 'string' || seen?.at ? seen : null;
+  const cursors = shared ? {} : { ...seen };
+  const fresh = [];
+  for (const [feed, items] of Object.entries(feeds)) {
+    const since = shared ?? seen?.[feed] ?? start;
+    const added = feedbackSince(items, { me, since, ignore });
+    if (added.length || typeof shared === 'string') cursors[feed] = feedbackCursor(items, added, since);
+    else if (shared) cursors[feed] = shared;
+    fresh.push(...added);
+  }
+  return { ...feeds, cursors, fresh: fresh.sort((a, b) => timeOf(a).localeCompare(timeOf(b))) };
+}
+
 const headlineLimit = 100;
 
 export function headlineOf(body) {
@@ -419,6 +434,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
   const hasCiRules = config.reviewRules?.some(rule => rule.when.ci);
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
+  const feedbackOn = (host, number, key) =>
+    readFeedback(host, number, { seen: nextState.feedbackSeen[key], start: lookbackStart, me, ignore: config.ignoreCommenters });
   const savedPoint = (valueOf, key) => {
     const values = Object.keys(nextState).filter(field => field !== 'started' && field !== 'unread').map(field => [field, valueOf(field)]);
     const lists = [feedback, toReview, attention, updates, readinessDigest].map(list => [list, list.length]);
@@ -463,14 +480,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (features.cancellations && !pull.draft) await runFeature('cancellations', host.reviewEvidence(pull, [], me), 'cancelled');
         keepSoFar();
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
-        const since = nextState.feedbackSeen[key] ?? lookbackStart;
-        const reviews = host.reviews(pull.number);
-        const comments = host.comments(pull.number);
-        const items = [...reviews, ...host.reviewComments(pull.number), ...comments];
-        const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
-        if (fresh.length || typeof state.feedbackSeen?.[key] === 'string') {
-          nextState.feedbackSeen[key] = feedbackCursor(items, fresh, since);
-        }
+        const { reviews, comments, fresh, cursors } = feedbackOn(host, pull.number, key);
+        if (Object.keys(cursors).length) nextState.feedbackSeen[key] = cursors;
         if (fresh.length) feedback.push({ repo, pull, items: fresh });
         const { events } = await runFeature('timeline', { since: nextState.eventsSeen[key] ?? lookbackStart, headlineOf });
         if (!pull.draft) {
