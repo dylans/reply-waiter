@@ -9,6 +9,7 @@ import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, co
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { retryGuidance } from './review-cancellations.mjs';
@@ -240,7 +241,7 @@ async function configuredRules(config, onError) {
   }
 }
 
-export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, rules }) {
+export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, onPoll = () => {}, rules }) {
   const all = [];
   const holds = [];
   const readinessDigest = [];
@@ -265,7 +266,9 @@ export async function check({ config, state = {}, now = new Date().toISOString()
       holds.push(...result.holds);
       readinessDigest.push(...result.readinessDigest);
       nextState[key] = result.state;
+      onPoll(project);
     } catch (error) {
+      onPoll(project, error);
       onError(error, project);
     }
   }
@@ -430,6 +433,7 @@ if (isMainModule(import.meta.url)) {
         now,
         rules,
         onError,
+        onPoll: (project, error) => recordPoll('gitlab', error, { target: projectKey(project) }),
       }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
       if (result) {
         recordOff(store.dir, result.holds, now);

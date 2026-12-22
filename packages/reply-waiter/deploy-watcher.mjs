@@ -10,6 +10,7 @@ import { registerSession } from './usage-routing.mjs';
 import { agent, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { commandOf, shellTools } from './hook-input.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
 import {
@@ -305,6 +306,7 @@ export async function pollWatches({ store, tools, now }) {
         continue;
       }
       const status = await checkDeploy(current, tools);
+      tools.onPoll?.(current);
       if (status.baseline) {
         store.saveWatch({ ...current, baseline: status.baseline });
         continue;
@@ -314,6 +316,7 @@ export async function pollWatches({ store, tools, now }) {
         events.push({ ...eventBase(current), outcome: status.state, detail: status.detail ?? null, url: status.url ?? null, environment: current.environment ?? status.environment ?? null, ref: refOf(current, status) });
       }
     } catch (error) {
+      tools.onPoll?.(current, error);
       if (error instanceof KubectlProblem) {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-${current.target.context ?? 'current'}-${error.reason}`, detail: kubectlNotice(current, error) });
@@ -520,6 +523,7 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
       cli: makeCli(),
       fetchImpl: fetch,
       credentialFor: rememberedCredentials(),
+      onPoll: (watch, error) => recordPoll('deploy', error, { target: watch.provider }),
       onError: (error, watch) => reporter.reportOnce(`${watch.provider}:${error.message}`, error, { service: watch.provider }),
     },
   });

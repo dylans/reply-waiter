@@ -15,6 +15,7 @@ import {
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordThreadPoll } from './watcher-health.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
@@ -941,7 +942,7 @@ export function serviceCredential(
 const atlassianKeyHelp =
   'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
 
-const keyHelp = {
+export const keyHelp = {
   linear:
     'No Linear key: set LINEAR_API_KEY or save a personal API key in Keychain as reply-waiter-linear',
   notion:
@@ -1075,6 +1076,7 @@ export async function runThreadHook({
   tool,
   accepts = () => true,
   onPollError = () => {},
+  onPoll = () => {},
 }) {
   const credential = remembered(credentialFor);
   const withHint = (message, entries) => {
@@ -1160,6 +1162,7 @@ export async function runThreadHook({
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
       const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
+      onPoll(watch.thread.service);
       if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
       let alreadyDelivered = false;
       const reply = firstReply(activity.replies, watch.thread, ids, item => {
@@ -1176,6 +1179,7 @@ export async function runThreadHook({
       if (alreadyDelivered && !outcome) return 'lost';
       return activity.terminal || alreadyDelivered ? { events: [], ...outcome, terminal: true } : outcome;
     } catch (error) {
+      onPoll(watch.thread.service, error);
       if (lostAccess(error)) {
         return 'lost';
       }
@@ -1347,6 +1351,7 @@ if (isMainModule(import.meta.url)) {
     profile: readProfile(),
     accepts,
     endOfTurn: input.hook_event_name === 'Stop',
+    onPoll: recordThreadPoll,
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {

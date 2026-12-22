@@ -63,6 +63,8 @@
     "amadan-assignments.mjs",
     "amadan-dependencies.mjs",
     "peer-messages.mjs",
+    "watcher-health.mjs",
+    "doctor.mjs",
     "*.example.json",
     "wake-engine/*.mjs",
     "wake-engine/README.md",
