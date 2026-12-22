@@ -416,7 +416,8 @@ async function checkProvider({ agent, provider, hooks, env, online, records, run
   }
   if (poll.state === 'stuck') add('warning', `process ${poll.pid} is running but hasn't finished a check on time`, `If the computer just woke, wait one check. Otherwise stop process ${poll.pid}, then finish a turn to start a new one.`);
   if (poll.state === 'stale') add('warning', 'no check has finished in the last day', 'Finish a turn in a folder this watcher covers, then run doctor again.');
-  const status = problems.some(({ level }) => level === 'broken') ? 'broken' : problems.length ? 'warning' : 'ok';
+  const unproven = provider !== 'peers' && poll.state === 'never polled' && !checks.some(check => check.online === 'accepted');
+  const status = problems.some(({ level }) => level === 'broken') ? 'broken' : problems.length ? 'warning' : unproven ? 'unchecked' : 'ok';
   const partial = services && watcher && hooks.absent.length ? (hooks.absent.includes('reply-waiter') ? 'watcher only' : 'thread replies only') : null;
   return {
     provider, status, ...(partial && { partial }), credentials: checks.map(({ fix, ...check }) => check),
@@ -509,6 +510,7 @@ export async function doctor({ from, files, codexFiles, expectedHooks, online = 
   const count = level => all.filter(problem => problem.level === level).length;
   return {
     version: packageVersion(from), ok: count('broken') === 0, broken: count('broken'), warnings: count('warning'), online,
+    unchecked: agents.flatMap(agent => agent.providers).filter(({ status }) => status === 'unchecked').length,
     stateDir: dir, agents, proxy, locks: { running: running.length, leftover, unattended }, problems,
   };
 }
@@ -522,7 +524,7 @@ function providerLines({ provider, status, partial, credentials = [], poll, prob
     if (source) facts.push(`${label ? `${label}: ` : ''}${source}${online ? ` (${online}${online === 'skipped' ? `: ${detail}` : ''})` : ''}`);
   }
   if (provider !== 'peers') facts.push(poll.lastSuccessAt ? `last good check ${age(ageOf(poll.lastSuccessAt, now))} ago` : 'never polled');
-  return [`  ${status.padEnd(8)} ${provider.padEnd(10)} ${facts.join(' · ')}`.trimEnd(), ...problemLines(problems)];
+  return [`  ${status.padEnd(9)} ${provider.padEnd(10)} ${facts.join(' · ')}`.trimEnd(), ...problemLines(problems)];
 }
 
 export function doctorText(report) {
@@ -549,6 +551,7 @@ export function doctorText(report) {
   if (leftover.length) lines.push(`Locks left by stopped processes: ${leftover.length}. Nothing to do; the next watcher takes them over.`);
   if (unattended) lines.push(`Threads with no process waiting: ${unattended}. The next session to finish a turn picks them up.`);
   lines.push(...problemLines(report.problems).map(line => line.slice(2)));
-  lines.push('', `${report.broken} broken, ${report.warnings} ${report.warnings === 1 ? 'warning' : 'warnings'}.`);
+  if (report.unchecked) lines.push(`Unchecked: ${report.unchecked}. Set up, but no check has been recorded yet. They record one the next time they run.`);
+  lines.push('', `${report.broken} broken, ${report.warnings} ${report.warnings === 1 ? 'warning' : 'warnings'}${report.unchecked ? `, ${report.unchecked} unchecked` : ''}.`);
   return lines.join('\n');
 }

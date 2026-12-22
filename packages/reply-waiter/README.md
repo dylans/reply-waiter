@@ -1004,14 +1004,15 @@ npx @dylans/reply-waiter@latest doctor
 
 | Result | Meaning |
 | --- | --- |
-| `ok` | The hooks are in place and a credential was found. A new install says `never polled` until its first check. |
+| `ok` | The hooks are in place, a credential was found and a check has worked. |
+| `unchecked` | It is set up, but no check has been recorded yet, so nothing proves it works. A new install shows this until its first check. |
 | `warning` | It still works, but something needs a look: an older hook file, a failed check or no check in the last day. |
 | `broken` | It can't wake you: a missing hook or file, a config file that doesn't parse, no credential, an expired or refused sign-in, or three failed checks in a row. |
 | `not set up` | A full install includes it, but it has no credential or config file yet. A provider you name with `--only` is `broken` until it has its credential. |
 
 - `--online` also tests the credentials with one read per service. It skips Figma, Atlassian and Microsoft, and, through the credential proxy, Notion and Google. Without this flag, doctor contacts only the local credential proxy and the sign-in commands on your machine.
 - `--json` prints the same report as JSON.
-- The exit code is 1 when something is broken. Warnings and providers you haven't installed or set up exit 0.
+- The exit code is 1 when something is broken. Warnings, unchecked providers and providers you haven't installed or set up exit 0.
 - Run it through `npx` to compare your installed files with the latest version. The installed copy, `node ~/.claude/hooks/cli.mjs doctor`, checks everything else.
 - Watchers check only while a session waits for you, so an old check is normal when no session is open.
 

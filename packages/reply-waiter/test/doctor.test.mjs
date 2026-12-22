@@ -90,7 +90,9 @@ for (const codex of [false, true]) {
     assert.equal(found.status, 0);
     assert.equal(found.provider('linear').credentials[0].source, 'environment variable LINEAR_API_KEY');
     assert.equal(found.provider('linear').poll.state, 'never polled');
-    assert.match(text({ LINEAR_API_KEY: secret }), /ok +linear +environment variable LINEAR_API_KEY · never polled/);
+    assert.equal(found.provider('linear').status, 'unchecked');
+    assert.match(text({ LINEAR_API_KEY: secret }), /unchecked +linear +environment variable LINEAR_API_KEY · never polled/);
+    assert.match(text({ LINEAR_API_KEY: secret }), /0 broken, 0 warnings, \d+ unchecked\./);
     assert.doesNotMatch(JSON.stringify(found.report) + text({ LINEAR_API_KEY: secret }), new RegExp(secret));
   });
 }
@@ -114,6 +116,7 @@ test('Claude settings supply its token and state directory', t => {
   assert.equal(status, 0);
   assert.equal(report.stateDir, other);
   assert.equal(provider('linear').poll.state, 'ok');
+  assert.equal(provider('linear').status, 'ok');
 });
 
 test('a config that does not parse is broken for the watcher that reads it', t => {
@@ -123,7 +126,7 @@ test('a config that does not parse is broken for the watcher that reads it', t =
   assert.equal(status, 1);
   assert.equal(texts(provider('github')), 'broken: ~/.config/reply-waiter/github.json is not valid JSON');
   config('github', { repos: ['octocat/hello'] });
-  assert.equal(run().provider('github').status, 'ok');
+  assert.equal(run().provider('github').status, 'unchecked');
   fs.writeFileSync(path.join(home, '.claude', 'settings.json'), '{');
   assert.match(texts(run().agent), /settings\.json is not valid JSON/);
 });
