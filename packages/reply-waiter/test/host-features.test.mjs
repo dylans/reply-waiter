@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { amadanActivity } from '../amadan-source.mjs';

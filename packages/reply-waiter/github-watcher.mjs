@@ -76,8 +76,9 @@ export async function watcherConfig(file, profile, reporter) {
   return config;
 }
 
-export function makeGh(config, run = execFileSync) {
-  if (proxyEnabled()) return proxyGithub(config.ghUser);
+export function makeGh(config, run) {
+  if (!run && proxyEnabled()) return proxyGithub(config.ghUser);
+  run ??= execFileSync;
   const env = { ...process.env };
   if (config.ghUser) {
     delete env.GH_TOKEN;

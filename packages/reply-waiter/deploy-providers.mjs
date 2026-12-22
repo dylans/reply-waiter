@@ -251,8 +251,9 @@ function githubDeployRead(args) {
   return { state: pull.merged_at ? 'MERGED' : pull.state.toUpperCase(), mergeCommit: { oid: pull.merge_commit_sha }, baseRefName: pull.base.ref };
 }
 
-export function makeGhJson(run = execFileSync) {
-  if (proxyEnabled()) return githubDeployRead;
+export function makeGhJson(run) {
+  if (!run && proxyEnabled()) return githubDeployRead;
+  run ??= execFileSync;
   return args =>
     JSON.parse(
       run('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30 * 1000 }) || 'null',

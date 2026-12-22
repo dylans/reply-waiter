@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -187,12 +188,12 @@ test('an installed hook process polls every supported provider without seeing pr
  assert.equal(reportingDsn(process.env,no),undefined);
  assert.equal(credential('discord'),undefined);
  assert.equal(deployCredential('vercel',{},{readKeychain:no}),undefined);
- const gh=makeGh({ghUser:'reviewer'},no);
+ const gh=makeGh({ghUser:'reviewer'});
  assert.equal(gh('user')[0].login,'reviewer');
  assert.deepEqual(gh('repos/org/app/pulls?state=open').map(p=>p.number),[1,2]);
  assert.equal(gh.graphql('query { viewer { login } }',{}).data.ok,true);
  gh.retryJob('repos/org/app/actions/jobs/7/rerun');
- assert.equal(makeGhJson(no)(['api','user']).login,'reviewer');
+ assert.equal(makeGhJson()(['api','user']).login,'reviewer');
  assert.equal(await runReview(['check','https://github.com/org/app/pull/1'],{fetchImpl:no}),'nobody else is reviewing');
  assert.equal(hostToken('gitlab.com',process.env,no,no).provider,'gitlab');
  assert.equal((await slackApi(slackToken(process.env,no),{},no)('auth.test')).ok,true);

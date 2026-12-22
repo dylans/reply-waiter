@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkDeploy } from '../deploy-providers.mjs';
