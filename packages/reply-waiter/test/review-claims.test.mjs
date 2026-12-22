@@ -101,6 +101,7 @@ test('GitHub claims are read from the pull request body, and only my 👀 is rel
   const reactions = [githubReaction(41, 'alex', 15), githubReaction(42, 'me', 3), githubReaction(43, 'me', 2)];
   const { fetchImpl, calls } = fakeFetch([
     ['GET', 'https://api.github.com/user', 200, { login: 'me' }],
+    ['GET', 'https://api.github.com/repos/acme/app/pulls/12', 200, { user: { login: 'ana' } }],
     ['GET', base, 200, pagedOnce(reactions)],
     ['DELETE', `${base}/`, 204],
   ]);
@@ -143,6 +144,7 @@ test('GitLab claims use the merge request award emoji, and only my 👀 is relea
     ['GET', 'https://gitlab.example.com/api/v4/user', 200, { username: 'me' }],
     ['GET', base, 200, pagedOnce(awards)],
     ['POST', base, 201, { id: 54 }],
+    ['GET', 'https://gitlab.example.com/api/v4/projects/acme%2Ftools%2Fapp/merge_requests/7', 200, { author: { username: 'ana' } }],
     ['DELETE', `${base}/`, 204],
   ]);
 
@@ -167,6 +169,7 @@ test('the review command checks, claims and releases, and explains a bad call', 
   const { fetchImpl } = fakeFetch([
     ['GET', 'https://api.github.com/user', 200, { login: 'me' }],
     ['GET', base, 200, pagedOnce([githubReaction(1, 'alex', 25)])],
+    ['GET', 'https://api.github.com/repos/acme/app/pulls/12', 200, { user: { login: 'ana' } }],
   ]);
   const options = { tokenOf: async () => 't', fetchImpl, now: () => now };
   assert.equal(await runReview(['check', 'https://github.com/acme/app/pull/12'], options), 'alex started reviewing 25 minutes ago');
@@ -174,6 +177,24 @@ test('the review command checks, claims and releases, and explains a bad call', 
   await assert.rejects(runReview(['look', 'https://github.com/acme/app/pull/12'], options), /usage: reply-waiter review/);
   await assert.rejects(runReview(['check', 'https://example.com/x'], options), /usage: reply-waiter review/);
   await assert.rejects(runReview(['claim', 'https://github.com/acme/app/pull/12'], { ...options, tokenOf: async () => undefined }), /No GitHub token/);
+});
+
+test("the review command leaves out the author's own 👀 on both hosts", async () => {
+  const github = fakeFetch([
+    ['GET', 'https://api.github.com/user', 200, { login: 'me' }],
+    ['GET', 'https://api.github.com/repos/acme/app/issues/12/reactions', 200, pagedOnce([githubReaction(1, 'alex', 25), githubReaction(2, 'ana', 5)])],
+    ['GET', 'https://api.github.com/repos/acme/app/pulls/12', 200, { user: { login: 'ana' } }],
+  ]);
+  const options = { tokenOf: async () => 't', now: () => now };
+  assert.equal(await runReview(['check', 'https://github.com/acme/app/pull/12'], { ...options, fetchImpl: github.fetchImpl }), 'alex started reviewing 25 minutes ago');
+
+  const base = 'https://gitlab.example.com/api/v4/projects/acme%2Fapp/merge_requests/7';
+  const gitlab = fakeFetch([
+    ['GET', 'https://gitlab.example.com/api/v4/user', 200, { username: 'me' }],
+    ['GET', `${base}/award_emoji`, 200, pagedOnce([gitlabAward(51, 'sam', 30)])],
+    ['GET', base, 200, { author: { username: 'sam' } }],
+  ]);
+  assert.equal(await runReview(['check', 'https://gitlab.example.com/acme/app/-/merge_requests/7'], { ...options, fetchImpl: gitlab.fetchImpl }), 'nobody else is reviewing');
 });
 
 test('tokens come from the GitHub account in the config, then the environment, Keychain and the CLI sign-in', async () => {

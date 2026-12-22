@@ -84,6 +84,7 @@ const githubClient = (target, token, fetchImpl) => {
   const base = `https://api.github.com/repos/${target.repo}/issues/${target.number}/reactions`;
   return {
     me: async () => (await send(fetchImpl, 'https://api.github.com/user', { headers })).login,
+    detail: () => send(fetchImpl, `https://api.github.com/repos/${target.repo}/pulls/${target.number}`, { headers }),
     eyes: async () => {
       const all = [];
       for (let page = 1; ; page += 1) {
@@ -102,9 +103,11 @@ const githubClient = (target, token, fetchImpl) => {
 const gitlabClient = (target, token, fetchImpl) => {
   const call = (url, init) => gitlabFetch(url, token, fetchImpl, init);
   const headers = {};
-  const base = `${target.host}/api/v4/projects/${encodeURIComponent(target.project)}/merge_requests/${target.iid}/award_emoji`;
+  const request = `${target.host}/api/v4/projects/${encodeURIComponent(target.project)}/merge_requests/${target.iid}`;
+  const base = `${request}/award_emoji`;
   return {
     me: async () => (await send(call, `${target.host}/api/v4/user`, { headers })).username,
+    detail: () => send(call, request, { headers }),
     eyes: async () => {
       const all = [];
       for (let page = 1; ; page += 1) {
@@ -123,10 +126,14 @@ const gitlabClient = (target, token, fetchImpl) => {
 const clientFor = (target, token, fetchImpl) =>
   (target.service === 'github' ? githubClient : gitlabClient)(target, token, fetchImpl);
 
-export async function readClaims(target, { token, fetchImpl = fetch, now = new Date().toISOString(), hours = defaultClaimHours, author = null }) {
+export async function readClaims(target, { token, fetchImpl = fetch, now = new Date().toISOString(), hours = defaultClaimHours }) {
   const client = clientFor(target, token, fetchImpl);
   const me = await client.me();
-  return { me, claims: othersClaims(await client.eyes(), { me, author, now, hours }) };
+  const claims = othersClaims(await client.eyes(), { me, now, hours });
+  if (claims.length === 0) return { me, claims };
+  const { user, author } = await client.detail();
+  const owner = user?.login ?? author?.username;
+  return { me, claims: claims.filter(({ login }) => login !== owner) };
 }
 
 export async function claimReview(target, { token, fetchImpl = fetch }) {
@@ -160,9 +167,7 @@ export async function releaseReview(target, { token, fetchImpl = fetch, remember
   const mine = (await client.eyes()).filter(eye => eye.login === me);
   let sha;
   if (mine.length && rememberAt) {
-    const detail = target.service === 'github'
-      ? await send(fetchImpl, `https://api.github.com/repos/${target.repo}/pulls/${target.number}`, {headers:{authorization:`Bearer ${token}`}})
-      : await send((url, init) => gitlabFetch(url, token, fetchImpl, init), `${target.host}/api/v4/projects/${encodeURIComponent(target.project)}/merge_requests/${target.iid}`, {headers:{}});
+    const detail = await client.detail();
     sha = detail.head?.sha ?? detail.sha;
   }
   for (const eye of mine) {
