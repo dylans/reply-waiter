@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects, failedPollsBeforeNotice, lastLine } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -19,7 +19,7 @@ import { gitlabAdapter, projectKey, projectOrigin, usernamesOf, after } from './
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { glabToken, keychainSecret } from './reply-waiter.mjs';
 import {
-  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
+  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, safeName, touchSession,
   unreadAfterMs,
 } from './wake-engine/index.mjs';
 
@@ -271,14 +271,13 @@ export async function check({ config, state = {}, now = new Date().toISOString()
   const readinessDigest = [];
   const nextState = { ...state };
   const logins = new Map();
+  const failures = new Map();
   rules ??= await configuredRules(config, onError);
   for (const project of config.projects) {
-    const token = tokenFor(project.host);
-    if (!token) {
-      continue;
-    }
-    const get = gitlabReader(token, fetchImpl);
     try {
+      const token = tokenFor(project.host);
+      if (!token) throw new Error(`no GitLab token for ${project.host}`);
+      const get = gitlabReader(token, fetchImpl);
       if (!logins.has(project.host)) {
         logins.set(project.host, (await get(`${projectOrigin(project)}/api/v4/user`))?.username ?? null);
       }
@@ -291,11 +290,17 @@ export async function check({ config, state = {}, now = new Date().toISOString()
       readinessDigest.push(...result.readinessDigest);
       nextState[key] = result.state;
     } catch (error) {
+      failures.set(projectKey(project), error);
       onError(error, project);
     }
   }
-  return { events: all, state: nextState, holds, readinessDigest };
+  return { events: all, state: nextState, holds, readinessDigest, failures };
 }
+
+const failureNotices = (dir, projects, failures, now) =>
+  projects.map(projectKey).map(key =>
+    failureNotice(path.join(dir, `gitlab-failing-${safeName(key)}.json`), failures.get(key), now, (since, reason) =>
+      `GitLab: every check of ${key} since ${since} has failed (${reason}). Its updates are not reaching this session. Read them on GitLab until the watcher recovers.`)).filter(Boolean);
 
 const kindFor = event => {
   if (event.kind === 'mergeReady') return 'green';
@@ -461,7 +466,10 @@ if (isMainModule(import.meta.url)) {
         recordOff(store.dir, result.holds, now);
         recordOff(store.dir, result.readinessDigest, now);
         store.saveState(result.state);
-        const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
+        const message = [
+          ...failureNotices(store.dir, config.projects, result.failures, now),
+          wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile),
+        ].filter(Boolean).join('\n');
         if (message) {
           releaseLock(lock);
           wakeWatcher(message);

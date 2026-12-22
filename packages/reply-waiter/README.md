@@ -857,6 +857,8 @@ Which session: each project names a `folder`. The newest live session working in
 
 See the [watcher settings](#github-and-gitlab-watcher-settings). Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defaults to `gitlab.com`. The token is `REPLY_WAITER_GITLAB_TOKEN` or `GITLAB_TOKEN`, else the Keychain item `reply-waiter-gitlab`, else the token `glab auth login` saved for that host. It needs `read_api`. Only merge requests, their notes and pipelines, and issues are read; nothing is written to GitLab.
 
+When three checks of a project in a row fail, or it has no token, the session is told once until a check succeeds. A single merge request that fails to load doesn't hold back the others.
+
 To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
 
 For Claude Code, [install the hooks](#install-for-claude-code) and enable the `Stop` entry for `gitlab-watcher.mjs` in `settings.example.json`.

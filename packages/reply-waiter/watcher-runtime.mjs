@@ -10,6 +10,18 @@ import { installGroups, providers } from './presets.mjs';
 export const giveUpAfterMs = 24 * 60 * 60 * 1000;
 export const failedPollsBeforeNotice = 3;
 export const lastLine = error => String(error.message).trim().split('\n').at(-1);
+
+export function failureNotice(file, error, now = new Date().toISOString(), describe) {
+  if (!error) {
+    fs.rmSync(file, { force: true });
+    return null;
+  }
+  const { since = now, count = 0, told = false } = readJsonFile(file, {});
+  const tell = !told && count + 1 >= failedPollsBeforeNotice;
+  writeJsonFile(file, { since, count: count + 1, told: told || tell });
+  return tell ? describe(since, lastLine(error)) : null;
+}
+
 export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
 export const configPath = (name, home = os.homedir()) =>
   process.env[`REPLY_WAITER_${name.toUpperCase()}_CONFIG`] ?? path.join(home, '.config', 'reply-waiter', `${name}.json`);

@@ -283,7 +283,7 @@ test('a profile can batch or switch off a kind', () => {
   assert.deepEqual(deliver({ events: [], config, store, session: 'web', profile, now: later }).map(item => item.kind), ['comment']);
 });
 
-test('check reads each host once for who I am, skips projects with no token and reports failures', async () => {
+test('check reads each host once for who I am, and reports refused projects and missing tokens', async () => {
   const urls = [];
   const fetchImpl = async (url, options) => {
     urls.push(url);
@@ -303,7 +303,7 @@ test('check reads each host once for who I am, skips projects with no token and 
     onError: (error, failed) => errors.push(`${failed.project}: ${error.message}`),
   });
   assert.equal(urls.filter(url => url.endsWith('/user')).length, 1);
-  assert.deepEqual(errors, ['acme/api: GitLab answered 404']);
+  assert.deepEqual(errors, ['acme/api: GitLab answered 404', 'acme/web: no GitLab token for gitlab.example.com']);
   assert.ok(result.state['gitlab.com/acme/web']);
   assert.deepEqual(result.events, []);
   assert.ok(!urls.some(url => url.includes('gitlab.example.com')));

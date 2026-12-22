@@ -15,3 +15,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - Reading or searching for something named "publish" no longer moves the pull requests it prints to that session.
 - `review check` leaves out the author's own 👀.
 - A queued review stays queued when GitHub cannot be read, instead of disappearing.
+- The GitLab watcher says so once when three checks of a project in a row fail, or when it has no token for it.

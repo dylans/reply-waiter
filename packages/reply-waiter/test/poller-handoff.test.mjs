@@ -20,7 +20,7 @@ const until = async (check, what) => {
   assert.fail(`timed out waiting for ${what}`);
 };
 
-function machine(t, name, config) {
+function machine(t, name, config, answer = 'Response.json([])', extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'));
   const log = path.join(dir, 'polls.log');
   const preload = path.join(dir, 'fast.mjs');
@@ -42,7 +42,7 @@ timers.setTimeout = ms => pause(Math.min(ms, 40));
 syncBuiltinESMExports();
 globalThis.fetch = async () => {
   fs.appendFileSync(${JSON.stringify(log)}, process.pid + '\\n');
-  return Response.json([]);
+  return ${answer};
 };
 `,
   );
@@ -61,6 +61,7 @@ globalThis.fetch = async () => {
         GITLAB_TOKEN: 'test',
         REPLY_WAITER_MAIN_TOKEN: 'test',
         GRANOLA_API_KEY: 'test',
+        ...extra,
       },
     });
     child.stdin.end(JSON.stringify({ session_id: session, cwd: dir }));
@@ -161,5 +162,24 @@ for (const [what, prepare] of [
     assert.match(first.text, /gh is missing or signed out/);
     assert.deepEqual(await ending(place.start('a')), { code: 0, text: '' });
     assert.equal(fs.existsSync(path.join(place.dir, 'github-watcher-acme-app.lock')), false);
+  });
+}
+
+for (const [what, answer, extra, reason] of [
+  ['is refused', "new Response('{}', { status: 403 })", {}, /GitLab answered 403/],
+  ['has no token', undefined, { GITLAB_TOKEN: '' }, /no GitLab token for gitlab\.com/],
+]) {
+  test(`gitlab: a project that ${what} three times in a row is reported once`, async t => {
+    const { dir, start } = machine(t, 'gitlab', configs.gitlab, answer, extra);
+    const { code, text } = await ending(start('a'));
+    assert.equal(code, 2, text);
+    assert.match(text, /^GitLab: every check of gitlab\.com\/acme\/app since \S+ has failed/);
+    assert.match(text, reason);
+    const [file] = fs.readdirSync(dir).filter(name => name.startsWith('gitlab-failing-'));
+    const count = () => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).count;
+    assert.equal(count(), 3);
+    const again = start('a');
+    await until(() => count() > 6, 'more failed checks');
+    assert.equal(again.exitCode, null);
   });
 }

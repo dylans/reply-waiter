@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending, failedPollsBeforeNotice, lastLine } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -290,18 +290,9 @@ const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedH
 const writeState = state => writeJsonFile(stateFile(), state);
 
 
-export function pollFailureNotice(file, error, now = new Date().toISOString()) {
-  if (!error) {
-    fs.rmSync(file, { force: true });
-    return null;
-  }
-  const { since = now, count = 0, told = false } = readJsonFile(file, {});
-  const tell = !told && count + 1 >= failedPollsBeforeNotice;
-  writeJsonFile(file, { since, count: count + 1, told: told || tell });
-  return tell
-    ? `GitHub: every check since ${since} has failed (${lastLine(error)}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
-    : null;
-}
+export const pollFailureNotice = (file, error, now) =>
+  failureNotice(file, error, now, (since, reason) =>
+    `GitHub: every check since ${since} has failed (${reason}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`);
 
 const signInFailed = error =>
   (error.code === 'ENOENT' && error.path === 'gh') || error.status === 4 || /HTTP 401|answered 401|no oauth token/i.test(error.message);
