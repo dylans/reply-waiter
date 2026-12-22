@@ -109,6 +109,7 @@ test('an installed hook process polls every supported provider without seeing pr
   const secret = randomBytes(26).toString('hex');
   const requested = [];
   const outgoing = [];
+  const pages = [];
   const failures = [];
   const { home, env } = await local(t, {
     read: item => {
@@ -146,10 +147,13 @@ test('an installed hook process polls every supported provider without seeing pr
         if (url.pathname === '/graphql') return Response.json({ data: { ok: true } });
         if (url.pathname.endsWith('/rerun')) return new Response(null, { status: 201 });
         if (url.pathname.endsWith('/reactions')) return Response.json([]);
+        if (url.pathname.endsWith('/pulls')) pages.push(url.pathname + url.search);
         if (url.pathname.endsWith('/pulls'))
           return url.searchParams.has('page')
             ? Response.json([{ number: 2 }])
-            : Response.json([{ number: 1 }], { headers: { link: '<' + address + '?page=2>; rel="next"' } });
+            : Response.json([{ number: 1 }], {
+                headers: { link: '<https://api.github.com/repositories/42/pulls?state=open&page=2>; rel="next"' },
+              });
       }
       if (url.host === 'gitlab.com' || url.host === 'sentry.io') return Response.json([]);
       if (url.host === 'api.linear.app')
@@ -185,7 +189,7 @@ test('an installed hook process polls every supported provider without seeing pr
  assert.equal(deployCredential('vercel',{},{readKeychain:no}),undefined);
  const gh=makeGh({ghUser:'reviewer'},no);
  assert.equal(gh('user')[0].login,'reviewer');
- assert.deepEqual(gh('repos/org/app/pulls').map(p=>p.number),[1,2]);
+ assert.deepEqual(gh('repos/org/app/pulls?state=open').map(p=>p.number),[1,2]);
  assert.equal(gh.graphql('query { viewer { login } }',{}).data.ok,true);
  gh.retryJob('repos/org/app/actions/jobs/7/rerun');
  assert.equal(makeGhJson(no)(['api','user']).login,'reviewer');
@@ -205,6 +209,7 @@ test('an installed hook process polls every supported provider without seeing pr
   const { stdout, stderr } = await run(process.execPath, ['--input-type=module', '-e', source], { cwd, env, timeout: 20000 });
   assert.equal((stdout + stderr).includes(secret), false);
   assert.deepEqual(failures, []);
+  assert.deepEqual(pages, ['/repos/org/app/pulls?state=open', '/repos/org/app/pulls?state=open&page=2']);
   for (const provider of [
     'github-reviewer',
     'github',
