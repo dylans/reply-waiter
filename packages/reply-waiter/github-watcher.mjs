@@ -14,6 +14,7 @@ import { githubDefaults as defaults } from './watcher-defaults.mjs';
 import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, sessionFor, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import {
   emptyShare, expireClaims, followPull, isEmptyShare, mergeShares, pullKey, recordToolUse,
   routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
@@ -998,6 +999,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         failure = error;
         await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
       }
+      recordPoll('github', failure ?? (result ? undefined : new Error('GitHub named no signed-in user')), { target: slug ?? 'all' });
       let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
       initial = false;
       if (result) {

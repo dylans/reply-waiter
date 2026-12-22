@@ -994,6 +994,30 @@ Pass an array of GitHub review threads with `id`, `isResolved` and an optional `
 
 Releases are cut with changesets and published by CI; see [Releasing](https://github.com/dylans/reply-waiter#releasing) in the repository's README.
 
+## Doctor: find out why nothing wakes you
+
+```
+npx @dylans/reply-waiter@latest doctor
+```
+
+`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem.
+
+| Result | Meaning |
+| --- | --- |
+| `ok` | The hooks are in place, a credential was found and a check has worked. |
+| `unchecked` | It is set up, but no check has been recorded yet, so nothing proves it works. A new install shows this until its first check. |
+| `warning` | It still works, but something needs a look: an older hook file, a failed check or no check in the last day. |
+| `broken` | It can't wake you: a missing hook or file, a config file that doesn't parse, no credential, an expired or refused sign-in, or three failed checks in a row. |
+| `not set up` | A full install includes it, but it has no credential or config file yet. A provider you name with `--only` is `broken` until it has its credential. |
+
+- `--online` also tests the credentials with one read per service. It skips Figma, Atlassian and Microsoft, and, through the credential proxy, Notion and Google. Without this flag, doctor contacts only the local credential proxy and the sign-in commands on your machine.
+- `--json` prints the same report as JSON.
+- The exit code is 1 when something is broken. Warnings, unchecked providers and providers you haven't installed or set up exit 0.
+- Run it through `npx` to compare your installed files with the latest version. The installed copy, `node ~/.claude/hooks/cli.mjs doctor`, checks everything else.
+- Watchers check only while a session waits for you, so an old check is normal when no session is open.
+
+Each watcher saves its last good check and last error in `health-*.json` in the state directory. Doctor ignores records older than a week.
+
 ## Checking it
 
 See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) for the adapter, registry and packaging steps. To check the generated settings without writing files, run `node scripts/watcher-config.mjs --check` from `packages/reply-waiter`.

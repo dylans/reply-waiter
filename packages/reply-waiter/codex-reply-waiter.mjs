@@ -11,6 +11,7 @@ import { threadStore, startWatch, letGo } from './thread-routing.mjs';
 import { hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordThreadPoll } from './watcher-health.mjs';
 import {
   firstReply, missingKeyNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
   threadCredential, wakeMessage,
@@ -80,6 +81,7 @@ export async function nextReply({
   pause = pauseFor,
   now = Date.now,
   onFetchError = () => {},
+  onPoll = () => {},
   interrupt = () => null,
   watchers = null,
 }) {
@@ -98,9 +100,11 @@ export async function nextReply({
     for (const thread of due ? watched : []) {
       if (now() >= deadline) return null;
       const replies = await fetchReplies(thread, credentialFor(thread.service, thread), watchers ? deadline - now() : null).catch(error => {
+        onPoll(thread.service, error);
         onFetchError(error, thread.service);
         return null;
       });
+      if (replies) onPoll(thread.service);
       const reply = replies && firstReply(replies, thread, agentCommentIds());
       if (reply) {
         return { thread, reply };
@@ -177,6 +181,7 @@ async function watch(sessionId, { peers, follows }) {
         deadline: Date.now() + workerPassMs,
         interrupt: () => peers && codexPeerStop({ session: sessionId, queue: true, polling: true }),
         onFetchError: reportFetchError,
+        onPoll: recordThreadPoll,
       });
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
         await pauseFor(pollMs);
@@ -243,6 +248,7 @@ async function onStop(sessionId, input, args) {
       agentCommentIds: () => readAgentComments(sessionId),
       deadline: Date.now() + waitSeconds * 1000,
       onFetchError: reportFetchError,
+      onPoll: recordThreadPoll,
       interrupt: () => peers && codexPeerStop({ session: sessionId, queue: false, polling: true }),
     });
   } finally {
