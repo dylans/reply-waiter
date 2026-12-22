@@ -8,8 +8,28 @@ const commandSegments = command =>
     .map(segment => segment.trim())
     .filter(Boolean);
 
+const redirect = /^([^<>"'\\]*?)&?(?:>>|>\||>&|<<<|<<|<&|<>|>|<)(.*)$/;
+
+function withoutRedirects(words) {
+  const kept = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const [, before, target] = redirect.exec(words[index]) ?? [];
+    if (before === undefined) {
+      kept.push(words[index]);
+      continue;
+    }
+    if (before && !/^\d+$/.test(before)) {
+      kept.push(before);
+    }
+    if (!target) {
+      index += 1;
+    }
+  }
+  return kept;
+}
+
 const wordsOf = segment =>
-  (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
+  withoutRedirects(segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
 
 const launchers = new Set(['npx', 'pnpx', 'bunx', 'sudo', 'env', 'command', 'exec', 'time']);
 
@@ -323,9 +343,110 @@ function wranglerCommand(words, { cwd, git, output, readText }) {
   return [];
 }
 
+const carlosEnvironment = segment =>
+  Object.fromEntries(
+    wordsOf(segment)
+      .map(word => /^(CARLOS_CONSOLE|CARLOS_DESTINATION)=([^$`]+)$/.exec(word))
+      .filter(Boolean)
+      .map(([, name, value]) => [name, value.replace(/^(["'])(.*)\1$/, '$2')]),
+  );
+
+const ansiColor = /\u001b\[[0-9;]*m/g;
+
+const carlosAnswer = line => {
+  if (!line.startsWith('{')) {
+    return null;
+  }
+  try {
+    const answer = JSON.parse(line);
+    return ['promoted', 'held', 'proposed'].includes(answer.result) ? answer : null;
+  } catch {
+    return null;
+  }
+};
+
+function carlosAnnouncements(output, flags) {
+  const found = new Map();
+  let shipped = {};
+  let latest = null;
+  const announce = ({ app, channel, ...fields }) => {
+    const key = JSON.stringify([app, channel]);
+    latest = { app, channel, ...found.get(key) };
+    for (const [name, value] of Object.entries(fields)) {
+      if (!latest.answered || fields.answered) {
+        latest[name] = value;
+      }
+    }
+    found.set(key, latest);
+  };
+  for (const line of output.replace(ansiColor, '').split('\n').map(text => text.trim())) {
+    const answer = carlosAnswer(line);
+    const ship = /^(?:already )?shipped (\S+) (\S+)/.exec(line);
+    const promoted = /^promoted (\S+) (\S+) -> (\S+)$/.exec(line);
+    const proposed = /promoting (\S+) to (\S+) is proposed and needs /.exec(line);
+    if (answer) {
+      const { app, build, channel, result, held_until: heldUntil = null } = answer;
+      announce({ app, channel, build, result, heldUntil, answered: true });
+    } else if (ship) {
+      shipped = { app: ship[1], build: ship[2] };
+    } else if (promoted) {
+      const [, app, build, channel] = promoted;
+      announce({ app, channel, build: shipped.app === app ? shipped.build : build, result: 'promoted' });
+    } else if (proposed) {
+      const [, build, channel] = proposed;
+      announce({ app: shipped.app ?? flags.app, channel, build: shipped.build ?? build, result: 'proposed' });
+    } else if (latest && / bake window (?:until about|applies)/.test(line)) {
+      announce({ ...latest, answered: undefined, result: 'held' });
+    } else if (latest && /^not watching the rollout\. Check on it|timed out waiting for /.test(line)) {
+      latest.unfinished = true;
+    } else if (latest && /^no instance follows |^not watching the rollout\. Open the site/.test(line)) {
+      latest.untracked = true;
+    }
+  }
+  return [...found.values()];
+}
+
+const carlosBuild = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+
+function carlosDeploy(segment, words, { output, directory }) {
+  if (words[1] !== 'deploy') {
+    return [];
+  }
+  const args = words.slice(2).map(word => word.replace(/^-(?=[a-z])/, '--'));
+  const flag = (...names) => {
+    const value = flagValue(args, names);
+    return value && !/[$`]/.test(value) ? value : null;
+  };
+  const flags = { app: flag('--app', '--a'), channel: flag('--channel', '--c') };
+  const returnsAtOnce = hasFlag(args, ['--no-wait']);
+  return carlosAnnouncements(output, flags)
+    .filter(deploy => !deploy.untracked && (deploy.result !== 'promoted' || deploy.unfinished || returnsAtOnce))
+    .filter(deploy => ['app', 'channel'].every(name => deploy[name] && (!flags[name] || flags[name] === deploy[name])))
+    .filter(deploy => carlosBuild.test(deploy.build ?? ''))
+    .map(({ app, channel, build, result, heldUntil = null }) => ({
+      type: 'carlos',
+      app,
+      channel,
+      build,
+      result,
+      heldUntil,
+      console: flag('--console'),
+      destination: flag('--destination', '--d'),
+      account: flag('--account'),
+      accountId: flag('--account-id'),
+      host: flag('--host'),
+      env: carlosEnvironment(segment),
+      cwd: directory,
+    }));
+}
+
 export function deployRequests(command, { cwd, git, output = '', readText = readTextFile }) {
+  let directory = cwd;
   return commandSegments(command).flatMap(segment => {
     const words = programWords(segment);
+    if (words[0] === 'cd' && /^[^-~$]/.test(words[1] ?? '')) {
+      directory = path.resolve(directory, words[1]);
+    }
     const context = { cwd, git, output, readText };
     if (words[0] === 'git' && words.includes('push')) {
       return gitPush(words, context);
@@ -362,6 +483,9 @@ export function deployRequests(command, { cwd, git, output = '', readText = read
     }
     if (words[0] === 'wrangler') {
       return wranglerCommand(words, context);
+    }
+    if (words[0] === 'carlos') {
+      return carlosDeploy(segment, words, { output, directory });
     }
     return [];
   });

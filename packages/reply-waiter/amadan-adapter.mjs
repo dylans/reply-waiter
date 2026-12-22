@@ -142,7 +142,12 @@ const branchState = async (thread, cli, previous, git) => {
       if (source === tip && into === name && (await ancestor(landed))) return { ...state, outcome: 'merged via squash' };
     }
   }
-  return current ? state : { ...state, outcome: 'closed or abandoned' };
+  if (current) return state;
+  const line = `Squashed from ${branch} into ${name}`;
+  const shared = await inspect(['merge-base', tip, base]);
+  const landed = shared && (await inspect(['log', '--format=%B', '--fixed-strings', '--grep=' + line, shared + '..' + base]));
+  const squashed = landed?.split('\n').some(text => text.trim().replace(/\.$/, '') === line);
+  return { ...state, outcome: squashed ? 'merged via squash' : 'closed or abandoned' };
 };
 
 export function amadanCredential(env = process.env, run = execFileSync) {
