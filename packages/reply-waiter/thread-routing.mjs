@@ -35,12 +35,27 @@ export function markSeen(store, session, now, accepts = () => true) {
   store.box.takeWhere('thread-pending', session, (_, entry) => !accepts(entry) || ageOf(entry.queuedAt, now) < 0);
 }
 
+export const carryPosition = (earlier, thread) => ({
+  ...thread,
+  since: earlier.since ?? earlier.postedAt,
+  ...(earlier.delivered ? { delivered: earlier.delivered } : {}),
+});
+
+export const withDelivered = (thread, ids) => ({ ...thread, delivered: [...new Set([...(thread.delivered ?? []), ...ids])] });
+
+export function markDelivered(store, watch, ids) {
+  watch.thread = withDelivered(watch.thread, ids);
+  store.json.writeJson('watch', watch.id, watch);
+}
+
 export function startWatch(store, { session, thread, now, agent, pid = process.pid, lifetimeMs = claimIdleMs }) {
   const id = waitId(session, thread);
   if (!store.locks.claimLock('wait', id, pid)) {
     return null;
   }
-  const watch = { id, session, thread, agent, startedAt: isoAt(now), giveUpAt: now + lifetimeMs };
+  const earlier = store.json.readJson('watch', id, null);
+  const carried = earlier?.giveUpAt > now ? carryPosition(earlier.thread, thread) : thread;
+  const watch = { id, session, thread: carried, agent, startedAt: isoAt(now), giveUpAt: now + lifetimeMs };
   store.json.writeJson('watch', id, watch);
   return watch;
 }
@@ -81,10 +96,16 @@ export function adoptWatches(store, { session, now, pid = process.pid, canPoll =
   return adopted;
 }
 
-const entryFor = ({ session, thread, reply, owner }) => ({ id: `${thread.service}:${thread.threadId}:${reply.id}:${session}`, thread, reply, owner });
+const entryFor = ({ session, thread, reply, owner, handovers = 0, firstQueuedAt }) => ({
+  id: `${thread.service}:${thread.threadId}:${reply.id}:${session}${handovers > 0 ? `:${handovers}` : ''}`,
+  thread,
+  reply,
+  owner,
+  ...(handovers > 0 ? { handovers, firstQueuedAt } : {}),
+});
 
-export function queueDelivery(store, { session, thread, reply, owner, now, field = 'replies' }) {
-  const entry = entryFor({ session, thread, reply, owner });
+export function queueDelivery(store, { session, now, field = 'replies', ...delivery }) {
+  const entry = entryFor({ session, ...delivery });
   store.box.add('thread-pending', session, { [field]: [entry] }, isoAt(now));
   return entry;
 }
@@ -112,7 +133,7 @@ export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfter
     decide: entry => claimDecision(store.markers, entry.id),
   });
   const all = [...taken.replies.map(entry => ({ entry, field: 'replies' })), ...taken.events.map(entry => ({ entry, field: 'events' }))];
-  const stale = all.filter(({ entry }) => ageOf(entry.queuedAt, now) > limitMs).map(({ entry }) => entry);
+  const stale = all.filter(({ entry }) => ageOf(entry.firstQueuedAt ?? entry.queuedAt, now) > limitMs).map(({ entry }) => entry);
   recordDigest(
     store.digestFile,
     stale.map(entry => ({
@@ -124,7 +145,11 @@ export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfter
   );
   const handed = all
     .filter(({ entry }) => !stale.includes(entry))
-    .map(({ entry, field }) => queueDelivery(store, { session, thread: entry.thread, reply: entry.reply, owner: entry.owner, now, field }));
+    .map(({ entry, field }) => queueDelivery(store, {
+      session, thread: entry.thread, reply: entry.reply, owner: entry.owner, now, field,
+      handovers: (entry.handovers ?? 0) + 1,
+      firstQueuedAt: entry.firstQueuedAt ?? entry.queuedAt,
+    }));
   return { handed, stale };
 }
 

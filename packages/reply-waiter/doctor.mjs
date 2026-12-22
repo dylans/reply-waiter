@@ -15,7 +15,7 @@ import { instanceToken, issuesUrl, readConfig as sentryConfig, tokenEnvName } fr
 import { readConfig as slackConfig, slackToken } from './slack-watcher.mjs';
 import { configPath, hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { pollRecords } from './watcher-health.mjs';
-import { ageOf, isRunning, readHolder, readJsonFile, scrub } from './wake-engine/index.mjs';
+import { ageOf, readHolder, readJsonFile, scrub, stillHolds } from './wake-engine/index.mjs';
 
 const dayMs = 24 * 60 * 60 * 1000;
 const keptMs = 7 * dayMs;
@@ -317,7 +317,7 @@ function lockFiles(dir) {
   return fs.readdirSync(dir, { recursive: true }).map(String)
     .filter(name => /\.(lock|pid)$/.test(name) || /\.lock\.takeover$/.test(name) || /worker-session\.json$/.test(name))
     .map(name => ({ name, pid: readHolder(path.join(dir, name)) }))
-    .map(({ name, pid }) => ({ name, pid: Number.isInteger(pid) && pid > 0 ? pid : null, running: pid > 0 && isRunning(pid) }));
+    .map(({ name, pid }) => ({ name, pid: Number.isInteger(pid) && pid > 0 ? pid : null, running: pid > 0 && stillHolds(path.join(dir, name), pid) }));
 }
 
 function lockReport(dir) {

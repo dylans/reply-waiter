@@ -1,5 +1,6 @@
 import { providerFetch } from './proxy-client.mjs';
 import { argsOf, commandOf, parsed, visitAll } from './hook-input.mjs';
+import { answerError } from './poll-failures.mjs';
 
 export const driveScope = 'https://www.googleapis.com/auth/drive.readonly';
 
@@ -114,7 +115,7 @@ export async function driveAccessToken(credential, fetchImpl) {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Google sign-in answered ${response.status}`);
+    throw await answerError('Google sign-in', response);
   }
   return (await response.json()).access_token;
 }
@@ -142,7 +143,7 @@ export async function driveReplies(thread, credential, fetchImpl = fetch) {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Google answered ${response.status}`);
+    throw await answerError('Google', response);
   }
   const comment = await response.json();
   return [comment, ...(comment.replies ?? [])].filter(item => !item.deleted).map(asReply);

@@ -141,11 +141,11 @@ test('resolving or reopening the comment wakes the session and says so, with or 
     replies: [{ id: 'AAAA5', createdTime: '2026-12-05T05:40:00.000Z', action: 'resolve', author: { displayName: 'Sam' } }],
   };
   const reply = firstReply(await driveReplies(thread, credential, google(resolved).fetchImpl), thread, ['AAAA1']);
-  assert.match(wakeMessage(thread, reply), /^Google Drive: Sam resolved your comment on .*:\nResolved without a note\./);
+  assert.match(wakeMessage(thread, reply), /^Google Drive: Sam resolved your comment on .*:\n> Resolved without a note\./);
 
   const reopened = { ...recordedComment, replies: [{ id: 'AAAA6', createdTime: '2026-12-05T05:50:00.000Z', action: 'reopen', content: 'Still off by one', author: { displayName: 'Alex' } }] };
   const again = firstReply(await driveReplies(thread, credential, google(reopened).fetchImpl), thread, ['AAAA1']);
-  assert.match(wakeMessage(thread, again), /Alex reopened your comment .*:\nStill off by one/);
+  assert.match(wakeMessage(thread, again), /Alex reopened your comment .*:\n> Still off by one/);
 });
 
 test('a token without Drive access fails the read as lost access', async () => {
@@ -217,7 +217,7 @@ test('a saved sign-in counts as current only when Google granted Drive access', 
 });
 
 test('the consent link adds read-only Drive, and the saved sign-in records what Google granted', () => {
-  const url = new URL(consentUrl({ client_id: 'id', client_secret: 's' }, 'http://127.0.0.1:5000'));
+  const url = new URL(consentUrl({ client_id: 'id', client_secret: 's' }, 'http://127.0.0.1:5000', { state: 's', challenge: 'c' }));
   assert.match(url.searchParams.get('scope'), /auth\/drive\.readonly/);
   assert.doesNotMatch(url.searchParams.get('scope'), /auth\/drive(\s|$)/);
   const saved = savedCredential({ client_id: 'id', client_secret: 's' }, { refresh_token: 'r', scope: `openid ${driveScope}`, access_token: 'never saved' });

@@ -51,12 +51,24 @@ export async function postWatchers(input, names) {
 }
 
 export function watcherPolls({ session_id: session, cwd }, names, queue = false) {
-  const active = new Map(enabled(names).map(name => [name, 0]));
+  const active = new Map();
+  const known = new Set();
+  const refresh = () => {
+    const sources = enabled(names);
+    for (const name of known) if (!sources.includes(name)) known.delete(name);
+    for (const name of sources) {
+      if (known.has(name)) continue;
+      known.add(name);
+      active.set(name, 0);
+    }
+  };
+  refresh();
   const budget = queue ? backgroundBudget : pollBudget;
   if (!session || !active.size) return null;
   const files = watcherFiles(session);
   const input = { session_id: session, cwd, hook_event_name: 'Stop' };
   const poll = async deadline => {
+    refresh();
     const messages = [];
     const due = [...active].filter(([, at]) => at <= Date.now()).map(([name]) => name);
     await Promise.all(due.map(async name => {
@@ -95,9 +107,8 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false)
 }
 
 export function startQueue(input, names) {
-  const sources = enabled(names);
-  if (!input.session_id || !sources.length) return;
-  spawn(process.execPath, [script, input.session_id, input.cwd ?? process.cwd(), ...sources], {
+  if (!input.session_id || !enabled(names).length) return;
+  spawn(process.execPath, [script, input.session_id, input.cwd ?? process.cwd(), ...(names ?? [])], {
     detached: true, stdio: 'ignore',
   }).unref();
 }

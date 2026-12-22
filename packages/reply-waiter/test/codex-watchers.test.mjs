@@ -237,6 +237,45 @@ test('queue Stop starts one watcher worker without holding the turn', async t =>
   }
 });
 
+test('a running Codex watcher picks up a source turned on later, and drops one turned off', async t => {
+  const f = fixture(t);
+  f.setup('deploy');
+  f.setup('granola');
+  const granola = f.file('.config/reply-waiter/granola.json');
+  fs.renameSync(granola, granola + '.later');
+  const result = await f.run(['--input-type=module', '-e', [
+    "import fs from 'node:fs';",
+    "import { watcherPolls } from './codex-watchers.mjs';",
+    "const workers = watcherPolls({ session_id: 'c', cwd: process.env.HOME }, [], true);",
+    "await workers.poll(Date.now() + 5000);",
+    `fs.renameSync(${JSON.stringify(granola + '.later')}, ${JSON.stringify(granola)});`,
+    "await workers.poll(Date.now() + 5000);",
+  ].join('\n')]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(f.queued().length, 2);
+  assert.match(f.queued()[0][4], examples.deploy);
+  assert.match(f.queued()[1][4], examples.granola);
+});
+
+test('the Codex watcher worker is started with the chosen sources, not just those already set up', async t => {
+  const f = fixture(t);
+  f.setup('deploy');
+  const granolaFile = f.file('.config/reply-waiter/granola.json');
+  assert.equal((await f.stop({ REPLY_WAITER_CODEX_MODE: 'queue' }, {})).stdout, '');
+  const lock = 'codex-wakes/c/worker-session.json';
+  const until = Date.now() + 30000;
+  try {
+    while (!f.queued().length && Date.now() < until) await pause(25);
+    assert.match(f.queued()[0][4], examples.deploy);
+    f.setup('granola');
+    assert.ok(fs.existsSync(granolaFile));
+    while (f.queued().length < 2 && Date.now() < until) await pause(50);
+    assert.match(f.queued()[1]?.[4] ?? '', examples.granola);
+  } finally {
+    if (fs.existsSync(f.file(lock))) process.kill(f.read(lock), 'SIGTERM');
+  }
+});
+
 test('Codex records opens and GitLab routes past a newer folder match to the owner', async t => {
   const f = fixture(t);
   f.setup('gitlab');

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { driveScope } from './drive-comments.mjs';
@@ -20,7 +21,12 @@ function clientFrom(file) {
   return { client_id: client.client_id, client_secret: client.client_secret };
 }
 
-export function consentUrl(client, redirectUri) {
+export function signInAttempt() {
+  const verifier = randomBytes(48).toString('base64url');
+  return { state: randomBytes(24).toString('base64url'), verifier, challenge: createHash('sha256').update(verifier).digest('base64url') };
+}
+
+export function consentUrl(client, redirectUri, { state, challenge }) {
   return `https://accounts.google.com/o/oauth2/v2/auth?${new URLSearchParams({
     client_id: client.client_id,
     redirect_uri: redirectUri,
@@ -28,6 +34,9 @@ export function consentUrl(client, redirectUri) {
     scope: scopes.join(' '),
     access_type: 'offline',
     prompt: 'consent',
+    state,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
   })}`;
 }
 
@@ -35,16 +44,20 @@ export const savedCredential = (client, { refresh_token, scope }) => ({ ...clien
 
 export const missingScopes = granted => scopes.filter(scope => !String(granted ?? '').split(/\s+/).includes(scope));
 
-const waitForCode = server =>
+export const waitForCode = (server, state) =>
   new Promise((resolve, reject) => {
     server.on('request', (request, response) => {
-      const url = new URL(request.url, 'http://127.0.0.1');
-      const code = url.searchParams.get('code');
+      const params = URL.parse(request.url, 'http://127.0.0.1')?.searchParams;
+      if (params?.get('state') !== state || !(params.has('code') || params.has('error'))) {
+        response.writeHead(404).end();
+        return;
+      }
+      const code = params.get('code');
       response.end(code ? 'Signed in. You can close this tab.' : 'Sign-in failed. Check the terminal.');
       if (code) {
         resolve(code);
       } else {
-        reject(new Error(url.searchParams.get('error') ?? 'no code in the redirect'));
+        reject(new Error(params.get('error') ?? 'no code in the redirect'));
       }
     });
   });
@@ -59,14 +72,15 @@ if (isMainModule(import.meta.url)) {
   const server = http.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const redirectUri = `http://127.0.0.1:${server.address().port}`;
-  const url = consentUrl(client, redirectUri);
+  const attempt = signInAttempt();
+  const url = consentUrl(client, redirectUri, attempt);
   process.stdout.write(`Opening Google sign-in. If no browser opens, visit:\n${url}\n`);
   execFileSync('open', [url]);
-  const code = await waitForCode(server).finally(() => server.close());
+  const code = await waitForCode(server, attempt.state).finally(() => server.close());
   const response = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ ...client, code, redirect_uri: redirectUri, grant_type: 'authorization_code' }),
+    body: new URLSearchParams({ ...client, code, redirect_uri: redirectUri, grant_type: 'authorization_code', code_verifier: attempt.verifier }),
   });
   const granted = await response.json();
   if (!granted.refresh_token) {

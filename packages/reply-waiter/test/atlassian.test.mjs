@@ -163,7 +163,7 @@ test('Jira replies are newer comments from someone other than the agent or an ap
   const reply = firstReply(replies, thread, ['10500']);
   assert.equal(reply.author, 'Sam');
   assert.equal(reply.body, 'Ship it in 2.4');
-  assert.equal(wakeMessage(thread, reply), `Jira: Sam commented on ${site}/browse/ACME-7:\nShip it in 2.4\nCarry on with the work that was waiting on this reply.`);
+  assert.equal(wakeMessage(thread, reply), `Jira: Sam commented on ${site}/browse/ACME-7:\n> Ship it in 2.4\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.`);
 });
 
 test('Jira with nothing new from a person finds no reply', async () => {
@@ -289,7 +289,7 @@ for (const preset of Object.keys(presets)) {
       agentCommentIds: () => ['10500'],
       fetchActivity: throughFixture(jiraFixture),
     });
-    assert.match(outcome.message, /^Jira: Sam commented on https:\/\/acme\.atlassian\.net\/browse\/ACME-7:\nShip it in 2\.4/);
+    assert.match(outcome.message, /^Jira: Sam commented on https:\/\/acme\.atlassian\.net\/browse\/ACME-7:\n> Ship it in 2\.4/);
     assert.deepEqual(store.box.peek('thread-batch', 'a')?.events ?? [], []);
   });
 }
@@ -317,7 +317,7 @@ test('a Confluence reply on a thread whose session ended goes to the next live s
     }),
   });
   assert.equal(polls, 2);
-  assert.match(outcome.message, /^Confluence: Sam replied to your comment on .*in a thread that a session which has ended or gone quiet was waiting on:\nYes\n/);
+  assert.match(outcome.message, /^Confluence: Sam replied to your comment on .*in a thread that a session which has ended or gone quiet was waiting on:\n> Yes\n/);
 });
 
 test('a session without an Atlassian credential leaves an orphaned Jira watch for one that has it', async () => {

@@ -1,5 +1,6 @@
 import { providerFetch } from './proxy-client.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
+import { answerError } from './poll-failures.mjs';
 
 const atlassianKeychainItem = 'reply-waiter-atlassian';
 
@@ -170,7 +171,7 @@ const atlassianRequest = async (url, credential, fetchImpl, product, init = {}) 
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`${product} answered ${response.status}`);
+    throw await answerError(product, response);
   }
   return response.json();
 };

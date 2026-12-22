@@ -959,7 +959,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   if (!claimLock(lock)) {
     const pending = await messageFor(takeWaiting());
     if (pending) wakeWatcher(pending);

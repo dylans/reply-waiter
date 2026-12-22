@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { check as checkGitlab } from '../gitlab-watcher.mjs';
 import { runThreadHook } from '../reply-waiter.mjs';
 import { slackApi, slackStore } from '../slack-watcher.mjs';
+import { nextReply } from '../codex-reply-waiter.mjs';
 import { threadStore } from '../thread-routing.mjs';
 import { pollRecords, recordPoll, recordThreadPoll } from '../watcher-health.mjs';
 
@@ -246,6 +247,17 @@ test('locks of dead processes are counted without removing them', t => {
   assert.ok(fs.existsSync(path.join(state, 'wait-s1-linear-1.lock')));
 });
 
+test('a lock whose process id now belongs to a newer process counts as left behind, as the watchers treat it', t => {
+  const { run, save, state, bin } = fixture(t, { args: ['--only', 'linear'] });
+  fs.symlinkSync('/bin/ps', path.join(bin, 'ps'));
+  save('wait-s1-linear-1.lock', process.pid);
+  save('watch-s1-linear-1.json', '{}');
+  save('codex-worker-s1.pid', process.pid);
+  fs.utimesSync(path.join(state, 'wait-s1-linear-1.lock'), 0, 0);
+  const { locks } = run({ LINEAR_API_KEY: secret }).report;
+  assert.deepEqual(locks, { running: 1, leftover: [{ name: 'wait-s1-linear-1.lock', pid: process.pid }], unattended: 1 });
+});
+
 test('an enabled but stopped credential proxy is broken and its Keychain items are checked', t => {
   const { run } = fixture(t, { keychain: ['reply-waiter-linear'], args: ['--only', 'linear,notion'] });
   const { status, report, provider } = run({ REPLY_WAITER_PROXY: '1', NOTION_API_KEY: secret, NOTION_TOKEN: secret });
@@ -362,6 +374,50 @@ test('GitLab projects and comment threads report every poll', async t => {
     fetchActivity: async () => { throw new Error('Linear answered 401'); }, onPoll: (service, error) => polls.push([service, error?.message]),
   });
   assert.deepEqual(polls[1], ['linear', 'Linear answered 401']);
+});
+
+test('a refused sign-in on a thread shows in doctor while the wait goes on, and clears once a check works', async t => {
+  const { run, state } = fixture(t, { args: ['--only', 'linear'] });
+  const saved = process.env.REPLY_WAITER_STATE_DIR;
+  process.env.REPLY_WAITER_STATE_DIR = state;
+  t.after(() => {
+    if (saved === undefined) delete process.env.REPLY_WAITER_STATE_DIR;
+    else process.env.REPLY_WAITER_STATE_DIR = saved;
+  });
+  const thread = { service: 'linear', threadId: 'T1', commentId: 'c1', postedAt: ago(5), where: 'ENG-1' };
+  const reply = { id: 'r1', body: 'Yes', author: 'Sam', byApp: false, createdAt: ago(1) };
+  const linear = () => run({ LINEAR_API_KEY: secret }).provider('linear');
+  const threadRecord = () => pollRecords(state).find(item => item.source === 'linear');
+  const answers = codes => async () => {
+    const code = codes.shift();
+    if (code) throw new Error(`Linear answered ${code}`);
+    return [reply];
+  };
+  const claude = codes => {
+    const next = answers(codes);
+    return runThreadHook({
+      session: 's1', thread, store: threadStore(state), agentCommentIds: () => [], credentialFor: () => 'token', pause: async () => {},
+      fetchActivity: async () => ({ replies: await next() }), onPoll: recordThreadPoll,
+    });
+  };
+  let time = Date.now();
+  const codex = codes => nextReply({
+    threads: [thread], credentialFor: () => 'token', agentCommentIds: () => [], now: () => time, pause: async ms => (time += ms), deadline: time + 30 * 60000,
+    fetchReplies: answers(codes), onPoll: recordThreadPoll,
+  });
+  for (const poll of [claude, codex]) {
+    const told = await poll([401, 401, 401, 401, 401]);
+    assert.match(told.message ?? told.notice, /sign-in was refused/);
+    assert.deepEqual([threadRecord().failures, threadRecord().error], [5, 'Linear answered 401']);
+    assert.match(texts(linear()), /broken: .*(expired|refused)/);
+    const stopped = await poll([403, 403, 404, 404, 404]);
+    assert.match(stopped.message ?? stopped.notice, /stopped watching ENG-1/);
+    assert.match(texts(linear()), /broken: .*(expired|refused)/);
+    assert.ok(await poll([]));
+    assert.equal(threadRecord().failures, 0);
+    assert.equal(texts(linear()), '');
+    fs.rmSync(path.join(state, 'watch-s1-linear-T1.json'), { force: true });
+  }
 });
 
 test('Slack errors keep the reason and survive a body without one', async t => {

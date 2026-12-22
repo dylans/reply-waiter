@@ -23,9 +23,10 @@ export function readJsonFile(file, fallback = null) {
 }
 
 const writeWhole = (file, text) => {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const draft = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(draft, text);
+  fs.rmSync(draft, { force: true });
+  fs.writeFileSync(draft, text, { mode: 0o600 });
   fs.renameSync(draft, file);
 };
 
@@ -97,15 +98,15 @@ export function stateFiles({ dir = os.tmpdir(), pattern = '{kind}-{id}.json', id
     },
     claimOnce: (kind, id, content = String(process.pid)) => {
       try {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(fileFor(kind, id), content, { flag: 'wx' });
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(fileFor(kind, id), content, { flag: 'wx', mode: 0o600 });
         return true;
       } catch {
         return false;
       }
     },
     claimLock: (kind, id, pid = process.pid) => {
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       return claimLock(fileFor(kind, id), pid);
     },
     releaseLock: (kind, id, pid = process.pid) => releaseLock(fileFor(kind, id), pid),

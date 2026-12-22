@@ -1,5 +1,6 @@
 import { providerFetch } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
+import { answerError } from './poll-failures.mjs';
 
 export const graphUrl = 'https://graph.microsoft.com/v1.0';
 export const microsoftKeychainItem = 'reply-waiter-microsoft';
@@ -234,7 +235,7 @@ const graphGet = async (url, credential, fetchImpl) => {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Microsoft Graph answered ${response.status}`);
+    throw await answerError('Microsoft Graph', response);
   }
   return response.json();
 };
@@ -274,7 +275,7 @@ const segment = value => encodeURIComponent(value);
 
 export async function teamsReplies(thread, credential, fetchImpl = fetch) {
   if (thread.chatId) {
-    const postedAt = Date.parse(thread.postedAt);
+    const postedAt = Date.parse(thread.since ?? thread.postedAt);
     const messages = await allPages(
       `${graphUrl}/chats/${segment(thread.chatId)}/messages?$top=50&$orderby=createdDateTime%20desc`,
       credential,
@@ -439,7 +440,7 @@ const sharepointGet = async (url, thread, credential, fetchImpl) => {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`SharePoint answered ${response.status}`);
+    throw await answerError('SharePoint', response);
   }
   return response.json();
 };

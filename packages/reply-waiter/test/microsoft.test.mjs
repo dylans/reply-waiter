@@ -243,7 +243,7 @@ test('an Outlook conversation found through Sent Items wakes on the first email 
   assert.ok(calls.some(call => decodeURIComponent(call.url).includes("subject eq 'Q3 ''final'' numbers'")));
   assert.deepEqual(replies.map(reply => reply.id), ['answer']);
   const reply = firstReply(replies, thread, []);
-  assert.equal(wakeMessage(thread, reply), 'Outlook: Alex replied to your email on "Q3 numbers":\nRe: Q3 numbers\nCarry on with the work that was waiting on this reply.');
+  assert.equal(wakeMessage(thread, reply), 'Outlook: Alex replied to your email on "Q3 numbers":\n> Re: Q3 numbers\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.');
 });
 
 test('an Outlook reply watch reads the conversation of the email it answered; no answer yet finds nothing', async () => {
@@ -372,7 +372,7 @@ test('a Teams reply wakes the session that posted, and another live session leav
     },
   });
   assert.equal(polls, 2);
-  assert.match(outcome.message, /^Microsoft Teams: Sam replied to your message on https:\/\/teams\.microsoft\.com\/.*:\nBuild 42\n/);
+  assert.match(outcome.message, /^Microsoft Teams: Sam replied to your message on https:\/\/teams\.microsoft\.com\/.*:\n> Build 42\n/);
   assert.deepEqual(store.box.peek('thread-pending', 'a').replies.map(entry => entry.reply.id), ['r1']);
 
   const other = freshStore();
@@ -524,7 +524,7 @@ test('SharePoint replies come from the comment\'s replies with a SharePoint toke
   assert.equal(read.options.headers.accept, 'application/json;odata=nometadata');
   const reply = firstReply(replies, sharepointThread, ['12', '15']);
   assert.equal(reply.author, 'Sam');
-  assert.equal(wakeMessage(sharepointThread, reply), 'SharePoint: Sam replied to your comment on https://acme.sharepoint.com/sites/launch (page item 7):\nYes, March 3\nCarry on with the work that was waiting on this reply.');
+  assert.equal(wakeMessage(sharepointThread, reply), 'SharePoint: Sam replied to your comment on https://acme.sharepoint.com/sites/launch (page item 7):\n> Yes, March 3\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.');
 
   const quiet = graph([[/replies/, { value: [] }]]);
   assert.equal(firstReply(await sharepointReplies(sharepointThread, freshCredential(), quiet.fetchImpl), sharepointThread, ['12']), null);

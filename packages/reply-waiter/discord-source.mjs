@@ -1,3 +1,5 @@
+import { answerError } from './poll-failures.mjs';
+
 const discordApi = 'https://discord.com/api/v10';
 const discordEpochMs = 1420070400000n;
 const threadChannelTypes = new Set([10, 11, 12]);
@@ -66,7 +68,7 @@ async function discordGet(url, token, { fetchImpl = fetch, pause = pauseFor } = 
       continue;
     }
     if (!response.ok) {
-      throw new Error(`Discord answered ${response.status}`);
+      throw await answerError('Discord', response);
     }
     return response.json();
   }
