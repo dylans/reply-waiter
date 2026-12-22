@@ -906,6 +906,7 @@ What starts a watch, read from the command and its output:
 | `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
 | `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
 | `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
+| `carlos deploy` | The build it promoted, when the command returned before the rollout ended: with `--no-wait`, in a bake window, waiting for a confirmation, or after its own watch timed out if the agent runs hooks for failed commands. App, channel and build come from its output (`--json` or text). |
 
 When it is done, per provider:
 
@@ -923,19 +924,30 @@ When it is done, per provider:
 | Cloudflare Pages (`cloudflare-pages`) | `GET /client/v4/accounts/<account>/pages/projects/<project>/deployments` | `latest_stage` is `deploy` with `success` | any stage `failure` or `canceled` |
 | Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
 | Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
+| CARLOS (`carlos`) | `carlos rollout status --json --app <app> --channel <channel> <build>` | exit 0, `succeeded` | exit 5, `failed`, with its reason |
 
-Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest.
+Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest; a CARLOS deploy wakes the session instead.
+
+**CARLOS.** Hosted consoles such as `https://console.carloku.com` and self-hosted ones work the same way. The watch runs in the deploy's folder and passes on the command's `--console`, `--destination`, `--account`, `--account-id` and `--host`, and `CARLOS_CONSOLE` or `CARLOS_DESTINATION` when they are set in front of it. It ends with one message in every case:
+
+- `running` and `unknown` are asked again for up to 2 hours.
+- A deploy in a bake window is watched until 2 hours after `held_until`. Without that time, the limit is 26 hours. One Stop hook runs for about 2 hours, so a longer hold is picked up again at the end of the session's next turn.
+- A promote that needs a confirmation is waited for, up to 2 hours. Until the build has been seen rolling out, `not_current` means not promoted yet. After that it means the build was replaced.
+- `untracked` (static sites, and apps CARLOS cannot follow) says so once.
+- When the status cannot be read 10 times in a row, the watch ends with the last error.
+
+A deploy that waited for its rollout and finished is not watched again. A `carlos deploy` sent to the background, or with its output sent to a file, leaves nothing to read and is not watched.
 
 Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPLY_WAITER_DEPLOY_CONFIG` moves it). Each entry under `targets` is one deploy to watch:
 
 - `provider`, and `environment`, the name a wake uses (`dev`, `production`);
 - `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
 - `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
-- `app` (Fly.io), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
+- `app` (Fly.io), `app`, `channel` and optional `console` (CARLOS), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
 - for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
 - for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
 
-Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io and Workers releases don't carry a commit, so those targets only follow `fly deploy` and `wrangler deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
+Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`, `carlos deploy`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io, Workers and CARLOS releases don't carry a commit, so those targets only follow `fly deploy`, `wrangler deploy` and `carlos deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
 
 Credentials:
 
@@ -950,6 +962,7 @@ Credentials:
 | Railway | `reply-waiter-railway` | `RAILWAY_API_TOKEN` (account or workspace token), else `RAILWAY_TOKEN` (project token). Make one at railway.com → Account Settings → Tokens. |
 | Cloudflare Pages, Workers | `reply-waiter-cloudflare` | `CLOUDFLARE_API_TOKEN`, with Pages Read for Pages and Workers Scripts Read for Workers. Workers also use `wrangler login`. |
 | Flux, Kargo | none | none: uses your kubeconfig, read-only (`kubectl get` only) |
+| CARLOS | none | none: uses your `carlos auth login`. That sign-in can also deploy and promote, because CARLOS has no read-only one yet. The watcher only runs `carlos rollout status` and stores no credential. Not available in proxy mode. |
 
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-vercel -l "VERCEL_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
@@ -957,7 +970,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_
 security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl` or `wrangler` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl`, `wrangler` or `carlos` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that owns the deploy. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 

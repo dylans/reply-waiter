@@ -13,7 +13,7 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { gitlabFetch } from './gitlab-fetch.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
 import {
-  KubectlProblem, SetupProblem, checkDeploy, commandOnlyProviders, gitlabBase, makeCli, makeGhJson,
+  KubectlProblem, SetupProblem, StatusUnread, checkDeploy, commandOnlyProviders, gitlabBase, makeCarlos, makeCli, makeGhJson,
   makeKubectl, needsSha, providerNames, shortSha, signedInCli,
 } from './deploy-providers.mjs';
 import { digestLines, modeFor, runMute, readProfile, recordOff } from './presets.mjs';
@@ -24,6 +24,9 @@ import {
 } from './wake-engine/index.mjs';
 
 const giveUpAfterMs = 2 * 60 * 60 * 1000;
+const longestHoldMs = 7 * 24 * 60 * 60 * 1000;
+const unknownHoldMs = 24 * 60 * 60 * 1000;
+const unreadLimit = 10;
 const defaultPollSeconds = 60;
 const waiterEveryMs = 15 * 1000;
 const defaultBranches = ['main', 'master'];
@@ -71,7 +74,7 @@ export function deployCredential(provider, target = {}, { env = process.env, rea
   if (provider === 'gitlab') {
     return serviceCredential('gitlab', env, readKeychain, () => readGlab(hostnameOf(target.host ?? 'https://gitlab.com')));
   }
-  if (proxyEnabled(env) && (provider === 'railway' || credentialItems[provider])) return;
+  if (proxyEnabled(env) && (['railway', 'carlos'].includes(provider) || credentialItems[provider])) return;
   if (provider === 'railway') {
     return railwayCredential(env, readKeychain);
   }
@@ -102,6 +105,7 @@ const credentialHelp = {
   'cloudflare-pages': 'set CLOUDFLARE_API_TOKEN or save a Cloudflare API token with Pages Read in Keychain as reply-waiter-cloudflare',
   fly: 'run `fly auth login`, set FLY_API_TOKEN, or save a read-only Fly.io token in Keychain as reply-waiter-fly',
   'cloudflare-workers': 'run `wrangler login`, set CLOUDFLARE_API_TOKEN, or save a Cloudflare API token in Keychain as reply-waiter-cloudflare',
+  carlos: 'run `carlos auth login` for that console, or `carlos update` if `carlos rollout status` is missing',
 };
 
 const missingCredentialNotice = provider =>
@@ -115,15 +119,16 @@ const sameRepo = (target, repo) => Boolean(target.repo) && target.repo.toLowerCa
 
 const gitlabHost = (target, host) => target.host ?? `https://${host}`;
 
-const commandTargetKeys = { fly: 'app', render: 'service', railway: 'service', 'cloudflare-workers': 'worker', 'cloudflare-pages': 'project' };
+const commandTargetKeys = { fly: 'app', render: 'service', railway: 'service', 'cloudflare-workers': 'worker', 'cloudflare-pages': 'project', carlos: 'app' };
 
 const presentFields = fields => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null && value !== undefined));
 
 function commandTarget(request, config) {
   const key = commandTargetKeys[request.type];
-  const known = config.targets.find(target => target.provider === request.type && (!target[key] || !request[key] || target[key] === request[key]));
+  const known = config.targets.find(target =>
+    target.provider === request.type && [key, 'channel'].every(name => !target[name] || !request[name] || target[name] === request[name]));
   const { type, sha = null, ...fields } = request;
-  return [{ target: { ...known, provider: type, ...presentFields(fields) }, sha, environment: known?.environment ?? null }];
+  return [{ target: { ...known, provider: type, ...presentFields(fields) }, sha, environment: known?.environment ?? request.channel ?? null }];
 }
 
 const targetsFor = (request, config) => {
@@ -168,6 +173,14 @@ const targetsFor = (request, config) => {
   return [{ target: { provider: request.type, deployment: request.deployment, team: request.team ?? known?.team ?? null }, environment: request.environment }];
 };
 
+const holdMs = ({ result, heldUntil }, now) => {
+  if (result !== 'held') {
+    return 0;
+  }
+  const until = Date.parse(heldUntil);
+  return Number.isNaN(until) ? unknownHoldMs : Math.min(Math.max(until - now, 0), longestHoldMs);
+};
+
 const watchId = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 20);
 
 export function watchesFor(requests, { config, session, now, credentialFor = rememberedCredentials(), ownerOf }) {
@@ -191,7 +204,7 @@ export function watchesFor(requests, { config, session, now, credentialFor = rem
         merge,
         baseline: null,
         startedAt: new Date(now).toISOString(),
-        giveUpAt: new Date(now + giveUpAfterMs).toISOString(),
+        giveUpAt: new Date(now + holdMs(target, now) + giveUpAfterMs).toISOString(),
       });
     }
   }
@@ -274,6 +287,13 @@ const setupNotice = (watch, problem) => {
   return `reply-waiter can't read ${providerNames[watch.provider]} deploys: ${problem.message}.${fix} This deploy won't wake the session; tell the person once, then carry on.`;
 };
 
+const hoursWatched = watch => Math.round((Date.parse(watch.giveUpAt) - Date.parse(watch.startedAt)) / (60 * 60 * 1000));
+
+const outOfTime = watch => {
+  const last = watch.target.result === 'proposed' && [undefined, 'not_current'].includes(watch.progress) ? 'waiting to be promoted' : 'rolling out';
+  return { ...eventBase(watch), outcome: 'unresolved', detail: `was still ${last} after ${hoursWatched(watch)} hours, so reply-waiter stopped watching it` };
+};
+
 const lostAccess = error => / 40[13]$/.test(error?.message ?? '');
 
 export async function pollWatches({ store, tools, now }) {
@@ -281,7 +301,8 @@ export async function pollWatches({ store, tools, now }) {
   const finished = [];
   const cache = new Map();
   for (const watch of store.watches()) {
-    if (Date.parse(watch.giveUpAt) <= Date.parse(now)) {
+    const expired = Date.parse(watch.giveUpAt) <= Date.parse(now);
+    if (expired && watch.provider !== 'carlos') {
       finished.push(watch.id);
       events.push({ ...eventBase(watch), outcome: 'gave-up', detail: 'no result after 2 hours' });
       continue;
@@ -309,7 +330,12 @@ export async function pollWatches({ store, tools, now }) {
         store.saveWatch({ ...current, baseline: status.baseline });
         continue;
       }
-      if (status.state !== 'pending') {
+      if (status.state === 'pending' && expired) {
+        finished.push(watch.id);
+        events.push(outOfTime(current));
+      } else if (status.state === 'pending' && status.progress && (status.progress !== current.progress || current.unread)) {
+        store.saveWatch({ ...current, progress: status.progress, unread: 0 });
+      } else if (status.state !== 'pending') {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: status.state, detail: status.detail ?? null, url: status.url ?? null, environment: current.environment ?? status.environment ?? null, ref: refOf(current, status) });
       }
@@ -320,6 +346,12 @@ export async function pollWatches({ store, tools, now }) {
       } else if (error instanceof SetupProblem) {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-${error.reason}`, detail: setupNotice(current, error) });
+      } else if (error instanceof StatusUnread && (expired || (current.unread ?? 0) + 1 >= unreadLimit)) {
+        finished.push(watch.id);
+        events.push({ ...eventBase(current), outcome: 'unresolved', detail: `could not be checked, so reply-waiter stopped watching it: ${error.message}` });
+      } else if (error instanceof StatusUnread) {
+        store.saveWatch({ ...current, unread: (current.unread ?? 0) + 1 });
+        tools.onError?.(error, current);
       } else if (lostAccess(error)) {
         finished.push(watch.id);
         events.push({ ...eventBase(current), outcome: 'notice', key: `${current.provider}-access`, detail: `reply-waiter lost access to ${providerNames[current.provider]} (${error.message}). This deploy won't wake the session; tell the person once, then carry on.` });
@@ -346,7 +378,7 @@ const refOf = (watch, status) =>
   status.ref ??
   watch.target.promotion ??
   watch.target.deployment ??
-  watch.target.app ??
+  (watch.target.build ? `${watch.target.app} ${watch.target.build}` : watch.target.app) ??
   watch.target.worker ??
   (watch.target.name ? `${watch.target.kind ?? 'kustomization'}/${watch.target.name}` : null) ??
   (watch.merge ? `${watch.merge.repo}#${watch.merge.pull}` : 'the latest change');
@@ -359,12 +391,15 @@ export function deployMode(profile, outcome) {
     return 'off';
   }
   const chosen = modeFor(profile, 'deploy') ?? 'wake';
-  return outcome === 'failed' && chosen !== 'off' ? 'wake' : chosen;
+  return ['failed', 'unresolved'].includes(outcome) && chosen !== 'off' ? 'wake' : chosen;
 }
 
 const deployLine = event => {
   if (event.outcome === 'notice') {
     return `- ${event.detail}`;
+  }
+  if (event.outcome === 'unresolved') {
+    return `- ${event.environment ? `${event.environment} ` : ''}deploy of ${event.ref} ${event.detail} (${providerNames[event.provider]})`;
   }
   const verb = { failed: 'failed', succeeded: 'finished', 'gave-up': 'still had no result after 2 hours' }[event.outcome];
   const where = [providerNames[event.provider], event.url].filter(Boolean).join(', ');
@@ -380,10 +415,13 @@ export function wakeMessage(events, profile = null) {
   const notices = events.filter(event => event.outcome === 'notice').filter((event, index, all) => all.findIndex(other => other.key === event.key) === index);
   const results = events.filter(event => event.outcome !== 'notice');
   const anyFailed = results.some(event => event.outcome === 'failed');
+  const unresolved = results.some(event => event.outcome === 'unresolved');
   return [
     ...(results.length > 0 ? ['Deploys this session started or is waiting on:', ...results.map(deployLine)] : []),
     ...notices.map(deployLine),
-    ...(anyFailed ? ['Read the failed deploy\'s logs and fix it if it comes from this work.'] : results.length > 0 ? ['Carry on with the work that was waiting on this deploy.'] : []),
+    ...(anyFailed ? ['Read the failed deploy\'s logs and fix it if it comes from this work.'] : []),
+    ...(unresolved ? ['Check where the unresolved deploy stands before relying on it. Do not deploy or promote it again without asking.'] : []),
+    ...(!anyFailed && !unresolved && results.length > 0 ? ['Carry on with the work that was waiting on this deploy.'] : []),
     ...(profile && results.length > 0 ? [muteHint] : []),
   ].join('\n');
 }
@@ -518,6 +556,7 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
       gh: makeGhJson(),
       kubectl: makeKubectl(),
       cli: makeCli(),
+      carlos: makeCarlos(),
       fetchImpl: fetch,
       credentialFor: rememberedCredentials(),
       onError: (error, watch) => reporter.reportOnce(`${watch.provider}:${error.message}`, error, { service: watch.provider }),
