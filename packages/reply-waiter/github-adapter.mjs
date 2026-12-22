@@ -99,7 +99,11 @@ export function approvalNotice(checks) {
 
 const passedConclusions = ['success', 'neutral', 'skipped'];
 
-export function checkResult(runs, statuses) {
+const replacedBy = run => other =>
+  other.name === run.name && run.app?.id !== undefined && other.app?.id === run.app.id && other.id > run.id;
+
+export function checkResult(allRuns, statuses) {
+  const runs = allRuns.filter(run => !['cancelled', 'stale'].includes(run.conclusion) || !allRuns.some(replacedBy(run)));
   const waiting = run => !run.conclusion || needsApproval(run) || (run.status && run.status !== 'completed');
   const failures = [
     ...runs.filter(run => !waiting(run) && !passedConclusions.includes(run.conclusion)).map(run => run.name),

@@ -671,7 +671,7 @@ const cursorFields = ['feedbackSeen', 'eventsSeen'];
 const keepCursorsHours = 90 * 24;
 
 const cursorAt = cursor =>
-  typeof cursor === 'string' ? cursor : cursor.at ?? Object.values(cursor).map(({ at }) => at).sort().at(-1) ?? '';
+  typeof cursor === 'string' ? cursor : cursor?.at ?? Object.values(cursor ?? {}).map(feed => feed?.at ?? '').sort().at(-1) ?? '';
 
 function forgetClosed(state, { repos, open, now }) {
   const oldest = hoursBefore(now, keepCursorsHours);

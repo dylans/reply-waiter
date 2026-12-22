@@ -91,6 +91,31 @@ test('a pending check that ends cancelled, stale or as a startup failure is not 
   assert.deepEqual(startup.reasons, ['failing checks: job0']);
 });
 
+const actions = { id: 1 };
+const superseded = [
+  ['cancelled, then a newer success', [['Unit', 'cancelled', 10, actions], ['Unit', 'success', 11, actions]], true],
+  ['stale, then a newer success', [['Unit', 'stale', 10, actions], ['Unit', 'success', 11, actions]], true],
+  ['cancelled twice, then a newer success', [['Unit', 'success', 12, actions], ['Unit', 'cancelled', 10, actions], ['Unit', 'cancelled', 11, actions]], true],
+  ['cancelled with nothing newer', [['Unit', 'cancelled', 10, actions]], false],
+  ['cancelled after a success', [['Unit', 'success', 10, actions], ['Unit', 'cancelled', 11, actions]], false],
+  ['cancelled, then a newer failure', [['Unit', 'cancelled', 10, actions], ['Unit', 'failure', 11, actions]], false],
+  ['cancelled, then a newer pending run', [['Unit', 'cancelled', 10, actions], ['Unit', null, 11, actions]], false],
+  ['cancelled, then a success from another app', [['Unit', 'cancelled', 10, actions], ['Unit', 'success', 11, { id: 2 }]], false],
+  ['cancelled, then a success of another matrix entry', [['Unit (20)', 'cancelled', 10, actions], ['Unit (22)', 'success', 11, actions]], false],
+  ['cancelled, then a success, with no app named', [['Unit', 'cancelled', 10, null], ['Unit', 'success', 11, null]], false],
+  ['failed, then a newer success', [['Unit', 'failure', 10, actions], ['Unit', 'success', 11, actions]], false],
+  ['failed, then a success from another app', [['Unit', 'failure', 10, actions], ['Unit', 'success', 11, { id: 2 }]], false],
+];
+
+for (const [what, entries, passes] of superseded) {
+  test(`all checks passed: ${what} ${passes ? 'counts' : 'does not count'}`, async () => {
+    const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1': [{}], ...runs('h1', null) };
+    const pending = await poll(routes, start, 1);
+    routes['repos/acme/app/commits/h1/check-runs'] = [{ check_runs: entries.map(([name, conclusion, id, app]) => ({ name, conclusion, id, app })) }];
+    assert.deepEqual(kinds(await poll(routes, pending.state, 2)), passes ? ['green #1'] : []);
+  });
+}
+
 test('commit statuses count toward failing and passing checks on your own pull requests', async () => {
   const [pending, red, still, green] = await checked([
     { conclusion: 'success', statuses: [['build', 'pending']] },
@@ -232,6 +257,44 @@ test('state for closed pull requests is dropped, while cursors stay for a reopen
   routes['repos/acme/app/pulls?'] = [];
   const later = await check({ config, gh: fakeGh(routes), me: 'me', state: closed.state, now: () => '2027-03-20T10:00:00Z' });
   assert.deepEqual(later.state.feedbackSeen, {});
+});
+
+test('a minimal config reads state saved by an older version, or with empty and scalar fields, on every poll', async () => {
+  const minimal = { repos: ['acme/app'], ignoreAuthors: [], ignoreCommenters: [], watchOwnPullRequests: true, watchReviewQueue: true };
+  const fields = ['feedbackSeen', 'announcedHeads', 'announcedAt', 'reviewActions', 'reviewInputs', 'attentionSeen', 'eventsSeen', 'ownOpen',
+    'checksSeen', 'cancellations', 'ciClaims', 'reviewCI', 'waitingCI', 'reviewHolds', 'readiness', 'threadsSeen', 'editsSeen', 'stances', 'unchanged', 'unread'];
+  const filled = value => ({ started: start.started, ...Object.fromEntries(fields.map(field => [field, value])) });
+  const at = '2026-12-08T09:30:00Z';
+  const older = {
+    ...start, feedbackSeen: { 'acme/app#1': at, 'acme/app#8': at, 'acme/app#9': null }, eventsSeen: { 'acme/app#1': at, 'acme/app#8': null },
+    announcedHeads: { 'acme/app#3': 't0' }, attentionSeen: { 'acme/app#1': null },
+    ownOpen: { 'acme/app#8': { repo: 'acme/app', number: 8, title: 'PR 8' } },
+    editsSeen: { 'acme/app#1': { head: 'h1', title: 'PR 1', body: 'What it does' } },
+  };
+  const everything = { reviewRules: [{ name: 'all', when: { authors: ['sam'] }, action: 'review' }], watchReviewCI: true, flagCancelledRuns: true, watchReviewThreads: false };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'h1'), pull(2, 'h2'), teammate], 'repos/acme/app/issues/1/comments': [comment],
+    'repos/acme/app/pulls/8': [{ state: 'closed', head: { sha: 'h8' } }], ...runs('h1', 'success'), ...runs('h2', 'success'),
+  };
+  const gh = url => {
+    if (url.includes('commits/h2/check-runs')) throw new Error('HTTP 502');
+    return fakeGh(routes)(url);
+  };
+  const states = [{}, start, older, filled(null), filled(0), filled('old'), filled(true), filled([])];
+  for (const settings of [minimal, { ...minimal, ...everything }]) {
+    for (const saved of states) {
+      const read = (state, minute) => check({ config: settings, gh, me: 'me', state: JSON.parse(JSON.stringify(state)), now: () => `2026-12-08T10:0${minute}:00Z` });
+      const first = await read(saved, 1);
+      assert.deepEqual(first.feedback.map(({ pull: { number } }) => number), [1], JSON.stringify(saved));
+      assert.deepEqual([first.state.unread['acme/app#1'], first.state.unread['acme/app#2'], first.state.unread['acme/app#3']], [undefined, 1, undefined]);
+      const second = await read(first.state, 2);
+      assert.deepEqual([second.feedback, second.state.unread['acme/app#2']], [[], 2]);
+      const fieldsKept = Object.entries(second.state).filter(([field]) => field !== 'started');
+      assert.ok(fieldsKept.every(([, entries]) => entries && typeof entries === 'object'), JSON.stringify(second.state));
+    }
+  }
 });
 
 test('a review you have not submitted does not count as your review of that head', async () => {

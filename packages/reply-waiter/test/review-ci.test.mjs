@@ -263,6 +263,23 @@ test('a live claim shares one GitHub check-runs read between CI and cancellation
   assert.equal(calls.filter(route => route.endsWith('/check-runs')).length, 1);
 });
 
+test('finished checks on a reviewed head leave out a cancelled run that a newer one replaced', async () => {
+  const run = (name, conclusion, id, app = 1) => ({ name, status: conclusion ? 'completed' : 'queued', conclusion, id, app: { id: app } });
+  const verdict = async (...entries) => {
+    const { github, routes } = fixture();
+    routes['issues/1/reactions'] = [{ user: { login: me }, content: 'eyes', created_at: now }];
+    routes['commits/' + sha + '/check-runs'] = entries;
+    return (await github(pendingPull, { watchReviewQueue: false })).updates[0]?.text.replace(/^.*?: /, '');
+  };
+  assert.equal(await verdict(run('Unit', 'cancelled', 10), run('Unit', 'success', 11)), 'green');
+  assert.equal(await verdict(run('Unit', 'stale', 10), run('Unit', 'success', 11)), 'green');
+  assert.equal(await verdict(run('Unit', 'success', 10), run('Unit', 'cancelled', 11)), 'red: Unit');
+  assert.equal(await verdict(run('Unit', 'cancelled', 10), run('Unit', 'failure', 11)), 'red: Unit');
+  assert.equal(await verdict(run('Unit', 'cancelled', 10), run('Unit', null, 11)), undefined);
+  assert.equal(await verdict(run('Unit', 'cancelled', 10), run('Unit', 'success', 11, 2)), 'red: Unit');
+  assert.equal(await verdict(run('Unit (20)', 'cancelled', 10), run('Unit (22)', 'success', 11)), 'red: Unit (20)');
+});
+
 test('GitHub approval during the ten-minute claim cache suppresses finished checks', async () => {
   const { lookup, calls, routes } = fixture();
   const github = (state = {}, time = now) => check({
