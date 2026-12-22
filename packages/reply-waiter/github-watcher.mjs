@@ -260,6 +260,21 @@ const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedH
 
 const writeState = state => writeJsonFile(stateFile(), state);
 
+const failedPollsBeforeNotice = 3;
+
+export function pollFailureNotice(file, error, now = new Date().toISOString()) {
+  if (!error) {
+    fs.rmSync(file, { force: true });
+    return null;
+  }
+  const { since = now, count = 0, told = false } = readJsonFile(file, {});
+  const tell = !told && count + 1 >= failedPollsBeforeNotice;
+  writeJsonFile(file, { since, count: count + 1, told: told || tell });
+  return tell
+    ? `GitHub: every check since ${since} has failed (${error.message}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
+    : null;
+}
+
 export function explainReview(target, { profile = readProfile(), config = readConfig(configPath('github'), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
   const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:changes|files)?)?$/.exec(target);
   if (!match) throw new Error('Expected a GitHub pull request URL');
@@ -974,12 +989,13 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     let gh, me;
     let initial = true;
     while (Date.now() < giveUpAt) {
-      let result;
+      let result, failure;
       try {
         gh ??= makeGh(config);
         me ??= gh('user')[0]?.login;
         if (me) result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
       } catch (error) {
+        failure = error;
         await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
       }
       let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
@@ -988,7 +1004,8 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
         waiting = mergeShares(waiting, own);
       }
-      const message = await messageFor(waiting, gh, me);
+      const notice = pollFailureNotice(path.join(stateDir(), `${stateName}-failing.json`), failure);
+      const message = [notice, await messageFor(waiting, gh, me)].filter(Boolean).join('\n');
       if (result) writeState(result.state);
       if (message) {
         releaseLock(lock);

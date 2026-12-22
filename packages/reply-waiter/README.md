@@ -450,6 +450,7 @@ Run the matching command from the kit and follow its hook setup instructions.
 - one of your pull requests is merged or closed without merging;
 - the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
 - the title or description of one of your pull requests changes without a new commit;
+- three GitHub checks in a row fail, once until a check succeeds, because no other notice can arrive while they do;
 - with `watchReviewThreads` on, a review thread on one of your pull requests is resolved or unresolved since the last check. This reads GitHub's GraphQL `reviewThreads`, one extra `gh api graphql` call per pull request, so it is off by default;
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). The watcher counts new commits separately from merges of the base branch. Drafts and the authors you list are skipped, and each head is reported once.
 

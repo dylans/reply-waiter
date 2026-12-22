@@ -117,7 +117,8 @@ async function githubRequest({ account, endpoint, method, body, paginate }) {
   const call = providerFetch({ provider: 'github', account });
   const results = [];
   const seen = new Set();
-  let url = 'https://api.github.com/' + endpoint.replace(/^\//, '');
+  const first = new URL('https://api.github.com/' + endpoint.replace(/^\//, ''));
+  let url = first.href;
   do {
     if (seen.has(url)) throw new Error('Repeated GitHub page');
     seen.add(url);
@@ -132,7 +133,8 @@ async function githubRequest({ account, endpoint, method, body, paginate }) {
     if (endpoint === 'graphql' && item?.errors?.length) return { status: 502 };
     if (!paginate) return { data: item };
     results.push(item);
-    url = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link'))?.[1];
+    const next = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get('link'))?.[1];
+    url = next && first.origin + first.pathname + new URL(next).search;
   } while (url);
   return { data: results.flat() };
 }

@@ -12,6 +12,7 @@ import {
   headlineOf,
   needsReview,
   newCommitsReason,
+  pollFailureNotice,
   readConfig,
   repoSlugOf,
   reposForSession,
@@ -328,4 +329,20 @@ test('a teammate pull request that only merged main since my review says so', as
   const state = { started: '2026-12-03T10:00:00Z', feedbackSeen: {}, announcedHeads: {} };
   const result = await check({ config, gh: fakeGh(routes), me: 'me', state, now: () => '2026-12-03T16:05:00Z' });
   assert.deepEqual(result.toReview.map(({ reason }) => reason), ['new commits since your review: only a merge from main']);
+});
+
+test('a run of failed checks is reported once, and again only after a check succeeds', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poll-failure-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'failing.json');
+  const error = new Error('GitHub proxy answered 403');
+  const poll = (failure, minute) => pollFailureNotice(file, failure, `2026-01-01T00:0${minute}:00.000Z`);
+
+  assert.deepEqual([poll(error, 0), poll(error, 1)], [null, null]);
+  assert.match(poll(error, 2), /every check since 2026-01-01T00:00:00\.000Z has failed \(GitHub proxy answered 403\)/);
+  assert.equal(poll(error, 3), null);
+
+  assert.equal(poll(undefined, 4), null);
+  assert.deepEqual([poll(error, 5), poll(error, 6)], [null, null]);
+  assert.match(poll(error, 7), /since 2026-01-01T00:05/);
 });
