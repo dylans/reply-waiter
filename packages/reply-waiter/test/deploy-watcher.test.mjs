@@ -91,6 +91,27 @@ test('shell commands that merge, push or deploy become deploy requests, and othe
   assert.deepEqual(requests('ls -la'), []);
 });
 
+test('shell redirects are not read as arguments', () => {
+  const requests = command => deployRequests(command, { cwd: '/work/web', git: fakeGit(), output: '' });
+  const push = [{ type: 'push', host: 'github.com', repo: 'acme/web', branch: 'main', sha }];
+  for (const command of [
+    'git push 2>&1',
+    'git push 2>&1 | tail',
+    'git push origin main 2>&1 | tail -5',
+    'git push > push.log 2>&1',
+    'git push origin main >push.log 2>/dev/null',
+    'git push &> push.log',
+    'git push origin main>>push.log',
+    'git push < /dev/null',
+    '2>&1 git push',
+  ]) {
+    assert.deepEqual(requests(command), push, command);
+  }
+  assert.deepEqual(requests('gh pr merge 2>&1 42 --squash'), [{ type: 'merge', via: 'github', repo: 'acme/web', pull: '42' }]);
+  assert.deepEqual(requests('gh pr merge --subject "a > b" 42'), [{ type: 'merge', via: 'github', repo: 'acme/web', pull: '42' }]);
+  assert.deepEqual(requests("gh pr merge --subject '2>&1' 42"), [{ type: 'merge', via: 'github', repo: 'acme/web', pull: '42' }]);
+});
+
 test('flux, kubectl apply and kargo commands name the resources and the cluster flags they used', () => {
   const git = fakeGit();
   assert.deepEqual(deployRequests('flux reconcile ks apps -n apps --context kind-dev --with-source', { cwd: '/w', git }), [

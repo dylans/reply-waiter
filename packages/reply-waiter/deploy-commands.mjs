@@ -8,8 +8,28 @@ const commandSegments = command =>
     .map(segment => segment.trim())
     .filter(Boolean);
 
+const redirect = /^([^<>"'\\]*?)&?(?:>>|>\||>&|<<<|<<|<&|<>|>|<)(.*)$/;
+
+function withoutRedirects(words) {
+  const kept = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const [, before, target] = redirect.exec(words[index]) ?? [];
+    if (before === undefined) {
+      kept.push(words[index]);
+      continue;
+    }
+    if (before && !/^\d+$/.test(before)) {
+      kept.push(before);
+    }
+    if (!target) {
+      index += 1;
+    }
+  }
+  return kept;
+}
+
 const wordsOf = segment =>
-  (segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
+  withoutRedirects(segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
 
 const launchers = new Set(['npx', 'pnpx', 'bunx', 'sudo', 'env', 'command', 'exec', 'time']);
 
