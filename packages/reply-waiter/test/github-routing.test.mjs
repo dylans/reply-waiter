@@ -230,6 +230,17 @@ test('teammate pull requests to review always go to the starting session', async
   assert.equal(store.takePending('c'), null);
 });
 
+test('only a publish script being run claims the pull requests it prints', () => {
+  const actions = command => toolActions({ tool_input: { command }, tool_response: { stdout: 'https://github.com/acme/app/pull/3' } }).map(({ kind }) => kind);
+  for (const command of [
+    'node scripts/publish.mjs', 'cd /work && ./publish.sh --draft', 'npm run publish:docs', 'yarn docs:publish',
+    'DRAFT=1 bash "tools/publish-pr.sh"', 'make publish', '/opt/bin/publish-pr',
+  ]) assert.deepEqual(actions(command), ['claim'], command);
+  for (const command of [
+    'cat docs/publish.md', 'gh pr list --search publish', 'grep -rn publish .', 'git log --grep=publish', 'node build.mjs publish.md', 'ls publish',
+  ]) assert.deepEqual(actions(command), [], command);
+});
+
 const noEvents = () => ({ feedback: [], toReview: [], attention: [], closed: [] });
 
 const event = (number, ref, extra = {}) => ({ repo: 'acme/app', pull: pull(number, 'me', `h${number}`, ref), ...extra });

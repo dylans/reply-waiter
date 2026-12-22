@@ -170,6 +170,13 @@ export function pullsIn(text) {
 
 const claimedLine = /^claimed ([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)#(\d+)$/m;
 
+const publishScript = new RegExp(
+  '(?:^|[;&|(])\\s*(?:\\w+=\\S*\\s+)*(?:' + [
+    '(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?["\']?[\\w:.-]*publish',
+    '(?:npx\\s+)?(?:node|bun|deno\\s+run|tsx|bash|zsh|sh|python3?|uv\\s+run|ruby|make)\\s+(?:-\\S+\\s+)*["\']?[^\\s"\';&|]*publish',
+    '["\']?[\\w~.$/{}-]*publish',
+  ].join('|') + ')[\\w:.-]*["\']?(?=[\\s;&|)]|$)', 'm');
+
 export function toolActions(input) {
   const command = commandOf(input);
   const output = stringsIn(input.tool_response).join('\n');
@@ -177,7 +184,7 @@ export function toolActions(input) {
   if (/github-watcher\.mjs\s+claim\b/.test(command)) {
     return claimed ? [{ kind: 'claim', repo: claimed[1], number: Number(claimed[2]) }] : [];
   }
-  if (/\bgh\s+pr\s+create\b|\bpublish\b/.test(command)) {
+  if (/\bgh\s+pr\s+create\b/.test(command) || publishScript.test(command)) {
     return pullsIn(output).map(pull => ({ kind: 'claim', ...pull }));
   }
   if (/\bgh\s+(pr\s+(comment|review)|api)\b/.test(command)) {

@@ -487,7 +487,7 @@ The watcher makes at most three extra calls per new removal. It looks for checks
 
 Several sessions often work in one repository at once. Each of your pull requests wakes the session that opened it, not whichever session happened to start the watcher:
 
-- When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
+- When a session runs `gh pr create`, or runs a publish script (such as `./publish.sh` or `npm run publish:docs`) that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
 - The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
 - A session that didn't start the watcher waits for its own events only, and wakes when one arrives. When the polling session wakes or ends, one waiting session takes over polling within 15 seconds. The GitLab, GlitchTip, Sentry and Granola watchers do the same.
 - `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. The previous owner gets a notice when a claim moves.

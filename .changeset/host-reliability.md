@@ -12,3 +12,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - One pull request or merge request that fails to load no longer hides the others. It keeps its place, catches up when it loads again, and is reported after three failures in a row.
 - GitHub feedback that lands while a poll is reading reviews and comments is no longer lost.
 - Feedback posted just before one of your pull requests merges or closes arrives with that notice.
+- Reading or searching for something named "publish" no longer moves the pull requests it prints to that session.
