@@ -1,5 +1,28 @@
 # @dylans/reply-waiter
 
+## 0.21.0
+
+### Minor Changes
+
+- d5165f8: Watch CARLOS deploys, on hosted and self-hosted consoles. A `carlos deploy` that returns before its rollout ends wakes the session when the build is live, failed, replaced or can't be followed, read with `carlos rollout status`.
+- b473b91: Add `reply-waiter doctor`, a read-only check of the installed hooks, credentials, config files, last polls, leftover locks and credential proxy. It says how to fix each problem and exits 1 when something is broken. Use `--online` to test the credentials and `--json` for scripts. The watchers now record their last good poll and last error in the state directory.
+
+### Patch Changes
+
+- d5165f8: An Amadan branch landed with `amadan branch merge -squash` and then deleted is reported as merged. It was reported as closed or abandoned.
+- 7142634: Replies are harder to miss:
+
+  - A second reply sent while the agent is working now arrives, in Claude Code and Codex.
+  - One brief refusal or rate limit no longer ends a wait. The hook says so when it stops watching a thread, and at most once a day per service in each session when checks keep failing.
+  - Codex restarts its background worker at the end of a turn when replies are still pending, and a running worker notices sources you turn on later.
+  - Hooks that run at the same time no longer overwrite each other's lists of comments and threads.
+  - A reply handed between sessions more than once still reaches the next one, or the digest.
+  - When a Wake server is unavailable, the hook checks the thread itself.
+
+  Reply text now arrives quoted line by line. Google sign-in uses `state` and PKCE and ignores unrelated requests. State files are readable only by you, and a lock left by a process that has ended is freed even if its process ID is in use again.
+
+- d5165f8: Deploy commands with shell redirects, such as `git push 2>&1 | tail`, start a deploy watch. The redirect was read as an argument before.
+
 ## 0.20.5
 
 ### Patch Changes
