@@ -634,11 +634,18 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     if (openNow.has(key) || !config.repos.includes(own.repo)) {
       continue;
     }
+    const pull = { number: own.number, title: own.title, head: { ref: own.ref ?? null } };
     let detail;
     try {
-      detail = githubAdapter(gh, own.repo).request(own.number);
+      const host = githubAdapter(gh, own.repo);
+      detail = host.request(own.number);
+      if (detail?.state === 'closed') {
+        const { fresh, cursors } = feedbackOn(host, own.number, key);
+        if (Object.keys(cursors).length) nextState.feedbackSeen[key] = cursors;
+        if (fresh.length) feedback.push({ repo: own.repo, pull: { ...pull, head: { ...pull.head, sha: detail.head?.sha } }, items: fresh });
+      }
     } catch (error) {
-      await unreadable({ repo: own.repo, pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } }, key, error });
+      await unreadable({ repo: own.repo, pull, key, error });
       if (nextState.unread[key] < failedPollsBeforeNotice) continue;
     }
     delete nextState.unread[key];
@@ -647,7 +654,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     if (detail?.state === 'closed') {
       closed.push({
         repo: own.repo,
-        pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } },
+        pull,
         merged: Boolean(detail.merged_at),
       });
     }

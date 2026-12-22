@@ -153,6 +153,23 @@ test('one pull request that cannot be read leaves the others alone, keeps its pl
   assert.deepEqual(recovered.state.unread, {});
 });
 
+test('feedback posted just before a merge arrives with the merge notice, once', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], ...runs('h1', 'success') };
+  const open = await poll(routes, start, 1);
+  const approval = { id: 3, user: { login: 'sam' }, state: 'APPROVED', body: 'Fix the leak in a follow-up', submitted_at: '2026-12-08T10:01:30Z' };
+  Object.assign(routes, {
+    'repos/acme/app/pulls?': [],
+    'repos/acme/app/pulls/1/reviews': [approval],
+    'repos/acme/app/pulls/1/comments': [],
+    'repos/acme/app/pulls/1': [{ state: 'closed', merged_at: '2026-12-08T10:01:40Z', head: { sha: 'h1' } }],
+  });
+  const merged = await poll(routes, JSON.parse(JSON.stringify(open.state)), 2);
+  assert.deepEqual(merged.feedback.flatMap(({ items }) => items), [approval]);
+  assert.match(wakeMessage(merged), /merged[\s\S]*sam: approved \("Fix the leak in a follow-up"\)/);
+  const later = await poll(routes, merged.state, 3);
+  assert.deepEqual([later.feedback, later.closed], [[], []]);
+});
+
 test('a closed pull request that cannot be read does not stop the others', async () => {
   const state = { ...start, ownOpen: Object.fromEntries([1, 2].map(number => [`acme/app#${number}`, { repo: 'acme/app', number, title: `PR ${number}`, ref: null }])) };
   const gh = fakeGh({ 'repos/acme/app/pulls/2': [{ state: 'closed', merged_at: '2026-12-08T10:00:00Z' }] });
