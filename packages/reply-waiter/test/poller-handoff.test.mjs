@@ -91,12 +91,9 @@ for (const [name, config] of Object.entries(configs)) {
 
     first.kill('SIGKILL');
     await once(first, 'exit');
-    const before = polls().length;
-    await until(() => polls().length > before + 6, 'a waiting session to poll');
-
-    const pollers = new Set(polls().slice(before));
-    assert.equal(pollers.size, 1);
-    assert.ok(others.some(({ pid }) => pollers.has(pid)));
+    const taken = () => polls().filter(pid => others.some(child => child.pid === pid));
+    await until(() => taken().length > 12, 'a waiting session to poll');
+    assert.equal(new Set(taken()).size, 1);
     assert.ok(others.every(({ exitCode }) => exitCode === null));
   });
 }

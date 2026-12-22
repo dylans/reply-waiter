@@ -18,6 +18,15 @@ export const readHolder = file => {
   }
 };
 
+const leftBehind = file => {
+  try {
+    const holder = Number(fs.readFileSync(file, 'utf8'));
+    return !holder || !isRunning(holder);
+  } catch {
+    return false;
+  }
+};
+
 const createExclusive = (file, pid) => {
   const draft = `${file}.new-${pid}`;
   fs.writeFileSync(draft, String(pid));
@@ -62,7 +71,7 @@ export function claimLock(file, pid = process.pid) {
     return false;
   }
   try {
-    if (readHolder(file) === holder || Number.isNaN(readHolder(file))) {
+    if (leftBehind(file)) {
       fs.rmSync(file, { force: true });
     }
     return createExclusive(file, pid);
