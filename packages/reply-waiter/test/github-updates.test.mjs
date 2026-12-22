@@ -206,6 +206,34 @@ test('a title or description changed on the same head is reported, and a new com
   assert.deepEqual(kinds(pushed), []);
 });
 
+test('saved state keeps a hash of the description, and still compares a description saved in full', async () => {
+  const described = body => ({ 'repos/acme/app/pulls?': [pull(2, 'h1', { body })], ...runs('h1', 'success') });
+  const saved = { ...start, editsSeen: { 'acme/app#2': { head: 'h1', title: 'PR 2', body: 'Long text' } } };
+  const same = await poll(described('Long text'), saved, 1);
+  assert.deepEqual(same.updates, []);
+  assert.doesNotMatch(JSON.stringify(same.state), /Long text/);
+  const text = result => result.updates.map(update => update.text);
+  assert.deepEqual(text(await poll(described('New text'), saved, 1)), ['the description changed without a new commit']);
+  assert.deepEqual(text(await poll(described('New text'), same.state, 2)), ['the description changed without a new commit']);
+});
+
+test('state for closed pull requests is dropped, while cursors stay for a reopened one', async () => {
+  const key = 'acme/app#1';
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1'), teammate], 'repos/acme/app/issues/1/comments': [comment], ...runs('h1', 'failure') };
+  const open = await poll(routes, { ...start, announcedHeads: { 'other/app#9': 'x9' } }, 1);
+  Object.assign(routes, { 'repos/acme/app/pulls?': [], 'repos/acme/app/pulls/1': [{ state: 'closed', head: { sha: 'h1' } }] });
+  const closed = await poll(routes, JSON.parse(JSON.stringify(open.state)), 2);
+  const holding = name => Object.entries(closed.state).filter(([, entries]) => entries?.[name]).map(([field]) => field);
+  assert.deepEqual([holding(key), holding('acme/app#3'), holding('other/app#9')], [['feedbackSeen'], [], ['announcedHeads']]);
+  routes['repos/acme/app/pulls?'] = [pull(1, 'h1')];
+  assert.deepEqual((await poll(routes, closed.state, 3)).feedback, []);
+  routes['repos/acme/app/pulls?'] = [];
+  const later = await check({ config, gh: fakeGh(routes), me: 'me', state: closed.state, now: () => '2027-03-20T10:00:00Z' });
+  assert.deepEqual(later.state.feedbackSeen, {});
+});
+
 test('review threads are read only when watchReviewThreads is on, and report a resolve or unresolve since the last poll', async () => {
   const routes = { 'repos/acme/app/pulls?': [pull(3, 'h1')], 'repos/acme/app/pulls/3': [{}], ...runs('h1', 'success') };
   const threads = [{ id: 't1', isResolved: false, path: 'a.ts' }];

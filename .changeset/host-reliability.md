@@ -18,3 +18,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - The GitLab watcher says so once when three checks of a project in a row fail, or when it has no token for it.
 - Two timeline events on one GitHub pull request in the same second are both reported.
 - A claim or bound pull request matches the configured repository name in any letter case.
+- Saved GitHub state drops closed pull requests and stores a hash of each description instead of its text.

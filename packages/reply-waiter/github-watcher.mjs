@@ -116,14 +116,16 @@ function ownStatuses(host, sha) {
   }
 }
 
+const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
 function editsOnSameHead(pull, seen) {
-  const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', body: pull.body ?? '' };
+  const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', bodyHash: hashOf(pull.body ?? '') };
   if (!seen || seen.head !== now.head) {
     return { changes: [], next: now };
   }
   const changes = [
     ...(seen.title !== now.title ? ['the title changed without a new commit'] : []),
-    ...(seen.body !== now.body ? ['the description changed without a new commit'] : []),
+    ...((seen.bodyHash ?? hashOf(seen.body ?? '')) !== now.bodyHash ? ['the description changed without a new commit'] : []),
   ];
   return { changes, next: now };
 }
@@ -651,6 +653,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       });
     }
   }
+  forgetClosed(nextState, { repos: config.repos, open: openNow, now: now() });
   if (config.quiet) {
     const observed = Date.parse(now());
     for (const entry of [...feedback, ...toReview, ...attention, ...updates]) {
@@ -659,6 +662,23 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     }
   }
   return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.size ? { holds: [...holds.values()] } : {}) };
+}
+
+const cursorFields = ['feedbackSeen', 'eventsSeen'];
+const keepCursorsHours = 90 * 24;
+
+const cursorAt = cursor =>
+  typeof cursor === 'string' ? cursor : cursor.at ?? Object.values(cursor).map(({ at }) => at).sort().at(-1) ?? '';
+
+function forgetClosed(state, { repos, open, now }) {
+  const oldest = hoursBefore(now, keepCursorsHours);
+  for (const [field, entries] of Object.entries(state)) {
+    if (field === 'started' || field === 'ownOpen') continue;
+    for (const [key, value] of Object.entries(entries)) {
+      const closed = repos.includes(key.split('#')[0]) && !open.has(key) && !state.ownOpen[key];
+      if (closed && (!cursorFields.includes(field) || cursorAt(value) < oldest)) delete entries[key];
+    }
+  }
 }
 
 const isRecent = (pull, nowIso, hours) =>
