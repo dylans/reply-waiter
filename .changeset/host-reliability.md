@@ -14,3 +14,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - Feedback posted just before one of your pull requests merges or closes arrives with that notice.
 - Reading or searching for something named "publish" no longer moves the pull requests it prints to that session.
 - `review check` leaves out the author's own 👀.
+- A queued review stays queued when GitHub cannot be read, instead of disappearing.

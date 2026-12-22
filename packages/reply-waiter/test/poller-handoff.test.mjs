@@ -127,6 +127,28 @@ test('github: a failed first check is retried until it works', async t => {
   assert.equal(child.exitCode, null);
 });
 
+test('github: a queued review survives a failed check and arrives once GitHub answers', async t => {
+  const queued = { number: 9, state: 'open', title: 'Change', user: { login: 'author' }, head: { sha: 'abc', ref: 'topic' }, base: { ref: 'main', sha: 'base' } };
+  const { dir, gh, start, polls, waits } = machine(t, 'github', place => ({
+    ...configs.github(place), reviewRules: [{ name: 'all', when: { authors: ['author'] }, action: 'review' }],
+  }));
+  const poller = start('a');
+  await until(() => polls().includes(poller.pid), 'the first poll');
+  const script = fs.readFileSync(gh, 'utf8');
+  fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
+  routingStore(dir).addPending('b', { toReview: [{ repo: 'acme/app', pull: queued, reason: 'new', decision: { action: 'review', rule: 'all' } }] });
+  const waiter = start('b');
+  const woke = ending(waiter);
+  await waits('b');
+  await until(() => polls().filter(pid => pid === waiter.pid).length > 3, 'several failed checks');
+  assert.equal(waiter.exitCode, null);
+  fs.writeFileSync(gh, script.replace("case \"$4\" in", `case "$4" in */pulls/9) echo '[${JSON.stringify(queued)}]' ;;`), { mode: 0o700 });
+  fs.rmSync(path.join(dir, 'refusal'));
+  const { code, text } = await woke;
+  assert.equal(code, 2, text);
+  assert.match(text, /#9/);
+});
+
 for (const [what, prepare] of [
   ['is signed out', ({ dir }) => fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad credentials (HTTP 401)\n')],
   ['is missing', ({ gh }) => fs.rmSync(gh)],

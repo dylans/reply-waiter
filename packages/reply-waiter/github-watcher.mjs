@@ -359,7 +359,7 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now, requ
 const reportPolicyError = (reporter, key, sha, error) =>
   reporter.reportOnce(`review-policy:${key}@${sha}`, error, { service: 'github' });
 
-export async function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), reporter }) {
+export async function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), reporter, keep = () => {} }) {
   const reports = [];
   const seen = new Set(share.toReview.filter(entry => !entry.queuedAt).map(entry => pullKey(entry.repo, entry.pull.number)));
   share.toReview = share.toReview.filter(entry => {
@@ -381,6 +381,7 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
       return true;
     } catch (error) {
       reports.push(reportPolicyError(reporter, key, pull.head.sha, error));
+      if (!/HTTP 404|answered 404/.test(error.message)) keep(entry);
       return false;
     }
   });
@@ -1016,7 +1017,8 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   );
   const messageFor = async (share, gh, me) => {
     if (share.toReview.some(entry => entry.decision && entry.queuedAt)) {
-      await refreshReviews(share, { config: found, profile, gh, me, reporter });
+      const keep = entry => store[entry.decision.action === 'queue' ? 'addBatch' : 'addPending'](session, { toReview: [entry] });
+      await refreshReviews(share, { config: found, profile, gh, me, reporter, keep });
     }
     const wake = alertMessage(share, { config, store, session });
     const hint = profile && wake ? muteLine(share) : null;
