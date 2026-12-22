@@ -46,7 +46,8 @@ globalThis.fetch = async () => {
 };
 `,
   );
-  fs.writeFileSync(path.join(dir, 'gh'), `#!/bin/sh\necho "$PPID" >> '${log}'\ncase "$4" in user) echo '[{"login":"reader"}]' ;; *) echo '[]' ;; esac\n`, { mode: 0o700 });
+  const gh = path.join(dir, 'gh');
+  fs.writeFileSync(gh, `#!/bin/sh\necho "$PPID" >> '${log}'\n[ -f '${dir}/refusal' ] && { read -r line < '${dir}/refusal'; echo "$line" >&2; exit 1; }\ncase "$4" in user) echo '[{"login":"reader"}]' ;; *) echo '[]' ;; esac\n`, { mode: 0o700 });
   fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(config(dir)));
   const start = session => {
     const child = spawn(process.execPath, ['--import', preload, path.join(root, `${name}-watcher.mjs`)], {
@@ -68,7 +69,7 @@ globalThis.fetch = async () => {
   };
   const polls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map(Number) : []);
   const waits = session => until(() => fs.existsSync(path.join(dir, `${name}-session-${session}.lock`)), `${session} to wait`);
-  return { dir, start, polls, waits };
+  return { dir, gh, start, polls, waits };
 }
 
 const configs = {
@@ -112,3 +113,34 @@ test('github: a poller that wakes its own session hands polling to a waiting ses
   await until(() => polls().includes(second.pid), 'the waiting session to poll');
   assert.equal(second.exitCode, null);
 });
+
+const ending = child => {
+  let text = '';
+  child.stderr.on('data', data => (text += data));
+  return once(child, 'exit').then(([code]) => ({ code, text }));
+};
+
+test('github: a failed first check is retried until it works', async t => {
+  const { dir, start, polls } = machine(t, 'github', configs.github);
+  fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
+  const child = start('a');
+  await until(() => polls().length > 0, 'the first check');
+  fs.rmSync(path.join(dir, 'refusal'));
+  await until(() => fs.existsSync(path.join(dir, 'github-watcher-acme-app.json')), 'a saved check');
+  assert.equal(child.exitCode, null);
+});
+
+for (const [what, prepare] of [
+  ['is signed out', ({ dir }) => fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad credentials (HTTP 401)\n')],
+  ['is missing', ({ gh }) => fs.rmSync(gh)],
+]) {
+  test(`github: when gh ${what}, the session is told once and the watcher stops`, async t => {
+    const place = machine(t, 'github', configs.github);
+    prepare(place);
+    const first = await ending(place.start('a'));
+    assert.equal(first.code, 2);
+    assert.match(first.text, /gh is missing or signed out/);
+    assert.deepEqual(await ending(place.start('a')), { code: 0, text: '' });
+    assert.equal(fs.existsSync(path.join(place.dir, 'github-watcher-acme-app.lock')), false);
+  });
+}

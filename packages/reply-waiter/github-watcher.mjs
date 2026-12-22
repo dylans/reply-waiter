@@ -82,10 +82,10 @@ export function makeGh(config, run) {
   const env = { ...process.env };
   if (config.ghUser) {
     delete env.GH_TOKEN;
-    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   }
   const api = apiPath =>
-    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
+    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }))?.flat() ?? [];
   api.retryJob = apiPath => run('gh', ['api', '--method', 'POST', '--silent', apiPath], { env, stdio: 'ignore' });
   api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
   api.graphql = (query, variables) =>
@@ -274,6 +274,15 @@ export function pollFailureNotice(file, error, now = new Date().toISOString()) {
   return tell
     ? `GitHub: every check since ${since} has failed (${error.message}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
     : null;
+}
+
+const signInFailed = error =>
+  (error.code === 'ENOENT' && error.path === 'gh') || error.status === 4 || /HTTP 401|answered 401|no oauth token/i.test(error.message);
+
+function signInNotice(file) {
+  if (readJsonFile(file, {}).signedOut) return null;
+  writeJsonFile(file, { signedOut: true });
+  return 'GitHub: the watcher stopped because gh is missing or signed out. Run gh auth login, or renew the credential the proxy uses. Reviews, comments and check results reach this session again from its next turn.';
 }
 
 export function explainReview(target, { profile = readProfile(), config = readConfig(configPath('github'), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
@@ -963,12 +972,15 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     let initial = true;
     while (Date.now() < giveUpAt) {
       let result, failure;
+      let signedOut = false;
       try {
         gh ??= makeGh(config);
         me ??= gh('user')[0]?.login;
-        if (me) result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
+        if (!me) throw new Error('GitHub did not say who is signed in');
+        result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
       } catch (error) {
         failure = error;
+        signedOut = !me && signInFailed(error);
         await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
       }
       let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
@@ -977,14 +989,15 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
         waiting = mergeShares(waiting, own);
       }
-      const notice = pollFailureNotice(path.join(stateDir(), `${stateName}-failing.json`), failure);
+      const failing = path.join(stateDir(), `${stateName}-failing.json`);
+      const notice = signedOut ? signInNotice(failing) : pollFailureNotice(failing, failure);
       const message = [notice, await messageFor(waiting, gh, me)].filter(Boolean).join('\n');
       if (result) writeState(result.state);
       if (message) {
         releaseLock(lock);
         wakeWatcher(message);
       }
-      if (!me) break;
+      if (signedOut) break;
       if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }
