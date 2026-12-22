@@ -117,6 +117,61 @@ test('a token that cannot read commit statuses still gets check results', async 
   assert.deepEqual(result.attention.flatMap(({ reasons }) => reasons), ['failing checks: job0']);
 });
 
+test('one pull request that cannot be read leaves the others alone, keeps its place and is reported once', async () => {
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'h1'), pull(2, 'h2'), teammate],
+    'repos/acme/app/issues/1/comments': [comment], 'repos/acme/app/issues/2/comments': [{ ...comment, id: 2 }],
+    ...runs('h1', 'success'), ...runs('h2', 'success'),
+  };
+  const gh = fakeGh(routes);
+  let broken = ['commits/h1/check-runs', 'pulls/3/reviews'];
+  const reported = [];
+  const read = (state, minute) => check({
+    config, me: 'me', state: JSON.parse(JSON.stringify(state)), now: () => `2026-12-08T10:0${minute}:00Z`,
+    reporter: { reportOnce: key => reported.push(key) },
+    gh: url => {
+      if (broken.some(part => url.includes(part))) throw new Error('Command failed: gh api\ngh: Bad gateway (HTTP 502)\n');
+      return gh(url);
+    },
+  });
+  const seen = result => [...result.feedback, ...result.toReview].map(({ pull: { number } }) => number);
+  const first = await read(start, 1);
+  assert.deepEqual(seen(first), [2]);
+  assert.deepEqual(reported, ['poll:acme/app#1', 'poll:acme/app#3']);
+  assert.equal(first.state.feedbackSeen['acme/app#1'], undefined);
+  const second = await read(first.state, 2);
+  assert.deepEqual([seen(second), second.attention], [[], []]);
+  const third = await read(second.state, 3);
+  assert.deepEqual(third.attention.map(({ pull: { number }, reasons }) => [number, reasons[0]]), [1, 3].map(number =>
+    [number, 'could not be read in 3 checks in a row (gh: Bad gateway (HTTP 502)). Its updates are not reaching this session']));
+  assert.deepEqual((await read(third.state, 4)).attention, []);
+  broken = [];
+  const recovered = await read(third.state, 5);
+  assert.deepEqual(seen(recovered), [1, 3]);
+  assert.deepEqual(recovered.state.unread, {});
+});
+
+test('a closed pull request that cannot be read does not stop the others', async () => {
+  const state = { ...start, ownOpen: Object.fromEntries([1, 2].map(number => [`acme/app#${number}`, { repo: 'acme/app', number, title: `PR ${number}`, ref: null }])) };
+  const gh = fakeGh({ 'repos/acme/app/pulls/2': [{ state: 'closed', merged_at: '2026-12-08T10:00:00Z' }] });
+  const read = previous => check({
+    config, me: 'me', state: previous, now: () => '2026-12-08T10:01:00Z',
+    gh: url => {
+      if (url.endsWith('/pulls/1')) throw new Error('HTTP 404');
+      return gh(url);
+    },
+  });
+  let result = await read(state);
+  assert.deepEqual(result.closed.map(({ pull: { number } }) => number), [2]);
+  assert.deepEqual(Object.keys(result.state.ownOpen), ['acme/app#1']);
+  result = await read(result.state);
+  result = await read(result.state);
+  assert.deepEqual(result.attention.map(({ pull: { number } }) => number), [1]);
+  assert.deepEqual([result.state.ownOpen, result.state.unread], [{}, {}]);
+});
+
 test('a title or description changed on the same head is reported, and a new commit is not', async () => {
   const routes = { 'repos/acme/app/pulls?': [pull(2, 'h1')], 'repos/acme/app/pulls/2': [{}], ...runs('h1', 'success') };
   const first = await poll(routes, start, 1);

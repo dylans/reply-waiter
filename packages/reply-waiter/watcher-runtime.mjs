@@ -8,6 +8,8 @@ import {
 import { installGroups, providers } from './presets.mjs';
 
 export const giveUpAfterMs = 24 * 60 * 60 * 1000;
+export const failedPollsBeforeNotice = 3;
+export const lastLine = error => String(error.message).trim().split('\n').at(-1);
 export const stateDir = () => process.env.REPLY_WAITER_STATE_DIR ?? path.join(os.homedir(), '.cache', 'reply-waiter');
 export const configPath = (name, home = os.homedir()) =>
   process.env[`REPLY_WAITER_${name.toUpperCase()}_CONFIG`] ?? path.join(home, '.config', 'reply-waiter', `${name}.json`);

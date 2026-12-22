@@ -147,6 +147,38 @@ test('state saved from the oldest 100 notes raises only what is newer than the l
   assert.equal(source.calls.filter(url => url.includes('/notes?')).length, 1);
 });
 
+test('one merge request that cannot be read leaves the others alone and catches up later', async () => {
+  const errors = [];
+  const saved = (await run({ requests: [request(6), request(7)], notes: { 6: [note(60, { created_at: before })], 7: [] } }, undefined)).state;
+  const data = { requests: [request(6), request(7)], notes: { 6: [note(60, { created_at: before }), note(61, { body: 'Missed' })], 7: [note(70)] } };
+  const broken = api(data);
+  const poll = (get, state, at) => run(null, JSON.parse(JSON.stringify(state)), { get, now: at, onError: (error, _, key) => errors.push([key, error.message]) });
+  const refused = url => (url.includes('/6/notes') ? Promise.reject(new Error('GitLab answered 500')) : broken.get(url));
+  const first = await poll(refused, saved, '2026-12-14T10:05:00Z');
+  assert.deepEqual(kinds(first), ['comment !7']);
+  assert.deepEqual(errors, [['request:6', 'GitLab answered 500']]);
+  const second = await poll(refused, first.state, '2026-12-14T10:10:00Z');
+  assert.deepEqual(kinds(second), []);
+  const third = await poll(refused, second.state, '2026-12-14T10:15:00Z');
+  assert.deepEqual(kinds(third), ['pipeline !6']);
+  assert.match(wakeMessage(third.events), /unavailable: could not be read in 3 checks in a row \(GitLab answered 500\)/);
+  assert.deepEqual(kinds(await poll(refused, third.state, '2026-12-14T10:20:00Z')), []);
+  const recovered = await poll(async url => {
+    if (url.includes('/merge_requests?')) return [];
+    if (/merge_requests\/6$/.test(url)) return { ...request(6), state: 'opened' };
+    return broken.get(url);
+  }, third.state, '2026-12-14T10:25:00Z');
+  assert.deepEqual(recovered.events.map(event => event.detail), ['sam: Missed']);
+  assert.equal(recovered.state.requests[6].unread, undefined);
+});
+
+test('a new merge request that could not be read at first is still announced', async () => {
+  const data = { requests: [request(9, { created_at: fresh })], notes: { 9: [note(90)] } };
+  const failed = await run(null, { since, requests: {}, issues: [] }, { get: url => (url.includes('/notes') ? Promise.reject(new Error('GitLab answered 502')) : api(data).get(url)) });
+  const next = await run(data, failed.state, { now: '2026-12-14T10:10:00.000Z' });
+  assert.deepEqual(kinds(next), ['opened !9', 'comment !9']);
+});
+
 test('an old merge request newly in view only raises notes written since the last look', async () => {
   const result = await run({ requests: [request(8)], notes: { 8: [note(80, { created_at: before }), note(81)] } }, { since, requests: {}, issues: [] });
   assert.deepEqual(result.events.map(event => event.detail), ['sam: Looks good']);

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending, failedPollsBeforeNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -274,7 +274,6 @@ const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedH
 
 const writeState = state => writeJsonFile(stateFile(), state);
 
-const failedPollsBeforeNotice = 3;
 
 export function pollFailureNotice(file, error, now = new Date().toISOString()) {
   if (!error) {
@@ -285,7 +284,7 @@ export function pollFailureNotice(file, error, now = new Date().toISOString()) {
   const tell = !told && count + 1 >= failedPollsBeforeNotice;
   writeJsonFile(file, { since, count: count + 1, told: told || tell });
   return tell
-    ? `GitHub: every check since ${since} has failed (${error.message}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
+    ? `GitHub: every check since ${since} has failed (${lastLine(error)}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
     : null;
 }
 
@@ -411,6 +410,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     editsSeen: { ...state.editsSeen },
     stances: {},
     unchanged: {},
+    unread: { ...state.unread },
   };
   const closed = [];
   const openNow = new Set();
@@ -419,12 +419,29 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
   const hasCiRules = config.reviewRules?.some(rule => rule.when.ci);
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
+  const savedPoint = (valueOf, key) => {
+    const values = Object.keys(nextState).filter(field => field !== 'started' && field !== 'unread').map(field => [field, valueOf(field)]);
+    const lists = [feedback, toReview, attention, updates, readinessDigest].map(list => [list, list.length]);
+    return () => {
+      for (const [list, length] of lists) list.length = length;
+      for (const [field, value] of values) {
+        if (value === undefined) delete nextState[field][key];
+        else nextState[field][key] = value;
+      }
+    };
+  };
+  const unreadable = async ({ repo, pull, key, error }) => {
+    nextState.unread[key] = (nextState.unread[key] ?? 0) + 1;
+    await reporter?.reportOnce(`poll:${key}`, error, { service: 'github' });
+    if (nextState.unread[key] === failedPollsBeforeNotice) {
+      attention.push({ repo, pull, reasons: [`could not be read in ${failedPollsBeforeNotice} checks in a row (${lastLine(error)}). Its updates are not reaching this session`] });
+    }
+  };
   for (const repo of config.repos) {
     const host = githubAdapter(gh, repo);
     const features = reviewFeatures(host, config, 'github');
     const pulls = host.openRequests();
-    for (const pull of pulls) {
-      const key = `${repo}#${pull.number}`;
+    const readPull = async (pull, key, keepSoFar) => {
       const runFeature = async (id, evidence, errorKey, options) => {
         const prior = state.reviewHolds?.[key];
         const previous = {
@@ -444,7 +461,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       };
       if (config.watchOwnPullRequests && login(pull) === me) {
         if (features.cancellations && !pull.draft) await runFeature('cancellations', host.reviewEvidence(pull, [], me), 'cancelled');
-        openNow.add(key);
+        keepSoFar();
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
         const since = nextState.feedbackSeen[key] ?? lookbackStart;
         const reviews = host.reviews(pull.number);
@@ -484,14 +501,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           updates.push({ repo, pull, kind: 'edited', text });
         }
         if (features.threads) await runFeature('threads', { seen: nextState.threadsSeen[key] ?? {} });
-        continue;
+        return;
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
       const author = login(pull);
       const candidate = author && reviewCandidate(author, me, pull.draft, config.ignoreAuthors?.includes(author));
       const checkCI = features.reviewCI && candidate && !nextState.reviewCI[key]?.includes(pull.head.sha);
       const checkRuns = features.cancellations && candidate;
-      if (!checkCI && !checkRuns && skipQueue) continue;
+      if (!checkCI && !checkRuns && skipQueue) return;
       const reviews = host.reviews(pull.number);
       const lastReviewed = lastReview(reviews, me);
       const checkHold = features.holds && candidate;
@@ -503,7 +520,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (notice && !hold?.held) updates.push({ repo, pull, kind: 'review', text: notice });
       }
       if (checkRuns) await runFeature('cancellations', evidence, 'cancelled', { claimChecked: checkCI });
-      if (skipQueue || hold?.held) continue;
+      keepSoFar();
+      if (skipQueue || hold?.held) return;
       const released = hold?.released;
       const priorMerge = state.unchanged?.[key];
       let mergeOnly = priorMerge?.head === pull.head.sha && priorMerge.previous === lastReviewed;
@@ -516,7 +534,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (stance) nextState.stances[key] = stance.state;
       if (released) delete nextState.announcedHeads[key];
       const reason = stance?.renewed ? 'review requested again' : released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
-      if (!reason) continue;
+      if (!reason) return;
       let diff;
       if (nextState.reviewInputs) {
         const inputs = [config.reviewRules, me, pull.head.sha, pull.base?.sha, pull.user.login, pull.user.type,
@@ -526,8 +544,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         nextState.reviewInputs[key] = fingerprint;
         if (!released && !stance?.renewed && state.reviewInputs?.[key] === fingerprint) {
           const ignored = state.reviewActions?.[key] === 'ignore';
-          if (ignored && !hasCiRules) continue;
-          if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) continue;
+          if (ignored && !hasCiRules) return;
+          if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) return;
         }
         diff = diffCache.get(key);
         if (!diff || diff.head !== pull.head.sha || diff.base !== pull.base?.sha) {
@@ -544,7 +562,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (nextState.reviewActions) {
         nextState.reviewActions[key] = decision.action;
       }
-      if (decision.action === 'ignore') continue;
+      if (decision.action === 'ignore') return;
       const reminder = !stance?.renewed && nextState.announcedHeads[key] === pull.head.sha && sameAction;
       const announce = !reminder || !announcedRecently(key);
       const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
@@ -566,7 +584,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           }
         }
         if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
-          continue;
+          return;
         }
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
@@ -584,15 +602,37 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           });
         }
       }
+    };
+    for (const pull of pulls) {
+      const key = `${repo}#${pull.number}`;
+      openNow.add(key);
+      let undo = savedPoint(field => state[field]?.[key], key);
+      const keepSoFar = () => {
+        undo = savedPoint(field => (['stances', 'unchanged', 'reviewInputs'].includes(field) ? state[field] : nextState[field])?.[key], key);
+      };
+      try {
+        await readPull(pull, key, keepSoFar);
+        delete nextState.unread[key];
+      } catch (error) {
+        undo();
+        await unreadable({ repo, pull, key, error });
+      }
     }
   }
   for (const [key, own] of Object.entries(state.ownOpen ?? {})) {
     if (openNow.has(key) || !config.repos.includes(own.repo)) {
       continue;
     }
+    let detail;
+    try {
+      detail = githubAdapter(gh, own.repo).request(own.number);
+    } catch (error) {
+      await unreadable({ repo: own.repo, pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } }, key, error });
+      if (nextState.unread[key] < failedPollsBeforeNotice) continue;
+    }
+    delete nextState.unread[key];
     delete nextState.ownOpen[key];
     if (nextState.readiness) delete nextState.readiness[key];
-    const detail = githubAdapter(gh, own.repo).request(own.number);
     if (detail?.state === 'closed') {
       closed.push({
         repo: own.repo,

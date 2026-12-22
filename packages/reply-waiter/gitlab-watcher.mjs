@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects, failedPollsBeforeNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -117,11 +117,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = await features.issues({ host, project, updatedAfter, state, me, ignored, enabled: events.issue });
 
   const known = { ...state?.requests };
-  if (features.readiness || features.reviewCI || features.cancellations || features.holds) {
-    await host.tracked(requests, known, saved =>
-      (features.readiness && saved.readiness?.summary) || (features.holds && saved.reviewHold) ||
-      (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
-  }
+  await host.tracked(requests, known, saved =>
+    saved.unread || (features.readiness && saved.readiness?.summary) || (features.holds && saved.reviewHold) ||
+    (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
   const nextRequests = { ...known };
   const found = [];
   const holds = [];
@@ -132,7 +130,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
 
   for (const request of requests) {
     const id = String(request.iid);
-    const before = known[id];
+    const saved = known[id];
+    const before = saved?.unread && !saved.notes ? undefined : saved;
+    const lastRead = saved?.unread?.since ?? since;
     if (project.mineOnly && !isMine(request, me)) continue;
     const ref = requestRef(project, request);
     if (settings.trackOwners && request.source_branch && request.source_project_id === request.target_project_id) ref.branch = request.source_branch;
@@ -143,8 +143,20 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const candidate = request.sha && reviewable;
     const trackComment = features.commits && events.review && candidate;
     const source = host.ref(id);
-    const { page, notes, fresh, ids } = await readNotes(source, before, since);
-    const latest = authoredByMe ? (await source.recentPipelines())?.[0] : null;
+    let latest, read;
+    try {
+      read = await readNotes(source, before, lastRead);
+      latest = authoredByMe ? (await source.recentPipelines())?.[0] : null;
+    } catch (error) {
+      const count = (saved?.unread?.count ?? 0) + 1;
+      nextRequests[id] = { ...before, unread: { count, since: lastRead } };
+      await onError(error, project, `request:${id}`);
+      if (count === failedPollsBeforeNotice) {
+        found.push({ kind: 'pipeline', ...ref, detail: `could not be read in ${count} checks in a row (${lastLine(error)}). Its updates are not reaching this session` });
+      }
+      continue;
+    }
+    const { page, notes, fresh, ids } = read;
     const record = {
       notes: ids,
       newestFirst: true,
@@ -188,7 +200,7 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         else if (!ignoredAuthor) candidates.push({ kind, ...ref, detail });
       };
       if (hold?.notice) incoming('review', hold.notice);
-      if (!before && after(request.created_at, since) && reviewable) {
+      if (!before && after(request.created_at, lastRead) && reviewable) {
         incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
       for (const note of fresh) {
@@ -302,7 +314,8 @@ const label = { mergeReady: 'merge readiness', opened: 'new merge request', read
 
 const describe = event => {
   const title = event.kind === 'pipeline' && event.detail.startsWith('requested rerun') ? 'job retry' :
-    event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
+    event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' :
+    event.kind === 'pipeline' && event.detail.startsWith('could not be read') ? 'unavailable' : label[event.kind];
   const summary = `- ${event.project} ${event.ref} ${event.title} (${title}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
   if (!event.decision) return summary;
   const { action, rule, sha } = event.decision;
