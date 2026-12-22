@@ -13,6 +13,7 @@ import { amadanActivity } from '../amadan-source.mjs';
 import { driveReplies } from '../drive-comments.mjs';
 import { consentUrl, signInAttempt, waitForCode } from '../google-sign-in.mjs';
 import { teamsReplies } from '../microsoft-graph.mjs';
+import { tellOnceADay } from '../poll-failures.mjs';
 import { changeMessage, readAgentComments, runThreadHook, wakeMessage, waitThroughWake } from '../reply-waiter.mjs';
 import { markSeen, queueDelivery, startWatch, threadStore, waitId } from '../thread-routing.mjs';
 
@@ -193,7 +194,7 @@ test('a rate-limited 403 is retried and never ends the wait', async t => {
   assert.equal(hook.store.json.filesOf('watch').length, 1);
 });
 
-test('lasting failures are mentioned once, and again only after the service recovered', async t => {
+test('a service that fails, recovers and fails again is mentioned once a day', async t => {
   const hook = hookFor(t);
   hook.fail(new Error('Linear answered 503'));
   const first = await hook.run({ thread: threadAt(at(0)) });
@@ -203,7 +204,17 @@ test('lasting failures are mentioned once, and again only after the service reco
   hook.fail(null);
   await assert.rejects(hook.run({ maxPolls: 1 }), /still waiting/);
   hook.fail(new Error('Linear answered 503'));
-  assert.match((await hook.run()).message, /keep failing/);
+  await assert.rejects(hook.run({ maxPolls: 30 }), /still waiting/);
+  hook.clock.set(start + minutes(60 * 24 + 30));
+  assert.match((await hook.run({ thread: threadAt(at(60 * 24), { threadId: 'later' }) })).message, /keep failing/);
+});
+
+test('Codex workers share the same once-a-day limit', t => {
+  const { json } = threadStore(temporary(t));
+  assert.equal(tellOnceADay(json, 's', 'linear', start), true);
+  assert.equal(tellOnceADay(json, 's', 'linear', start + minutes(60 * 23)), false);
+  assert.equal(tellOnceADay(json, 's', 'notion', start), true);
+  assert.equal(tellOnceADay(json, 's', 'linear', start + minutes(60 * 25)), true);
 });
 
 test('in proxy mode the notice says a saved credential may be missing', async t => {
@@ -216,7 +227,9 @@ test('in proxy mode the notice says a saved credential may be missing', async t 
 
 test('Codex says when checks keep failing, and drops a thread only after five refusals', async () => {
   const clock = clockFrom(start);
+  let notices = 1;
   const poll = (message, failures = new Map()) => nextReply({
+    mayTell: () => notices-- > 0,
     threads: [threadAt(at(0))], credentialFor: () => 'key', failures, agentCommentIds: () => [], now: clock.now, pause: clock.pause,
     deadline: clock.now() + minutes(60), fetchReplies: async () => { throw new Error(message); },
   });
@@ -257,6 +270,29 @@ const isolated = (t, answer) => {
   };
   return { home, env };
 };
+
+test('the Codex Stop hook mentions a failing service once a day', async t => {
+  const { home, env } = isolated(t, 'unused');
+  fs.writeFileSync(path.join(home, 'fetch.mjs'), [
+    "import timers from 'node:timers/promises';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    'const realNow = Date.now;',
+    'let skipped = 0;',
+    'Date.now = () => realNow() + skipped;',
+    'timers.setTimeout = async ms => { skipped += ms; };',
+    'syncBuiltinESMExports();',
+    "globalThis.fetch = async () => new Response('', { status: 503 });",
+  ].join('\n'));
+  process.env.REPLY_WAITER_STATE_DIR = home;
+  addPending('s', threadAt(new Date().toISOString()));
+  const stop = () => runScript(['codex-reply-waiter.mjs', 'stop'], { env: { ...env, REPLY_WAITER_CODEX_MODE: 'stop', REPLY_WAITER_CODEX_WAIT_SECONDS: '900' }, input: { session_id: 's' } });
+  assert.match((await stop()).stdout, /keep failing/);
+  assert.equal((await stop()).stdout, '');
+  const told = path.join(home, 'told-s-linear.json');
+  assert.ok(fs.existsSync(told), fs.readdirSync(home).join(' '));
+  fs.writeFileSync(told, JSON.stringify({ at: new Date(Date.now() - minutes(60 * 25)).toISOString() }));
+  assert.match((await stop()).stdout, /keep failing/);
+});
 
 test('the Codex Stop hook starts a worker again when replies are still pending', async t => {
   const { home, env } = isolated(t, 'Go ahead');

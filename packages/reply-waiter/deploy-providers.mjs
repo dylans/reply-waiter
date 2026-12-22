@@ -17,9 +17,10 @@ export const providerNames = {
   railway: 'Railway',
   'cloudflare-workers': 'Cloudflare Workers',
   'cloudflare-pages': 'Cloudflare Pages',
+  carlos: 'CARLOS',
 };
 
-export const commandOnlyProviders = new Set(['fly', 'cloudflare-workers']);
+export const commandOnlyProviders = new Set(['fly', 'cloudflare-workers', 'carlos']);
 
 export const shortSha = sha => (sha ? String(sha).slice(0, 7) : null);
 
@@ -394,6 +395,83 @@ export function makeCli(run = execFileSync) {
   };
 }
 
+export function makeCarlos(run = execFileSync) {
+  return (args, { cwd, env = {} } = {}) => {
+    try {
+      const stdout = run('carlos', args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 60 * 1000,
+        ...(cwd && fs.existsSync(cwd) ? { cwd } : {}),
+        env: { ...process.env, ...env },
+      });
+      return { code: 0, stdout, stderr: '' };
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        throw new SetupProblem('missing', 'carlos is not installed or not on PATH');
+      }
+      return { code: error?.status ?? null, stdout: String(error?.stdout ?? ''), stderr: String(error?.stderr ?? '') };
+    }
+  };
+}
+
+export class StatusUnread extends Error {}
+
+const carlosStates = { 0: ['succeeded'], 1: ['untracked'], 3: ['running', 'unknown'], 4: ['not_current'], 5: ['failed'] };
+
+const carlosStatusArgs = ({ app, channel, build, console: origin, destination, account, accountId, host }) => [
+  'rollout', 'status', '--json', '--app', app, '--channel', channel,
+  ...Object.entries({ '--console': origin, '--destination': destination, '--account': account, '--account-id': accountId, '--host': host })
+    .filter(([, value]) => value)
+    .flat(),
+  build,
+];
+
+const jsonLine = text => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+const seenPromoted = watch => watch.target.result !== 'proposed' || ['running', 'unknown'].includes(watch.progress);
+
+function carlosCheck(watch, { carlos }) {
+  const { target } = watch;
+  const { code, stdout, stderr } = carlos(carlosStatusArgs(target), { cwd: target.cwd, env: target.env });
+  const said = stderr.trim().split('\n').at(-1);
+  if (code === 2) {
+    throw new SetupProblem('usage', 'this carlos did not accept `carlos rollout status`');
+  }
+  const status = jsonLine(stdout);
+  if (!status && code === 1) {
+    if (signedOutText.test(stderr)) {
+      throw new SetupProblem('signed-out', 'carlos is not signed in to that console');
+    }
+    if (!seenPromoted(watch) && /serves no build yet/.test(stderr)) {
+      return { ...pending, progress: 'not_current' };
+    }
+  }
+  if (!carlosStates[code]?.includes(status?.state)) {
+    throw new StatusUnread(said || `carlos rollout status gave no usable answer (exit ${code ?? 'unknown'})`);
+  }
+  if (code === 0) {
+    return succeeded();
+  }
+  if (code === 5) {
+    return failed(status.reason || 'the rollout failed');
+  }
+  if (code === 3 || (code === 4 && !seenPromoted(watch))) {
+    return { ...pending, progress: status.state };
+  }
+  const reason = status.reason ? `: ${status.reason}` : '';
+  return {
+    state: 'unresolved',
+    detail: code === 4 ? `is no longer the current build${reason}` : `can't be followed by CARLOS${reason}`,
+  };
+}
+
 const startedSince = since => (since ? Date.parse(since) - 60 * 1000 : 0);
 
 const newestSince = (items, createdOf, since) =>
@@ -606,6 +684,7 @@ const checks = {
   railway: railwayCheck,
   'cloudflare-workers': workersCheck,
   'cloudflare-pages': pagesCheck,
+  carlos: carlosCheck,
 };
 
 const findsDeployBySha = {

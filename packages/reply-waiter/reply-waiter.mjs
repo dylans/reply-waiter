@@ -14,9 +14,10 @@ import {
 } from './thread-routing.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { oneLine, outsideNote, plainLines, quoted } from './outside-text.mjs';
-import { answerError, countFailure } from './poll-failures.mjs';
+import { answerError, countFailure, tellOnceADay } from './poll-failures.mjs';
 import { gitlabCredential, gitlabFetch, glabToken, trustsGitlab } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordThreadPoll } from './watcher-health.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
@@ -899,7 +900,7 @@ export const threadCredential = (service, thread) => serviceCredential(service, 
 const atlassianKeyHelp =
   'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
 
-const keyHelp = {
+export const keyHelp = {
   linear:
     'No Linear key: set LINEAR_API_KEY or save a personal API key in Keychain as reply-waiter-linear',
   notion:
@@ -1056,6 +1057,7 @@ export async function runThreadHook({
   tool,
   accepts = () => true,
   onPollError = () => {},
+  onPoll = () => {},
 }) {
   const credential = remembered(credentialFor);
   const withHint = (message, entries) => {
@@ -1133,12 +1135,6 @@ export async function runThreadHook({
     }
     return wakeNow.length > 0 ? { events: wakeNow } : null;
   };
-  const tellOnce = service => {
-    const id = `${session}-${service}`;
-    if (ageOf(store.json.readJson('told', id, {}).at, now()) < giveUpAfterMs) return false;
-    store.json.writeJson('told', id, { at: new Date(now()).toISOString() });
-    return true;
-  };
   const poll = async watch => {
     try {
       const owner = branchOwner(store, watch, now());
@@ -1147,9 +1143,9 @@ export async function runThreadHook({
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
       const activity = await fetchActivity(watch.thread, credential(watch.thread.service, watch.thread), previous);
+      onPoll(watch.thread.service);
       if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
       if (watch.failures) {
-        if (watch.failures.told) store.json.remove('told', `${session}-${watch.thread.service}`);
         delete watch.failures;
         store.json.writeJson('watch', watch.id, watch);
       }
@@ -1171,11 +1167,12 @@ export async function runThreadHook({
       return activity.terminal || alreadyDelivered ? { events: [], ...outcome, terminal: true } : outcome;
     } catch (error) {
       const { lost, tell, ...failures } = countFailure(watch.failures, error);
+      onPoll(watch.thread.service, error);
       if (failures.refusals === 0) onPollError(error, watch.thread.service);
       if (lost) return { notice: stoppedNotice(watch.thread, error), terminal: true };
       watch.failures = failures;
       store.json.writeJson('watch', watch.id, watch);
-      return tell && tellOnce(watch.thread.service) ? { notice: failingNotice(watch.thread.service, error) } : null;
+      return tell && tellOnceADay(store.json, session, watch.thread.service, now()) ? { notice: failingNotice(watch.thread.service, error) } : null;
     }
   };
   const found = await nextThreadEvent({
@@ -1357,6 +1354,7 @@ if (isMainModule(import.meta.url)) {
     profile: readProfile(),
     accepts,
     endOfTurn: input.hook_event_name === 'Stop',
+    onPoll: recordThreadPoll,
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {

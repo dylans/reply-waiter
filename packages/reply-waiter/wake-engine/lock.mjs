@@ -37,7 +37,7 @@ const startedAt = pid => {
 
 const lockedAt = file => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
 
-const stillHolds = (file, pid) => {
+export const stillHolds = (file, pid) => {
   if (!isRunning(pid)) {
     return false;
   }

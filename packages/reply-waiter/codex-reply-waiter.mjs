@@ -11,7 +11,8 @@ import { carryPosition, threadStore, startWatch, letGo, withDelivered } from './
 import { hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, withFileLock } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { countFailure } from './poll-failures.mjs';
+import { countFailure, tellOnceADay } from './poll-failures.mjs';
+import { recordThreadPoll } from './watcher-health.mjs';
 import {
   failingNotice, joinReplies, missingKeyNotice, newReplies, stoppedNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
   threadCredential, wakeMessage,
@@ -92,9 +93,11 @@ export async function nextReply({
   pause = pauseFor,
   now = Date.now,
   onFetchError = () => {},
+  onPoll = () => {},
   interrupt = () => null,
   watchers = null,
   failures = new Map(),
+  mayTell = () => true,
   once = false,
 }) {
   const watched = threads.filter(thread => credentialFor(thread.service, thread));
@@ -114,6 +117,7 @@ export async function nextReply({
       const key = `${thread.service}:${thread.threadId}`;
       let failed = null;
       const replies = await fetchReplies(thread, credentialFor(thread.service, thread), watchers || once ? deadline - now() : null).catch(error => {
+        onPoll(thread.service, error);
         onFetchError(error, thread.service);
         failed = error;
         return [];
@@ -122,9 +126,10 @@ export async function nextReply({
         const { lost, tell, ...counted } = countFailure(failures.get(key), failed);
         failures.set(key, counted);
         if (lost) return { thread, lost, notice: stoppedNotice(thread, failed) };
-        if (tell) return { thread, notice: failingNotice(thread.service, failed), about: `failing-${thread.service}` };
+        if (tell && mayTell(thread.service)) return { thread, notice: failingNotice(thread.service, failed) };
         continue;
       }
+      onPoll(thread.service);
       failures.delete(key);
       const incoming = newReplies(replies, thread, agentCommentIds());
       if (incoming.length > 0) {
@@ -173,9 +178,11 @@ export const claimWorker = (sessionId, pid = process.pid) => workerFiles().claim
 
 const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', sessionId);
 
-function noticeFrom(sessionId, { thread, notice, lost, about }) {
+const mayTellIn = sessionId => service => tellOnceADay(jsonFiles(), sessionId, service, Date.now());
+
+function noticeFrom(sessionId, { thread, notice, lost }) {
   if (lost) removePending(sessionId, thread);
-  return !about || claimNotice(sessionId, about) ? notice : null;
+  return notice;
 }
 
 const startWorker = (sessionId, args) => {
@@ -209,10 +216,11 @@ async function watch(sessionId, { peers, follows }) {
         interrupt: () => peers && codexPeerStop({ session: sessionId, queue: true, polling: true }),
         onFetchError: reportFetchError,
         failures,
+        onPoll: recordThreadPoll,
+        mayTell: mayTellIn(sessionId),
       });
       if (found?.notice) {
-        const notice = noticeFrom(sessionId, found);
-        if (notice) runCodexQueue(queueArgs(sessionId, notice));
+        runCodexQueue(queueArgs(sessionId, noticeFrom(sessionId, found)));
         continue;
       }
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
@@ -283,6 +291,8 @@ async function onStop(sessionId, input, args) {
       agentCommentIds: () => readAgentComments(sessionId),
       deadline: Date.now() + waitSeconds * 1000,
       onFetchError: reportFetchError,
+      onPoll: recordThreadPoll,
+      mayTell: mayTellIn(sessionId),
       interrupt: () => peers && codexPeerStop({ session: sessionId, queue: false, polling: true }),
       once,
     });
@@ -292,8 +302,7 @@ async function onStop(sessionId, input, args) {
   if (found?.other) {
     process.stdout.write(continueWith(found.other));
   } else if (found?.notice) {
-    const notice = noticeFrom(sessionId, found);
-    if (notice) process.stdout.write(continueWith(notice));
+    process.stdout.write(continueWith(noticeFrom(sessionId, found)));
   } else if (found) {
     markAnswered(sessionId, found.thread, found.ids);
     process.stdout.write(continueWith(wakeMessage(found.thread, found.reply)));

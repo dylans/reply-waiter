@@ -8,6 +8,7 @@ import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
 import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import { folderRepo, sessionRepo } from './github-watcher.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { accessToken } from './reply-waiter.mjs';
@@ -160,7 +161,7 @@ export function issueEvents({ project, issues, state, events, me = [], now }) {
   return { events: found, state: { since: state.since, issues: next } };
 }
 
-export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = instanceToken, fetchImpl = fetch, onError = () => {} }) {
+export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = instanceToken, fetchImpl = fetch, onError = () => {}, onPoll = () => {} }) {
   const all = [];
   const nextState = { ...state };
   for (const project of config.projects) {
@@ -174,7 +175,9 @@ export async function check({ config, state = {}, now = new Date().toISOString()
       const found = issueEvents({ project, issues, state: state[key], events: config.events, me: config.me, now });
       all.push(...found.events);
       nextState[key] = found.state;
+      onPoll(project);
     } catch (error) {
+      onPoll(project, error);
       onError(error, project);
     }
   }
@@ -329,6 +332,7 @@ if (isMainModule(import.meta.url)) {
         config,
         state: store.state(),
         now,
+        onPoll: (project, error) => recordPoll('sentry', error, { target: projectKey(project) }),
         onError: (error, project) => reporter.reportOnce(`${projectKey(project)}:${error.message}`, error, { service: project.instance }),
       }).catch(error => reporter.report(error, { service: 'sentry-watcher' }).then(() => null));
       if (result) {

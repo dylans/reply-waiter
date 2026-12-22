@@ -6,7 +6,7 @@
 Replies are harder to miss:
 
 - A second reply sent while the agent is working now arrives, in Claude Code and Codex.
-- One brief refusal or rate limit no longer ends a wait. The hook says so when it stops watching a thread, and once a day per service when checks keep failing.
+- One brief refusal or rate limit no longer ends a wait. The hook says so when it stops watching a thread, and at most once a day per service in each session when checks keep failing.
 - Codex restarts its background worker at the end of a turn when replies are still pending, and a running worker notices sources you turn on later.
 - Hooks that run at the same time no longer overwrite each other's lists of comments and threads.
 - A reply handed between sessions more than once still reaches the next one, or the digest.

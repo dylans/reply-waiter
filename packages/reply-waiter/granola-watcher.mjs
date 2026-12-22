@@ -9,6 +9,7 @@ import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, co
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock,
   insideFolder, sessionFor, stateFiles, touchSession, unreadAfterMs, writeJsonFile,
@@ -27,6 +28,9 @@ const filterOf = (entry, home) => ({
 });
 
 const hasTerms = filter => filter.titles.length + filter.people.length + filter.keywords.length > 0;
+
+export const granolaKey = (env = process.env, read = keychainSecret) =>
+  proxyCredential('granola', env) || env.GRANOLA_API_KEY || read('reply-waiter-granola');
 
 export function readConfig(file = configPath('granola'), home = os.homedir()) {
   const config = readJsonFile(file);
@@ -216,7 +220,7 @@ if (isMainModule(import.meta.url)) {
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
-  const key = proxyCredential('granola') || process.env.GRANOLA_API_KEY || keychainSecret('reply-waiter-granola');
+  const key = granolaKey();
   if (!config || !key) {
     process.exit(0);
   }
@@ -238,10 +242,12 @@ if (isMainModule(import.meta.url)) {
   try {
     const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
-      const result = await check({ config, key, state: readState() }).catch(error =>
-        reporter.reportOnce(`check:${error.message}`, error, { service: 'granola' }).then(() => null),
-      );
+      const result = await check({ config, key, state: readState() }).catch(error => {
+        recordPoll('granola', error);
+        return reporter.reportOnce(`check:${error.message}`, error, { service: 'granola' }).then(() => null);
+      });
       if (result) {
+        recordPoll('granola');
         writeState(result.state);
         const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile);
         if (message) {

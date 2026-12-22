@@ -39,7 +39,7 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - After a reply, the hook keeps the thread and remembers what it delivered. A second reply sent while the agent works arrives at its next hook run, even if the agent has commented again since.
 - Reply text arrives quoted, with `> ` before each line and hidden control characters removed, so it can't be mistaken for a notice from the hook.
 - It gives up after 24 hours, or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
-- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so once a day per service and keeps trying.
+- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so at most once a day per service in each session, and keeps trying.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
 
@@ -221,13 +221,13 @@ Set `REPLY_WAITER_AMADAN_INBOX` for assignments. A read-only dry run against a l
 - A review verdict on the branch, approved or changes requested (`feedback`).
 - CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
 
-A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
+A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, it looks for the `Squashed from <branch> into <target>` line that `amadan branch merge -squash` writes, in commits since the branch left the target, and reports a squash merge. Without that line, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
 
 These options are off until set in the hook environment. The first poll establishes a baseline. Later changes are deduplicated on disk.
 
 | Setting | Effect |
 | --- | --- |
-| `REPLY_WAITER_AMADAN_SQUASH=1` | Also read the checkout's `amadan ledger show <branch>` for a squash marker matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
+| `REPLY_WAITER_AMADAN_SQUASH=1` | Also report a squash merge while the branch still exists, from a marker in the checkout's `amadan ledger show <branch>` matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
 | `REPLY_WAITER_AMADAN_INBOX=example/app` | At Stop, watch one repository for assignments, claims and pending branch review requests (`review`). The holder in `claimed_by` is matched against `amadan auth whoami`. The person assigning the work is in `assigned_by`. |
 | `REPLY_WAITER_AMADAN_INBOX_UNASSIGNED=1` | Also include pending unassigned branch reviews from other authors in the inbox. |
 | `REPLY_WAITER_AMADAN_HANDOFFS=1` | Report changes to state, next, blocked and decided on watched branches (`feedback`). |
@@ -910,6 +910,7 @@ What starts a watch, read from the command and its output:
 | `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
 | `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
 | `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
+| `carlos deploy` | The build it promoted, when the command returned before the rollout ended: with `--no-wait`, in a bake window, waiting for a confirmation, or after its own watch timed out if the agent runs hooks for failed commands. App, channel and build come from its output (`--json` or text). |
 
 When it is done, per provider:
 
@@ -927,19 +928,30 @@ When it is done, per provider:
 | Cloudflare Pages (`cloudflare-pages`) | `GET /client/v4/accounts/<account>/pages/projects/<project>/deployments` | `latest_stage` is `deploy` with `success` | any stage `failure` or `canceled` |
 | Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
 | Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
+| CARLOS (`carlos`) | `carlos rollout status --json --app <app> --channel <channel> <build>` | exit 0, `succeeded` | exit 5, `failed`, with its reason |
 
-Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest.
+Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest; a CARLOS deploy wakes the session instead.
+
+**CARLOS.** Hosted consoles such as `https://console.carloku.com` and self-hosted ones work the same way. The watch runs in the deploy's folder and passes on the command's `--console`, `--destination`, `--account`, `--account-id` and `--host`, and `CARLOS_CONSOLE` or `CARLOS_DESTINATION` when they are set in front of it. It ends with one message in every case:
+
+- `running` and `unknown` are asked again for up to 2 hours.
+- A deploy in a bake window is watched until 2 hours after `held_until`. Without that time, the limit is 26 hours. One Stop hook runs for about 2 hours, so a longer hold is picked up again at the end of the session's next turn.
+- A promote that needs a confirmation is waited for, up to 2 hours. Until the build has been seen rolling out, `not_current` means not promoted yet. After that it means the build was replaced.
+- `untracked` (static sites, and apps CARLOS cannot follow) says so once.
+- When the status cannot be read 10 times in a row, the watch ends with the last error.
+
+A deploy that waited for its rollout and finished is not watched again. A `carlos deploy` sent to the background, or with its output sent to a file, leaves nothing to read and is not watched.
 
 Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPLY_WAITER_DEPLOY_CONFIG` moves it). Each entry under `targets` is one deploy to watch:
 
 - `provider`, and `environment`, the name a wake uses (`dev`, `production`);
 - `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
 - `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
-- `app` (Fly.io), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
+- `app` (Fly.io), `app`, `channel` and optional `console` (CARLOS), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
 - for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
 - for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
 
-Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io and Workers releases don't carry a commit, so those targets only follow `fly deploy` and `wrangler deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
+Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`, `carlos deploy`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io, Workers and CARLOS releases don't carry a commit, so those targets only follow `fly deploy`, `wrangler deploy` and `carlos deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
 
 Credentials:
 
@@ -954,6 +966,7 @@ Credentials:
 | Railway | `reply-waiter-railway` | `RAILWAY_API_TOKEN` (account or workspace token), else `RAILWAY_TOKEN` (project token). Make one at railway.com → Account Settings → Tokens. |
 | Cloudflare Pages, Workers | `reply-waiter-cloudflare` | `CLOUDFLARE_API_TOKEN`, with Pages Read for Pages and Workers Scripts Read for Workers. Workers also use `wrangler login`. |
 | Flux, Kargo | none | none: uses your kubeconfig, read-only (`kubectl get` only) |
+| CARLOS | none | none: uses your `carlos auth login`. That sign-in can also deploy and promote, because CARLOS has no read-only one yet. The watcher only runs `carlos rollout status` and stores no credential. Not available in proxy mode. |
 
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-vercel -l "VERCEL_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
@@ -961,7 +974,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_
 security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl` or `wrangler` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl`, `wrangler` or `carlos` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that owns the deploy. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 
@@ -997,6 +1010,30 @@ Pass an array of GitHub review threads with `id`, `isResolved` and an optional `
 ## Releasing
 
 Releases are cut with changesets and published by CI; see [Releasing](https://github.com/dylans/reply-waiter#releasing) in the repository's README.
+
+## Doctor: find out why nothing wakes you
+
+```
+npx @dylans/reply-waiter@latest doctor
+```
+
+`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem.
+
+| Result | Meaning |
+| --- | --- |
+| `ok` | The hooks are in place, a credential was found and a check has worked. |
+| `unchecked` | It is set up, but no check has been recorded yet, so nothing proves it works. A new install shows this until its first check. |
+| `warning` | It still works, but something needs a look: an older hook file, a failed check or no check in the last day. |
+| `broken` | It can't wake you: a missing hook or file, a config file that doesn't parse, no credential, an expired or refused sign-in, or three failed checks in a row. |
+| `not set up` | A full install includes it, but it has no credential or config file yet. A provider you name with `--only` is `broken` until it has its credential. |
+
+- `--online` also tests the credentials with one read per service. It skips Figma, Atlassian and Microsoft, and, through the credential proxy, Notion and Google. Without this flag, doctor contacts only the local credential proxy and the sign-in commands on your machine.
+- `--json` prints the same report as JSON.
+- The exit code is 1 when something is broken. Warnings, unchecked providers and providers you haven't installed or set up exit 0.
+- Run it through `npx` to compare your installed files with the latest version. The installed copy, `node ~/.claude/hooks/cli.mjs doctor`, checks everything else.
+- Watchers check only while a session waits for you, so an old check is normal when no session is open.
+
+Each watcher saves its last good check and last error in `health-*.json` in the state directory. Doctor ignores records older than a week.
 
 ## Checking it
 
