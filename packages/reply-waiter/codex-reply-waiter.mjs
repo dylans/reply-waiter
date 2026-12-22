@@ -13,7 +13,7 @@ import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   firstReply, missingKeyNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
-  serviceCredential, wakeMessage,
+  threadCredential, wakeMessage,
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
 
@@ -83,7 +83,7 @@ export async function nextReply({
   interrupt = () => null,
   watchers = null,
 }) {
-  const watched = threads.filter(thread => credentialFor(thread.service));
+  const watched = threads.filter(thread => credentialFor(thread.service, thread));
   let checkThreadsAt = 0;
   while ((watched.length || watchers?.active()) && now() < deadline) {
     const other = interrupt();
@@ -97,7 +97,7 @@ export async function nextReply({
     const due = watched.length && now() >= checkThreadsAt;
     for (const thread of due ? watched : []) {
       if (now() >= deadline) return null;
-      const replies = await fetchReplies(thread, credentialFor(thread.service), watchers ? deadline - now() : null).catch(error => {
+      const replies = await fetchReplies(thread, credentialFor(thread.service, thread), watchers ? deadline - now() : null).catch(error => {
         onFetchError(error, thread.service);
         return null;
       });
@@ -162,7 +162,7 @@ async function watch(sessionId, { peers, follows }) {
   try {
     for (;;) {
       if (peers) codexPeerStop({ session: sessionId, queue: true, polling: true });
-      const threads = pendingThreads(sessionId, follows).filter(thread => serviceCredential(thread.service));
+      const threads = pendingThreads(sessionId, follows).filter(thread => threadCredential(thread.service, thread));
       if (threads.length === 0) {
         if (peers && peerStore().awaiting(sessionId)) {
           await pauseFor(pollMs);
@@ -172,7 +172,7 @@ async function watch(sessionId, { peers, follows }) {
       }
       const found = await nextReply({
         threads,
-        credentialFor: serviceCredential,
+        credentialFor: threadCredential,
         agentCommentIds: () => readAgentComments(sessionId),
         deadline: Date.now() + workerPassMs,
         interrupt: () => peers && codexPeerStop({ session: sessionId, queue: true, polling: true }),
@@ -222,9 +222,7 @@ async function onStop(sessionId, input, args) {
   const threads = pendingThreads(sessionId, follows);
   const watchers = queueMode() ? null : watcherPolls(input, restricted ? names : undefined);
   if (!threads.length && !watchers) return;
-  const missing = [...new Set(threads.map(thread => thread.service))].filter(
-    service => !serviceCredential(service),
-  );
+  const missing = [...new Set(threads.filter(thread => !threadCredential(thread.service, thread)).map(thread => thread.service))];
   const unannounced = missing.filter(service => claimNotice(sessionId, service));
   if (unannounced.length > 0) {
     process.stdout.write(continueWith(unannounced.map(missingKeyNotice).join('\n')));
@@ -241,7 +239,7 @@ async function onStop(sessionId, input, args) {
     found = await nextReply({
       threads,
       watchers,
-      credentialFor: serviceCredential,
+      credentialFor: threadCredential,
       agentCommentIds: () => readAgentComments(sessionId),
       deadline: Date.now() + waitSeconds * 1000,
       onFetchError: reportFetchError,
