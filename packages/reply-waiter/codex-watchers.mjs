@@ -50,12 +50,22 @@ export async function postWatchers(input, names) {
   for (const text of output) if (text) process.stdout.write(text);
 }
 
-export function watcherPolls({ session_id: session, cwd }, names, queue = false) {
+const longestWait = session =>
+  Math.max(0, ...stateFiles({ dir: stateDir() }).filesOf('watch').map(file => readJsonFile(file))
+    .filter(watch => watch?.session === session && watch.thread?.service === 'amadan' && watch.thread.branch)
+    .map(watch => watch.giveUpAt));
+
+export function watcherPolls({ session_id: session, cwd }, names, queue = false, ordinaryUntil = Infinity) {
   const active = new Map();
   const known = new Set();
   const refresh = () => {
-    const sources = enabled(names);
-    for (const name of known) if (!sources.includes(name)) known.delete(name);
+    const extended = Date.now() >= ordinaryUntil;
+    const sources = enabled(names).filter(name => !extended || (name === 'amadan' && longestWait(session) > Date.now()));
+    for (const name of known) {
+      if (sources.includes(name)) continue;
+      known.delete(name);
+      active.delete(name);
+    }
     for (const name of sources) {
       if (known.has(name)) continue;
       known.add(name);
@@ -116,13 +126,14 @@ export function startQueue(input, names) {
 if (isMainModule(import.meta.url)) {
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const [, , session_id, cwd, ...names] = process.argv;
-  const workers = watcherPolls({ session_id, cwd }, names, true);
+  const ordinaryUntil = Date.now() + giveUpAfterMs;
+  const workers = watcherPolls({ session_id, cwd }, names, true, ordinaryUntil);
   if (workers?.claim()) {
     try {
-      const deadline = Date.now() + giveUpAfterMs;
-      while (workers.active() && Date.now() < deadline) {
-        await workers.poll(deadline);
-        if (workers.active()) await pause(Math.min(workers.delay(), Math.max(0, deadline - Date.now())));
+      const deadline = () => Math.max(ordinaryUntil, longestWait(session_id));
+      while (workers.active() && Date.now() < deadline()) {
+        await workers.poll(deadline());
+        if (workers.active()) await pause(Math.min(workers.delay(), Math.max(0, deadline() - Date.now())));
       }
     } finally {
       workers.release();

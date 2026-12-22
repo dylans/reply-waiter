@@ -9,7 +9,8 @@ const cliTimeoutMs = 30 * 1000;
 export const repoArgument = /^[\w.-]+\/[\w.-]+$/;
 const ciHeader = /@ ([0-9a-f]*) \(branch [^)]*\): (.+)$/m;
 const failedUnit = /^step ".*failed$/m;
-const lostAccessWords = /not found|status 40[134]|forbidden|unauthori[sz]ed|not logged in/i;
+const signedOutWords = /not logged in|status 401|unauthori[sz]ed/i;
+const lostAccessWords = /not found|status 40[34]|forbidden/i;
 const missingBranch = result =>
   /no such branch|not found|\b404\b/i.test(result.stderr) && !/401|403|forbidden|unauthori[sz]ed/i.test(result.stderr);
 
@@ -55,8 +56,10 @@ export function runAmadan(args, { hub, cwd, env = process.env, run = execFile } 
   });
 }
 
-const failure = ({ stderr }) =>
-  new Error(lostAccessWords.test(stderr) ? 'Amadan answered 404' : `Amadan CLI failed: ${firstLine(stderr) || 'no output'}`);
+const failure = ({ stderr }) => {
+  if (signedOutWords.test(stderr)) return new Error('Amadan answered 401');
+  return new Error(lostAccessWords.test(stderr) ? 'Amadan answered 404' : `Amadan CLI failed: ${firstLine(stderr) || 'no output'}`);
+};
 
 const readJson = async (cli, args) => {
   const result = await cli(args);
@@ -150,18 +153,41 @@ const branchState = async (thread, cli, previous, git) => {
   return { ...state, outcome: squashed ? 'merged via squash' : 'closed or abandoned' };
 };
 
-export function amadanCredential(env = process.env, run = execFileSync) {
-  return readCli(['auth', 'whoami'], { env, run }) ? 'amadan-cli' : undefined;
+export function amadanSignInProblem(env = process.env, run = execFileSync) {
+  try {
+    const name = run('amadan', ['auth', 'whoami'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: cliTimeoutMs });
+    return name.trim() ? null : 'signed-out';
+  } catch (error) {
+    if (error.code === 'ENOENT') return 'missing';
+    return signedOutWords.test(`${error.stderr ?? ''} ${error.message}`) ? 'signed-out' : 'unreachable';
+  }
+}
+
+export const amadanCredential = (env, run) => (['missing', 'signed-out'].includes(amadanSignInProblem(env, run)) ? undefined : 'amadan-cli');
+
+const amadanCli = thread => args => runAmadan(args, { hub: thread.hub, cwd: args[0] === 'ledger' ? thread.cwd : undefined });
+
+export function sharedLists(cliFor = amadanCli) {
+  const lists = new Map();
+  return {
+    clear: () => lists.clear(),
+    cli: thread => {
+      const cli = cliFor(thread);
+      return args => {
+        if (args[0] !== 'discuss' || args[1] !== 'list') return cli(args);
+        const key = JSON.stringify([thread.hub, args]);
+        if (!lists.has(key)) lists.set(key, cli(args));
+        return lists.get(key);
+      };
+    },
+  };
 }
 
 export const discussionLink = (hub, repo, id) => `${hub.replace(/\/+$/, '')}/${repo}/-/discussion/${id}`;
 
 export const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export function amadanAdapter(thread, cli = args => runAmadan(args, {
-  hub: thread.hub,
-  cwd: args[0] === 'ledger' ? thread.cwd : undefined,
-}), git = gitRead) {
+export function amadanAdapter(thread, cli = amadanCli(thread), git = gitRead) {
   const { repo, branch } = thread;
   const all = () => readJson(cli, ['discuss', 'list', repo, '-state', 'all', '-json']);
   const capabilities = new Set(['discussions', 'comments', 'identity']);
@@ -179,8 +205,8 @@ export function amadanAdapter(thread, cli = args => runAmadan(args, {
     },
     discussions: all,
     comments: id => readJson(cli, ['discuss', 'show', repo, id, '-json']),
-    async branchDiscussions(includeDependencies) {
-      const scoped = includeDependencies ? null : await cli(['discuss', 'list', repo, '-branch', branch, '-state', 'all', '-json']);
+    async branchDiscussions(wholeRepo) {
+      const scoped = wholeRepo ? null : await cli(['discuss', 'list', repo, '-branch', branch, '-state', 'all', '-json']);
       if (scoped?.code && !missingBranch(scoped)) throw failure(scoped);
       if (scoped && !scoped.code) {
         const listed = JSON.parse(scoped.stdout);

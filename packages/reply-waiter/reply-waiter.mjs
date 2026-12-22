@@ -23,7 +23,7 @@ import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, dri
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { fingerprint } from './amadan-adapter.mjs';
-import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
+import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanProblem, amadanServices, amadanThreadProblem, sharedLists } from './amadan-source.mjs';
 import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession, withFileLock } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
@@ -895,7 +895,10 @@ export function serviceCredential(
   return env[source.env] || readKeychain(source.keychain);
 }
 
-export const threadCredential = (service, thread) => serviceCredential(service, undefined, undefined, undefined, thread.host);
+export const threadCredential = (service, thread) =>
+  service === 'amadan'
+    ? (amadanThreadProblem(thread) ? undefined : 'amadan-cli')
+    : serviceCredential(service, undefined, undefined, undefined, thread.host);
 
 const atlassianKeyHelp =
   'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
@@ -922,7 +925,6 @@ export const keyHelp = {
   discord:
     'No Discord bot token: set DISCORD_BOT_TOKEN or save a bot token in Keychain as reply-waiter-discord; the bot needs View Channel and Read Message History in the channel and the Message Content intent',
   ...microsoftServices.help,
-  ...amadanServices.help,
 };
 
 export function missingWakeSignInNotice(wakeUrl) {
@@ -931,6 +933,21 @@ export function missingWakeSignInNotice(wakeUrl) {
     `Sign in to Wake once with \`cloudflared access login ${wakeUrl}\`, then start a new session.`,
     'Tell the person this once, then carry on.',
   ].join('\n');
+}
+
+const amadanNotice = ({ text, fix }) =>
+  [
+    "reply-waiter: replies to your Amadan comments won't wake this session.",
+    `${text}. ${fix}`,
+    'Tell the person this once, then carry on. This thread is saved and watched once that is fixed.',
+  ].join('\n');
+
+export function missingKey(thread) {
+  if (thread.service === 'amadan') {
+    const problem = amadanThreadProblem(thread) ?? amadanProblem('signed-out');
+    return { id: problem.id, notice: amadanNotice(problem) };
+  }
+  return { id: thread.service, notice: missingKeyNotice(thread.service) };
 }
 
 export function missingKeyNotice(service) {
@@ -942,11 +959,15 @@ export function missingKeyNotice(service) {
   ].join('\n');
 }
 
+const amadanFailure = error => amadanProblem(/ 401$/.test(error.message) ? 'signed-out' : 'missing');
+
 export function failingNotice(service, error) {
   const proxied = proxyEnabled() && / 503$/.test(error.message);
   return [
     `reply-waiter: checks for ${serviceName[service]} replies keep failing (${oneLine(error.message)}).`,
-    ...(/ 401$/.test(error.message) ? ['The saved sign-in was refused, so it needs renewing.'] : []),
+    ...(service === 'amadan' && / 401$| ENOENT$/.test(error.message)
+      ? [`${amadanFailure(error).text}. ${amadanFailure(error).fix}`]
+      : / 401$/.test(error.message) ? ['The saved sign-in was refused, so it needs renewing.'] : []),
     ...(proxied ? [`The credential proxy answers 503 when it has no saved ${serviceName[service]} credential.`] : []),
     "It keeps trying, but replies there won't wake this session until a check works.",
     'Tell the person this once, then carry on.',
@@ -1005,7 +1026,7 @@ export function readAgentComments(sessionId) {
 const remembered = credentialFor => {
   const known = new Map();
   return (service, thread) => {
-    const key = service === 'gitlab' ? `${service} ${thread.host}` : service;
+    const key = `${service} ${thread.host ?? thread.hub ?? ''}`;
     if (!known.has(key)) {
       known.set(key, credentialFor(service, thread));
     }
@@ -1043,11 +1064,12 @@ export async function runThreadHook({
   store,
   now = Date.now,
   credentialFor = threadCredential,
-  fetchActivity = (polled, credential, previous) =>
+  abandoned = () => false,
+  fetchActivity = (polled, credential, previous, amadanOptions) =>
     polled.service === 'gitlab'
       ? gitlabActivity(polled, credential)
       : polled.service === 'amadan'
-        ? amadanActivity(polled, undefined, { previous, onError: onPollError })
+        ? amadanActivity(polled, amadanOptions.cli, { previous, onError: onPollError, sharedList: amadanOptions.sharedList })
         : repliesFor(polled, credential).then(replies => ({ replies })),
   agentCommentIds = readAgentComments,
   pause = pauseFor,
@@ -1135,14 +1157,21 @@ export async function runThreadHook({
     }
     return wakeNow.length > 0 ? { events: wakeNow } : null;
   };
+  const lists = sharedLists();
+  const amadanOptions = ({ hub, repo, branch }) => ({
+    cli: lists.cli({ hub }),
+    sharedList: activeWatches.filter(({ thread: other }) => branch && other.branch && other.hub === hub && other.repo === repo).length > 1,
+  });
   const poll = async watch => {
+    if (abandoned()) return { stopped: true };
     try {
       const owner = branchOwner(store, watch, now());
       if (owner && owner !== session) return { moved: true };
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
-      const activity = await fetchActivity(watch.thread, credential(watch.thread.service, watch.thread), previous);
+      const activity = await fetchActivity(watch.thread, credential(watch.thread.service, watch.thread), previous, amadanOptions(watch.thread));
+      if (abandoned()) return { stopped: true };
       onPoll(watch.thread.service);
       if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
       if (watch.failures) {
@@ -1182,6 +1211,8 @@ export async function runThreadHook({
     pollMs,
     clock: now,
     between: async () => {
+      lists.clear();
+      if (abandoned()) return { stopped: true };
       const due = ownBatch(false);
       if (due.length > 0) {
         return { due };
@@ -1196,6 +1227,10 @@ export async function runThreadHook({
     return null;
   }
   found.others.forEach(watch => letGo(store, watch, pid));
+  if (found.stopped) {
+    if (found.watch) letGo(store, found.watch, pid);
+    return null;
+  }
   if (found.moved) {
     letGo(store, found.watch, pid);
     return null;
@@ -1224,6 +1259,8 @@ export async function runThreadHook({
   letGo(store, found.watch, pid);
   return delivered([entry], found.watch.session !== session);
 }
+
+const startedBy = process.ppid;
 
 const claimNotice = (sessionId, service) => markerFiles().claimOnce('notice', `${sessionId}-${service}`, new Date().toISOString());
 
@@ -1327,8 +1364,11 @@ if (isMainModule(import.meta.url)) {
     letGo(store, watch);
   }
   if (thread && !threadCredential(thread.service, thread)) {
-    if (claimNotice(sessionId, thread.service)) {
-      wakeWatcher(missingKeyNotice(thread.service));
+    const saved = startWatch(store, { session: sessionId, thread, agent, now: Date.now() });
+    if (saved) letGo(store, saved);
+    const { id, notice } = missingKey(thread);
+    if (claimNotice(sessionId, id)) {
+      wakeWatcher(notice);
     }
     process.exit(0);
   }
@@ -1355,6 +1395,7 @@ if (isMainModule(import.meta.url)) {
     accepts,
     endOfTurn: input.hook_event_name === 'Stop',
     onPoll: recordThreadPoll,
+    abandoned: () => process.ppid !== startedBy,
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {
