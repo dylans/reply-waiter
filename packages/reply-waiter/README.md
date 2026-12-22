@@ -487,7 +487,7 @@ Several sessions often work in one repository at once. Each of your pull request
 
 - When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
 - The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
-- A session that didn't start the watcher waits for its own events only, and wakes when one arrives.
+- A session that didn't start the watcher waits for its own events only, and wakes when one arrives. When the polling session wakes or ends, one waiting session takes over polling within 15 seconds. The GitLab, GlitchTip, Sentry and Granola watchers do the same.
 - `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. The previous owner gets a notice when a claim moves.
 - Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
 

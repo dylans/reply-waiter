@@ -315,14 +315,14 @@ if (isMainModule(import.meta.url)) {
     wakeWatcher(wakeWithHint(waiting, profile));
   }
   const lock = path.join(stateDir(), 'sentry-watcher.lock');
-  if (!claimLock(lock)) {
-    await waitForPending('sentry', session, store.box, share => wakeWithHint(share.issues, profile));
-    process.exit(0);
-  }
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  const polling = claimLock(lock) || await waitForPending('sentry', session, {
+    lock, giveUpAt, take: () => store.box.take('pending', session), message: share => wakeWithHint(share.issues, profile),
+  });
+  if (!polling) process.exit(0);
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
   const useWake = !proxyEnabled() && config.source === 'wake' && wakeUrl;
   try {
-    const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const now = new Date().toISOString();
       const result = await check({

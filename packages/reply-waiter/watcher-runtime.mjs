@@ -93,20 +93,25 @@ export function routeProjects(projectKey, { events, projects, sessions, now, own
   return { routed, unrouted };
 }
 
-export async function waitForPending(name, session, box, message) {
+export async function waitForPending(name, session, { lock, take, message, giveUpAt = Date.now() + giveUpAfterMs }) {
   const own = path.join(stateDir(), `${name}-session-${safeName(session)}.lock`);
-  if (!claimLock(own)) return;
+  if (!claimLock(own)) return false;
+  let polling = false;
   try {
-    const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
-      const share = box.take('pending', session);
-      if (share) {
+      polling = claimLock(lock);
+      const share = take();
+      const text = share && await message(share);
+      if (text) {
+        if (polling) releaseLock(lock);
         releaseLock(own);
-        wakeWatcher(message(share));
+        wakeWatcher(text);
       }
+      if (polling) return true;
       if (schedulePoll(15000)) break;
       await pauseFor(15000);
     }
+    return false;
   } finally {
     releaseLock(own);
   }

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { check, deliver, verifyClaim, waitForOwn, wakeMessage } from '../github-watcher.mjs';
+import { check, deliver, verifyClaim, wakeMessage } from '../github-watcher.mjs';
 import { applyClaim, movedNotice, pullsIn, recordToolUse, routingStore, toolActions, touchSession } from '../github-routing.mjs';
 
 const config = { repos: ['acme/app'], ignoreAuthors: [], ignoreCommenters: [], watchOwnPullRequests: true, watchReviewQueue: true };
@@ -228,21 +228,6 @@ test('teammate pull requests to review always go to the starting session', async
 
   assert.deepEqual(numbers(own.toReview), [9]);
   assert.equal(store.takePending('c'), null);
-});
-
-test('a session waiter wakes on its own pending events and gives up at its deadline', async () => {
-  const store = fresh();
-  let time = 0;
-  const pause = async ms => {
-    time += ms;
-    if (time === 30000) {
-      store.addPending('b', { feedback: [{ repo: 'acme/app', pull: pull(2, 'me', 'h2', 'feat-b'), items: [review('ana', 'x')] }] });
-    }
-  };
-  const share = await waitForOwn({ store, session: 'b', giveUpAt: 100000, pause, everyMs: 15000, clock: () => time });
-  assert.deepEqual(numbers(share.feedback), [2]);
-  const none = await waitForOwn({ store, session: 'b', giveUpAt: time + 20000, pause, everyMs: 15000, clock: () => time });
-  assert.equal(none, null);
 });
 
 const noEvents = () => ({ feedback: [], toReview: [], attention: [], closed: [] });

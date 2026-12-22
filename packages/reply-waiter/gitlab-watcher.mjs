@@ -414,14 +414,14 @@ if (isMainModule(import.meta.url)) {
     wakeWatcher(wakeWithHint(waiting, profile));
   }
   const lock = path.join(stateDir(), 'gitlab-watcher.lock');
-  if (!claimLock(lock)) {
-    await waitForPending('gitlab', session, store.box, share => wakeWithHint(share.events, profile));
-    process.exit(0);
-  }
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  const polling = claimLock(lock) || await waitForPending('gitlab', session, {
+    lock, giveUpAt, take: () => store.box.take('pending', session), message: share => wakeWithHint(share.events, profile),
+  });
+  if (!polling) process.exit(0);
   try {
     const onError = (error, project, key) => reporter.reportOnce(`${projectKey(project)}:${key ?? error.message}`, error, { service: 'gitlab' });
     const rules = await configuredRules(config, onError);
-    const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const now = new Date().toISOString();
       const result = await check({

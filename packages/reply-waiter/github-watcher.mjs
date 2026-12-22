@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -793,18 +793,6 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
   );
 }
 
-export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, everyMs = 15000, clock = Date.now }) {
-  while (clock() < giveUpAt) {
-    const share = store.takePending(session);
-    if (share) {
-      return share;
-    }
-    if (schedulePoll(everyMs)) return null;
-    await pause(everyMs);
-  }
-  return null;
-}
-
 export function verifyClaim(gh, me, repo, number) {
   const pull = githubAdapter(gh, repo).request(number, { fresh: true });
   if (!pull) {
@@ -960,33 +948,17 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
   fs.mkdirSync(stateDir(), { recursive: true });
-  if (!claimLock(lock)) {
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  let polling = claimLock(lock);
+  if (!polling) {
     const pending = await messageFor(takeWaiting());
     if (pending) wakeWatcher(pending);
-    const own = path.join(stateDir(), `github-session-${repoKey(session)}.lock`);
-    if (!claimLock(own)) {
-      process.exit(0);
-    }
-    try {
-      const giveUpAt = Date.now() + giveUpAfterMs;
-      while (Date.now() < giveUpAt) {
-        const share = await waitForOwn({ store, session, giveUpAt });
-        if (!share) break;
-        const message = await messageFor(share);
-        if (message) {
-          releaseLock(own);
-          wakeWatcher(message);
-        }
-      }
-    } finally {
-      releaseLock(own);
-    }
-    process.exit(0);
+    polling = await waitForPending('github', session, { lock, giveUpAt, take: () => store.takePending(session), message: share => messageFor(share) });
   }
+  if (!polling) process.exit(0);
   try {
     const diffCache = new Map();
     const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
-    const giveUpAt = Date.now() + giveUpAfterMs;
     let gh, me;
     let initial = true;
     while (Date.now() < giveUpAt) {
