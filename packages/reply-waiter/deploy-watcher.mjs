@@ -499,7 +499,7 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const input = readHookInput();
   const config = readConfig();
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   registerSession('deploy', input.session_id ?? 'session', agent);
   const outcome = await runWatcher({
     session: input.session_id ?? 'session',

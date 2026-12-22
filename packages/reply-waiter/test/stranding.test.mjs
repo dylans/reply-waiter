@@ -88,8 +88,8 @@ for (const [service, input] of Object.entries(posts)) {
         return { replies: polls < 2 ? [] : [replyTo(polled)] };
       },
     });
-    assert.match(outcome.message, new RegExp(`Dana .*in a thread that a session which has ended or gone quiet was waiting on:\\nAn answer on ${service}\\n`));
-    assert.equal(fs.existsSync(store.json.fileFor('watch', watch.id)), false);
+    assert.match(outcome.message, new RegExp(`Dana .*in a thread that a session which has ended or gone quiet was waiting on:\\n> An answer on ${service}\\n`));
+    assert.deepEqual(store.json.readJson('watch', watch.id).thread.delivered, [`r-${service}`]);
     assert.equal(fs.existsSync(store.locks.fileFor('wait', watch.id)), false);
     assert.deepEqual(store.box.peek('thread-pending', 'b').replies.map(entry => entry.reply.id), [`r-${service}`]);
   });
@@ -144,7 +144,7 @@ test("a session's own reply wakes it as before, and the watches it adopted are l
     fetchActivity: async thread => ({ replies: thread.service === 'linear' ? [replyTo(thread)] : [] }),
   });
   assert.equal(outcome.message, wakeMessage(own, replyTo(own)));
-  assert.equal(fs.existsSync(store.json.fileFor('watch', waitId('b', own))), false);
+  assert.deepEqual(store.json.readJson('watch', waitId('b', own)).thread.delivered, ['r-linear']);
   assert.equal(fs.existsSync(store.json.fileFor('watch', orphanWatch.id)), true);
   assert.equal(fs.existsSync(store.locks.fileFor('wait', orphanWatch.id)), false);
 });

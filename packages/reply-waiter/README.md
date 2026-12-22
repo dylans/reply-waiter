@@ -36,7 +36,10 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - A reply means a newer comment in that thread that the agent didn't post and an app didn't post. The hook keeps a list of every comment the agent posts in the session, so the agent's own follow-ups never count.
 - When a poll finds replies, the hook wakes the session once with all qualifying replies in chronological order. If someone answers “Yes” and then “Correction, wait” before the next poll, both appear in that wake. Claude Code receives them through exit code 2.
 - The combined reply text has a 3,600-byte budget. Long replies share the available space and end in … when shortened. If an oversized batch exceeds 150 replies, the wake keeps the first and most recent replies and flags the omitted ones. Open the thread for the full text.
-- It gives up after 24 hours, or when the key stops working.
+- After a reply, the hook keeps the thread and remembers what it delivered. A second reply sent while the agent works arrives at its next hook run, even if the agent has commented again since.
+- Reply text arrives quoted, with `> ` before each line and hidden control characters removed, so it can't be mistaken for a notice from the hook.
+- It gives up after 24 hours, or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
+- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so once a day per service and keeps trying.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
 
@@ -403,7 +406,7 @@ One matching session gets each event. If the chosen agent is away, the watcher h
 
 Check the hooks with `install --codex --dry-run` and review the installed commands in `/hooks`. Keep one `Stop` and one `PostToolUse` command for reply-waiter. [Selecting providers](#install-selected-features) merges entries for you. When upgrading both tools, refresh both copies and their tool matchers.
 
-In Stop mode the hook waits even without a pending thread when a watcher is active. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
+In Stop mode the hook waits even without a pending thread when a watcher is active. A thread that already had a reply is checked once at the end of each turn, without holding the turn open. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
 
 ### Queue mode
 
@@ -411,8 +414,9 @@ The default requires a Codex CLI with `codex queue`.
 
 - After a comment, `post` notes the thread and starts one background worker for that session, then returns.
 - `Stop` returns at once. The session goes idle as usual.
-- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, targeting that session. The message names the service, thread and first reply ID.
-- The first reply ID identifies the batch for deduplication. Exit code 0 counts as queued even with a warning. A queue that fails keeps the thread watched and is tried again.
+- `Stop` also starts the worker again if replies are still pending and the worker has stopped, for example after a restart.
+- The worker checks the session's threads every 30 seconds for up to a day, and notices sources you turn on or off while it runs. On a reply it runs `codex queue --thread <session_id> --message <reply>`, targeting that session. The message names the service, thread and first reply ID. The thread stays watched for the next reply.
+- Every reply ID in the batch is remembered for deduplication. Exit code 0 counts as queued even with a warning. A queue that fails keeps the thread watched and is tried again.
 - `REPLY_WAITER_CODEX_RESUME=1` adds `--resume`, for sessions that aren't loaded; it needs a Codex CLI that has that flag. `REPLY_WAITER_CODEX_BIN` overrides the `codex` path.
 
 Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
@@ -798,7 +802,7 @@ The loop guard resets its count after a gap over 120 seconds or a break in alter
 
 ## The hooks' own errors (GlitchTip or Sentry)
 
-Off until you give it a DSN. Then a hook that crashes, or a poll that fails for any reason other than lost access, sends an event to GlitchTip or Sentry. Each process sends a given failure once.
+Off until you give it a DSN. Then a hook that crashes, or a poll that fails for any reason other than a 401, 403 or 404, sends an event to GlitchTip or Sentry. Each process sends a given failure once.
 
 - Set `REPLY_WAITER_SENTRY_DSN`, or keep the DSN in Keychain: `security add-generic-password -s reply-waiter-sentry-dsn -a "$USER" -w '<dsn>'`. A plain `SENTRY_DSN` is ignored, so an app's DSN in your shell never gets hook errors.
 - `REPLY_WAITER_SENTRY_ENVIRONMENT` sets the event's environment.
@@ -969,7 +973,7 @@ Copying new hook files over old ones is enough. Each watcher that is still polli
 
 ## Optional: a Wake server
 
-If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
+If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, or when the Wake server can't take or keep the wait after a few tries, the hook checks the thread itself, as described above.
 
 ## Public API
 

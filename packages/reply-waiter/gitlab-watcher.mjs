@@ -407,7 +407,7 @@ if (isMainModule(import.meta.url)) {
   const session = input.session_id ?? 'session';
   const profile = readProfile();
   const store = gitlabStore(stateDir());
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const waiting = [...heldProjects('gitlab', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
   if (waiting.length > 0) {

@@ -52,10 +52,16 @@ test('only a signed loopback request works, once, within its time window', async
   fs.chmodSync(path.join(dir, 'secret'), 0o644);
   assert.throws(() => readSecret(dir), /permissions/);
   fs.chmodSync(path.join(dir, 'secret'), 0o600);
+  fs.chmodSync(dir, 0o750);
+  assert.throws(() => readSecret(dir), /Unsafe proxy directory/);
+  fs.chmodSync(dir, 0o700);
   const body = JSON.stringify({ request, nonce: 'a', at: Date.now() });
   assert.equal((await post(body)).status, 401);
   assert.equal((await post(body, 'wrong')).status, 401);
   assert.equal((await post(JSON.stringify({ request, nonce: 'old', at: Date.now() - 60000 }), secret)).status, 401);
+  assert.equal(reads, 0);
+  const fromPage = await fetch(url, { method: 'POST', body, headers: { origin: 'https://example.com', 'x-reply-signature': signature(secret, body) } });
+  assert.equal(fromPage.status, 403);
   assert.equal(reads, 0);
   assert.equal((await post(body, secret)).status, 200);
   assert.equal((await post(body, secret)).status, 401);
@@ -333,6 +339,10 @@ test('only allowed methods, instance bindings and provider paths reach Keychain'
       method: 'POST',
       body: JSON.stringify({ query: 'mutation { createIssue }' }),
     },
+    ...['mutation Change { createIssue }', 'subscription { issueUpdated }'].flatMap(second => [
+      ['github', 'https://api.github.com/graphql'],
+      ['linear', 'https://api.linear.app/graphql'],
+    ].map(([provider, url]) => ({ provider, url, method: 'POST', body: JSON.stringify({ query: `query Read { viewer { id } } ${second}` }) }))),
     { provider: 'github', url: 'https://api.github.com/repos/org/repo/issues/1', method: 'DELETE' },
     { provider: 'gitlab', url: 'https://elsewhere.test/api/v4/user' },
     { provider: 'sentry', account: 'slack', url: 'https://sentry.io/api/0/projects/org/app/issues/' },

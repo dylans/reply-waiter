@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,6 +11,40 @@ export const isRunning = pid => {
   }
 };
 
+const settledMs = 10 * 1000;
+const clockSlackMs = 5 * 1000;
+const startTimes = new Map();
+
+const startedAt = pid => {
+  const known = startTimes.get(pid);
+  if (known && Date.now() - known.checkedAt < settledMs) {
+    return known.at;
+  }
+  let at = NaN;
+  try {
+    at = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C' },
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    }));
+  } catch {
+    at = NaN;
+  }
+  startTimes.set(pid, { at, checkedAt: Date.now() });
+  return at;
+};
+
+const lockedAt = file => fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now();
+
+const stillHolds = (file, pid) => {
+  if (!isRunning(pid)) {
+    return false;
+  }
+  const at = lockedAt(file);
+  return Date.now() - at < settledMs || !(startedAt(pid) > at + clockSlackMs);
+};
+
 export const readHolder = file => {
   try {
     return Number(fs.readFileSync(file, 'utf8'));
@@ -20,7 +55,7 @@ export const readHolder = file => {
 
 const createExclusive = (file, pid) => {
   const draft = `${file}.new-${pid}`;
-  fs.writeFileSync(draft, String(pid));
+  fs.writeFileSync(draft, String(pid), { mode: 0o600 });
   try {
     fs.linkSync(draft, file);
     return true;
@@ -39,7 +74,7 @@ const claimTakeover = (guard, pid) => {
     return true;
   }
   const holder = readHolder(guard);
-  if (holder && isRunning(holder)) {
+  if (holder && stillHolds(guard, holder)) {
     return false;
   }
   fs.rmSync(guard, { force: true });
@@ -54,7 +89,7 @@ export function claimLock(file, pid = process.pid) {
   if (holder === pid) {
     return true;
   }
-  if (holder && isRunning(holder)) {
+  if (holder && stillHolds(file, holder)) {
     return false;
   }
   const guard = `${file}.takeover`;
@@ -80,7 +115,7 @@ export function releaseLock(file, pid = process.pid) {
 const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 export const withFileLock = (target, change) => {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const lock = `${target}.lock`;
   const giveUpAt = Date.now() + 5000;
   while (!claimLock(lock)) {

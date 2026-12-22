@@ -224,7 +224,7 @@ if (isMainModule(import.meta.url)) {
   const session = input.session_id ?? 'session';
   const profile = readProfile();
   const store = granolaStore(stateDir());
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const held = [...takeHeldMatches(store, session), ...(store.pending.take('pending', session)?.notes ?? [])];
   if (held.length > 0) {

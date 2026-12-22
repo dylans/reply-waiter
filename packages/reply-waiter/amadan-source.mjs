@@ -150,7 +150,7 @@ export async function amadanActivity(
     }
   }
   if (branch?.outcome) return { replies: [], terminal: true, ...changesSince(context, { branch }) };
-  const postedAt = Date.parse(thread.postedAt);
+  const postedAt = Date.parse(thread.since ?? thread.postedAt);
   const after = seconds => Number(seconds) * 1000 > postedAt;
   const { scoped, listed, items } = await host.branchDiscussions(dependencies);
   const handoff = await features.handoff?.({ host, thread, previous, onError });

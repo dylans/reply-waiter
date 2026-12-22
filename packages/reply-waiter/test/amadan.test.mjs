@@ -201,7 +201,7 @@ test('a reply in the discussion wakes the session that posted; polls with nothin
     },
   });
   assert.equal(polls, 4);
-  assert.equal(outcome.message, 'Amadan: sam@example.com replied to your comment on https://git.example.com/acme/widgets/-/discussion/7:\nStill broken on iOS\nCarry on with the work that was waiting on this reply.');
+  assert.equal(outcome.message, 'Amadan: sam@example.com replied to your comment on https://git.example.com/acme/widgets/-/discussion/7:\n> Still broken on iOS\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.');
 });
 
 test('a branch watch that nothing changes on never wakes', async () => {
@@ -385,5 +385,5 @@ test('end to end with a stand-in amadan CLI: a reply on a self-hosted hub wakes 
     env: { AMADAN_HUB: 'https://git.example.com' },
   });
   assert.equal(outcome.code, 2);
-  assert.equal(outcome.stderr.trim(), 'Amadan: sam@example.com replied to your comment on https://git.example.com/acme/widgets/-/discussion/7:\nStill broken on iOS\nCarry on with the work that was waiting on this reply.');
+  assert.equal(outcome.stderr.trim(), 'Amadan: sam@example.com replied to your comment on https://git.example.com/acme/widgets/-/discussion/7:\n> Still broken on iOS\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.');
 });

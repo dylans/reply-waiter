@@ -7,12 +7,13 @@ import { proxyEnabled } from './proxy-client.mjs';
 import { recordUsage } from './usage-routing.mjs';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
 import { shellTools, argsOf } from './hook-input.mjs';
-import { threadStore, startWatch, letGo } from './thread-routing.mjs';
+import { carryPosition, threadStore, startWatch, letGo, withDelivered } from './thread-routing.mjs';
 import { hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
-import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles } from './wake-engine/index.mjs';
+import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, withFileLock } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { countFailure } from './poll-failures.mjs';
 import {
-  firstReply, missingKeyNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
+  failingNotice, joinReplies, missingKeyNotice, newReplies, stoppedNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
   threadCredential, wakeMessage,
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
@@ -24,6 +25,7 @@ const threadLifetimeMs = 24 * 60 * 60 * 1000;
 const reporter = errorReporter({ hook: 'codex-reply-waiter' });
 const reportFetchError = (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service });
 const defaultStopWaitSeconds = 3300;
+const answeredWaitSeconds = 8;
 const workerPassMs = 5 * 60 * 1000;
 const scriptPath = fileURLToPath(import.meta.url);
 
@@ -39,23 +41,33 @@ export function readPending(sessionId) {
   return jsonFiles().readJson('codex-pending', sessionId, []);
 }
 
-const writePending = (sessionId, threads) => jsonFiles().writeJson('codex-pending', sessionId, threads);
+const changePending = (sessionId, change) =>
+  withFileLock(jsonFiles().fileFor('codex-pending', sessionId), () =>
+    jsonFiles().writeJson('codex-pending', sessionId, change(readPending(sessionId))));
+
+const sameThread = (a, b) => a.service === b.service && a.threadId === b.threadId;
 
 export function addPending(sessionId, thread) {
-  const others = readPending(sessionId).filter(
-    pending => !(pending.service === thread.service && pending.threadId === thread.threadId),
-  );
-  writePending(sessionId, [...others, thread]);
+  changePending(sessionId, pending => {
+    const [earlier] = liveThreads(pending.filter(item => sameThread(item, thread)));
+    const others = pending.filter(item => !sameThread(item, thread) && (!item.answered || liveThreads([item]).length > 0));
+    return [...others, earlier ? carryPosition(earlier, thread) : thread];
+  });
 }
 
 const sameRegistration = (a, b) =>
-  a.service === b.service && a.threadId === b.threadId && a.commentId === b.commentId;
+  sameThread(a, b) && a.commentId === b.commentId;
 
 export function removePending(sessionId, thread) {
-  writePending(
-    sessionId,
-    readPending(sessionId).filter(pending => !sameRegistration(pending, thread)),
-  );
+  changePending(sessionId, pending => pending.filter(item => !sameRegistration(item, thread)));
+}
+
+function markAnswered(sessionId, thread, ids) {
+  changePending(sessionId, pending =>
+    pending.map(item => {
+      if (!sameThread(item, thread)) return item;
+      return { ...withDelivered(item, ids), ...(sameRegistration(item, thread) ? { answered: true } : {}) };
+    }));
 }
 
 export function liveThreads(threads, now = Date.now()) {
@@ -82,6 +94,8 @@ export async function nextReply({
   onFetchError = () => {},
   interrupt = () => null,
   watchers = null,
+  failures = new Map(),
+  once = false,
 }) {
   const watched = threads.filter(thread => credentialFor(thread.service, thread));
   let checkThreadsAt = 0;
@@ -97,16 +111,28 @@ export async function nextReply({
     const due = watched.length && now() >= checkThreadsAt;
     for (const thread of due ? watched : []) {
       if (now() >= deadline) return null;
-      const replies = await fetchReplies(thread, credentialFor(thread.service, thread), watchers ? deadline - now() : null).catch(error => {
+      const key = `${thread.service}:${thread.threadId}`;
+      let failed = null;
+      const replies = await fetchReplies(thread, credentialFor(thread.service, thread), watchers || once ? deadline - now() : null).catch(error => {
         onFetchError(error, thread.service);
-        return null;
+        failed = error;
+        return [];
       });
-      const reply = replies && firstReply(replies, thread, agentCommentIds());
-      if (reply) {
-        return { thread, reply };
+      if (failed) {
+        const { lost, tell, ...counted } = countFailure(failures.get(key), failed);
+        failures.set(key, counted);
+        if (lost) return { thread, lost, notice: stoppedNotice(thread, failed) };
+        if (tell) return { thread, notice: failingNotice(thread.service, failed), about: `failing-${thread.service}` };
+        continue;
+      }
+      failures.delete(key);
+      const incoming = newReplies(replies, thread, agentCommentIds());
+      if (incoming.length > 0) {
+        return { thread, reply: joinReplies(incoming), ids: incoming.map(item => item.id) };
       }
     }
     if (due) checkThreadsAt = now() + pollMs;
+    if (due && once) break;
     if (!watched.length && !watchers?.active()) break;
     await pause(Math.max(0, Math.min(pollMs, deadline - now(), watched.length ? checkThreadsAt - now() : Infinity, watchers?.delay() ?? Infinity)));
   }
@@ -124,29 +150,33 @@ const writeSent = (sessionId, sent) => jsonFiles().writeJson('codex-sent', sessi
 const queueMessage = (thread, reply) =>
   [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
 
-export function deliverReply({ sessionId, thread, reply, runQueue = runCodexQueue, now = Date.now }) {
-  const key = `${thread.service}:${thread.threadId}:${reply.id}`;
+export function deliverReply({ sessionId, thread, reply, ids = [reply.id], runQueue = runCodexQueue, now = Date.now }) {
+  const keys = ids.map(id => `${thread.service}:${thread.threadId}:${id}`);
+  const recordSent = entry => withFileLock(jsonFiles().fileFor('codex-sent', sessionId), () =>
+    writeSent(sessionId, { ...readSent(sessionId), ...Object.fromEntries(keys.map(key => [key, entry])) }));
   const sent = readSent(sessionId);
-  if (sent[key]?.accepted) {
-    removePending(sessionId, thread);
+  if (keys.every(key => sent[key]?.accepted)) {
+    markAnswered(sessionId, thread, ids);
     return 'already-sent';
   }
   const { status, stderr } = runQueue(queueArgs(sessionId, queueMessage(thread, reply)));
   if (status !== 0) {
-    writeSent(sessionId, { ...sent, [key]: { accepted: false, at: new Date(now()).toISOString(), error: stderr.trim() } });
+    recordSent({ accepted: false, at: new Date(now()).toISOString(), error: stderr.trim() });
     return 'failed';
   }
-  writeSent(sessionId, {
-    ...sent,
-    [key]: { accepted: true, at: new Date(now()).toISOString(), ...(stderr.trim() ? { warning: stderr.trim() } : {}) },
-  });
-  removePending(sessionId, thread);
+  recordSent({ accepted: true, at: new Date(now()).toISOString(), ...(stderr.trim() ? { warning: stderr.trim() } : {}) });
+  markAnswered(sessionId, thread, ids);
   return 'accepted';
 }
 
 export const claimWorker = (sessionId, pid = process.pid) => workerFiles().claimLock('codex-worker', sessionId, pid);
 
 const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', sessionId);
+
+function noticeFrom(sessionId, { thread, notice, lost, about }) {
+  if (lost) removePending(sessionId, thread);
+  return !about || claimNotice(sessionId, about) ? notice : null;
+}
 
 const startWorker = (sessionId, args) => {
   spawn(process.execPath, [scriptPath, 'watch', sessionId, ...args], { detached: true, stdio: 'ignore' }).unref();
@@ -159,6 +189,7 @@ async function watch(sessionId, { peers, follows }) {
   if (!claimWorker(sessionId)) {
     return;
   }
+  const failures = new Map();
   try {
     for (;;) {
       if (peers) codexPeerStop({ session: sessionId, queue: true, polling: true });
@@ -177,7 +208,13 @@ async function watch(sessionId, { peers, follows }) {
         deadline: Date.now() + workerPassMs,
         interrupt: () => peers && codexPeerStop({ session: sessionId, queue: true, polling: true }),
         onFetchError: reportFetchError,
+        failures,
       });
+      if (found?.notice) {
+        const notice = noticeFrom(sessionId, found);
+        if (notice) runCodexQueue(queueArgs(sessionId, notice));
+        continue;
+      }
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
         await pauseFor(pollMs);
       }
@@ -229,10 +266,13 @@ async function onStop(sessionId, input, args) {
     return;
   }
   if (queueMode()) {
+    if (threads.some(thread => threadCredential(thread.service, thread))) startWorker(sessionId, args);
     return;
   }
+  const once = !watchers && threads.every(thread => thread.answered);
   const seconds = Number(process.env.REPLY_WAITER_CODEX_WAIT_SECONDS);
-  const waitSeconds = Number.isFinite(seconds) && (watchers || seconds) ? seconds : defaultStopWaitSeconds;
+  const chosenSeconds = Number.isFinite(seconds) && (watchers || seconds) ? seconds : defaultStopWaitSeconds;
+  const waitSeconds = once ? Math.min(chosenSeconds, answeredWaitSeconds) : chosenSeconds;
   if (watchers && !watchers.claim()) return;
   let found;
   try {
@@ -244,14 +284,18 @@ async function onStop(sessionId, input, args) {
       deadline: Date.now() + waitSeconds * 1000,
       onFetchError: reportFetchError,
       interrupt: () => peers && codexPeerStop({ session: sessionId, queue: false, polling: true }),
+      once,
     });
   } finally {
     watchers?.release();
   }
   if (found?.other) {
     process.stdout.write(continueWith(found.other));
+  } else if (found?.notice) {
+    const notice = noticeFrom(sessionId, found);
+    if (notice) process.stdout.write(continueWith(notice));
   } else if (found) {
-    removePending(sessionId, found.thread);
+    markAnswered(sessionId, found.thread, found.ids);
     process.stdout.write(continueWith(wakeMessage(found.thread, found.reply)));
   }
 }
@@ -265,7 +309,7 @@ if (isMainModule(import.meta.url)) {
   }
   const input = readHookInput();
   if (!proxyEnabled() && process.env.REPLY_WAITER_LOG) {
-    fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
+    fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`, { mode: 0o600 });
   }
   const sessionId = input.session_id ?? 'session';
   const event = process.argv[2] ?? input.hook_event_name;

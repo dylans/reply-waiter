@@ -307,7 +307,7 @@ if (isMainModule(import.meta.url)) {
   const session = input.session_id ?? 'session';
   const profile = readProfile();
   const store = sentryStore(stateDir());
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   const folders = Object.fromEntries(config.projects.filter(project => project.folder && project.repo).map(project => [project.folder, project.repo]));
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
   const waiting = [...heldProjects('sentry', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.issues ?? []), ...(store.box.take('batch', session)?.issues ?? [])];
