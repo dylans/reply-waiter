@@ -1,10 +1,17 @@
 import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { checkDeploy } from '../deploy-providers.mjs';
 import { resolveGitlabMerge } from '../deploy-watcher.mjs';
 import { gitlabFetch } from '../gitlab-fetch.mjs';
 import { claimReview, parseTarget, readClaims } from '../review-claims.mjs';
+
+const gitlabConfig = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-gitlab-hosts-')), 'gitlab.json');
+fs.writeFileSync(gitlabConfig, JSON.stringify({ projects: [{ host: 'gitlab.example.com' }] }));
+process.env.REPLY_WAITER_GITLAB_CONFIG = gitlabConfig;
 
 const answer = (status, body = null) => ({ ok: status < 300, status, headers: new Headers(), json: async () => body });
 

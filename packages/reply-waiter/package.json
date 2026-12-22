@@ -1,6 +1,6 @@
 {
   "name": "@dylans/reply-waiter",
-  "version": "0.20.3",
+  "version": "0.21.0",
   "description": "Hooks that wake a Claude Code or Codex session when a person replies in Linear, Notion, GitLab, Figma, Slack, Discord, Gmail, Google Calendar, Jira or Confluence, on GitHub, or when a GlitchTip or Sentry issue needs a look",
   "type": "module",
   "bin": {
@@ -15,6 +15,8 @@
     "discord-source.mjs",
     "thread-routing.mjs",
     "hook-input.mjs",
+    "outside-text.mjs",
+    "poll-failures.mjs",
     "watcher-runtime.mjs",
     "usage-routing.mjs",
     "usage-actions.mjs",
@@ -63,6 +65,8 @@
     "amadan-assignments.mjs",
     "amadan-dependencies.mjs",
     "peer-messages.mjs",
+    "watcher-health.mjs",
+    "doctor.mjs",
     "*.example.json",
     "wake-engine/*.mjs",
     "wake-engine/README.md",

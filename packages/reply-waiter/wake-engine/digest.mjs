@@ -14,8 +14,8 @@ export function recordDigest(file, entries, at) {
   if (entries.length === 0) {
     return;
   }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, entries.map(entry => `${JSON.stringify({ at, ...entry })}\n`).join(''));
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.appendFileSync(file, entries.map(entry => `${JSON.stringify({ at, ...entry })}\n`).join(''), { mode: 0o600 });
 }
 
 export function digestSummary(file, { now = new Date().toISOString(), days = 7 } = {}) {

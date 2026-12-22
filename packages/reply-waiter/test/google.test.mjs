@@ -87,7 +87,7 @@ test('a guest\'s RSVP wakes the session; the organizer and guests who have not a
 });
 
 test('the consent link asks for offline, read-only Gmail metadata and Calendar access', () => {
-  const url = new URL(consentUrl({ client_id: 'id', client_secret: 's' }, 'http://127.0.0.1:5000'));
+  const url = new URL(consentUrl({ client_id: 'id', client_secret: 's' }, 'http://127.0.0.1:5000', { state: 's', challenge: 'c' }));
   assert.equal(url.searchParams.get('access_type'), 'offline');
   assert.match(url.searchParams.get('scope'), /gmail\.metadata/);
   assert.match(url.searchParams.get('scope'), /calendar\.events\.readonly/);

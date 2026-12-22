@@ -9,19 +9,22 @@ import { rememberOwner } from './watcher-ownership.mjs';
 import { agent, stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
-  adoptWatches, branchOwner, endWatch, letGo, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
+  adoptWatches, branchOwner, endWatch, letGo, markDelivered, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
   takeOverdue, threadStore,
 } from './thread-routing.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
-import { gitlabFetch } from './gitlab-fetch.mjs';
+import { oneLine, outsideNote, plainLines, quoted } from './outside-text.mjs';
+import { answerError, countFailure, tellOnceADay } from './poll-failures.mjs';
+import { gitlabCredential, gitlabFetch, glabToken, trustsGitlab } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordThreadPoll } from './watcher-health.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
 import { driveCommentCommand, driveCommentFromCommand, driveCommentFromTool, driveCommentTool, driveReplies, driveScopeNotice, driveSignInCurrent } from './drive-comments.mjs';
 import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordMessage, isDiscordPostCommand } from './discord-source.mjs';
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { fingerprint } from './amadan-adapter.mjs';
 import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanServices } from './amadan-source.mjs';
-import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession } from './wake-engine/index.mjs';
+import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession, withFileLock } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const linearUrl = 'https://api.linear.app/graphql';
@@ -29,7 +32,7 @@ const notionUrl = 'https://api.notion.com/v1/comments';
 const notionVersion = '2022-06-28';
 const wakeLongPollSeconds = 25;
 const gitlabNoteUrl =
-  /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/;
+  /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/g;
 const figmaUrl = 'https://api.figma.com/v1/files';
 const figmaFileKey = /figma\.com\/(?:v1\/files|design|file|board|proto|slides)\/([A-Za-z0-9]{10,})/;
 const figmaPostTool = /^mcp__.*figma.*__(?=.*comment)(?!.*(get|list|read|delete|reaction))/i;
@@ -43,6 +46,8 @@ const gmailSendTool = /^mcp__.*gmail.*__(?=.*(send|reply))(?!.*(draft|search|rea
 const calendarCreateTool = /^mcp__.*calendar.*__create_event$/i;
 const googleTokenUrl = 'https://oauth2.googleapis.com/token';
 const wakeRetryMs = 5 * 1000;
+const wakeRegisterAttempts = 3;
+const wakeMaxFailures = 12;
 
 const linearComment = input => {
   const args = argsOf(input);
@@ -124,21 +129,22 @@ const gitlabComment = input => {
   if (!/\bglab\b/.test(commandOf(input)) || !/\bnote\b/.test(commandOf(input))) {
     return null;
   }
-  let match = null;
+  const links = [];
   visitAll(input.tool_response, node => {
-    if (!match && typeof node === 'string') {
-      match = gitlabNoteUrl.exec(node);
+    if (typeof node === 'string') {
+      links.push(...node.matchAll(gitlabNoteUrl));
     }
   });
-  if (!match) {
+  if (links.length === 0) {
     return null;
   }
-  const [url, host, project, kind, iid, noteId] = match;
+  const known = links.find(link => trustsGitlab(link[1]));
+  const [url, host, project, kind, iid, noteId] = known ?? links[0];
   return {
     service: 'gitlab',
     commentId: noteId,
     threadId: noteId,
-    host,
+    host: known ? host : null,
     project,
     kind,
     iid,
@@ -349,7 +355,7 @@ export async function linearReplies(thread, apiKey, fetchImpl = fetch) {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Linear answered ${response.status}`);
+    throw await answerError('Linear', response);
   }
   const root = (await response.json()).data?.comment;
   if (!root) {
@@ -379,7 +385,7 @@ export async function gitlabDiscussions(thread, token, fetchImpl = fetch) {
   while (page) {
     const response = await gitlabFetch(`${base}?per_page=100&page=${page}`, token, fetchImpl);
     if (!response.ok) {
-      throw new Error(`GitLab answered ${response.status}`);
+      throw await answerError('GitLab', response);
     }
     for (const discussion of await response.json()) {
       const notes = discussion.notes ?? [];
@@ -407,7 +413,7 @@ export async function gitlabReplies(thread, token, fetchImpl = fetch) {
 const gitlabGet = async (url, token, fetchImpl) => {
   const response = await gitlabFetch(url, token, fetchImpl);
   if (!response.ok) {
-    throw new Error(`GitLab answered ${response.status}`);
+    throw await answerError('GitLab', response);
   }
   return response.json();
 };
@@ -473,7 +479,7 @@ export async function figmaReplies(thread, token, fetchImpl = fetch) {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Figma answered ${response.status}`);
+    throw await answerError('Figma', response);
   }
   const { comments = [] } = await response.json();
   return comments
@@ -526,7 +532,7 @@ async function googleAccessToken(credential, fetchImpl = fetch) {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Google sign-in answered ${response.status}`);
+    throw await answerError('Google sign-in', response);
   }
   return (await response.json()).access_token;
 }
@@ -538,7 +544,7 @@ const googleGet = async (url, credential, fetchImpl) => {
     signal: AbortSignal.timeout(30 * 1000),
   });
   if (!response.ok) {
-    throw new Error(`Google answered ${response.status}`);
+    throw await answerError('Google', response);
   }
   return response.json();
 };
@@ -602,7 +608,7 @@ export async function notionReplies(thread, token, fetchImpl = fetch) {
       signal: AbortSignal.timeout(30 * 1000),
     });
     if (!response.ok) {
-      throw new Error(`Notion answered ${response.status}`);
+      throw await answerError('Notion', response);
     }
     const page = await response.json();
     for (const comment of page.results ?? []) {
@@ -621,48 +627,58 @@ export async function notionReplies(thread, token, fetchImpl = fetch) {
   return replies;
 }
 
-const replyBodyBytes = 3600;
+const replyBodyBytes = 3500;
+const separatorBytes = Buffer.byteLength('\n>\n');
 const maxReplyPreviews = 150;
+
+const cost = text => Buffer.byteLength(quoted(text));
+
+const shortened = (text, budget) => {
+  const bytes = Buffer.from(quoted(text)).subarray(0, budget - 3);
+  return new TextDecoder().decode(bytes, { stream: true }).replace(/^> ?/gm, '') + '…';
+};
 
 function replyBatchBody(replies) {
   const parts = replies.map((reply, index) => {
-    const body = (reply.body ?? '').trim();
+    const body = plainLines(reply.body).trim();
     if (!index) return body;
-    if (!reply.action && reply.inThread !== false) return `${reply.author}: ${body}`;
-    return `${reply.author} ${actionOf(reply)}:\n${body}`;
+    if (!reply.action && reply.inThread !== false) return `${oneLine(reply.author)}: ${body}`;
+    return `${oneLine(reply.author)} ${actionOf(reply)}:\n${body}`;
   });
   const body = parts.join('\n\n');
-  if (Buffer.byteLength(body) <= replyBodyBytes) return body;
+  if (cost(body) <= replyBodyBytes) return body;
   if (parts.length > maxReplyPreviews) {
     const omitted = parts.length - maxReplyPreviews + 1;
     parts.splice(1, omitted, `[${omitted} omitted]`);
   }
-  let remaining = replyBodyBytes - 2 * (parts.length - 1);
-  const sizes = parts.map(part => Buffer.byteLength(part)).sort((a, b) => a - b);
+  let remaining = replyBodyBytes - separatorBytes * (parts.length - 1);
+  const sizes = parts.map(cost).sort((a, b) => a - b);
   let budget = 0;
   for (const [index, size] of sizes.entries()) {
     budget = Math.floor(remaining / (parts.length - index));
     if (size > budget) break;
     remaining -= size;
   }
-  return parts.map(part => {
-    if (Buffer.byteLength(part) <= budget) return part;
-    const bytes = Buffer.from(part).subarray(0, budget - 3);
-    return new TextDecoder().decode(bytes, { stream: true }) + '…';
-  }).join('\n\n');
+  return parts.map(part => (cost(part) <= budget ? part : shortened(part, budget))).join('\n\n');
 }
 
-export function firstReply(replies, thread, agentCommentIds, accept = () => true) {
-  const postedAt = Date.parse(thread.postedAt);
-  const incoming = replies
-    .filter(reply => !reply.byApp && Date.parse(reply.createdAt) > postedAt && !agentCommentIds.some(id => sameId(id, reply.id)))
+export function newReplies(replies, thread, agentCommentIds, accept = () => true) {
+  const after = Date.parse(thread.since ?? thread.postedAt);
+  const known = [...agentCommentIds, ...(thread.delivered ?? [])];
+  return replies
+    .filter(reply => !reply.byApp && Date.parse(reply.createdAt) > after && !known.some(id => sameId(id, reply.id)))
     .filter(accept)
     .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+}
+
+export function joinReplies(incoming) {
   if (!incoming.length) return null;
-  const first = incoming[0];
-  if (incoming.length === 1 && Buffer.byteLength(first.body ?? '') <= replyBodyBytes) return first;
+  const [first] = incoming;
+  if (incoming.length === 1 && cost(first.body) <= replyBodyBytes) return first;
   return { ...first, body: replyBatchBody(incoming) };
 }
+
+export const firstReply = (replies, thread, agentCommentIds, accept) => joinReplies(newReplies(replies, thread, agentCommentIds, accept));
 
 export async function repliesFor(thread, credential, fetchImpl = fetch) {
   if (thread.service === 'amadan') {
@@ -708,35 +724,6 @@ export async function repliesFor(thread, credential, fetchImpl = fetch) {
   throw new Error(`Unsupported reply service: ${thread.service}`);
 }
 
-const lostAccess = error => / 40[134]$/.test(error.message);
-
-export async function waitForReply({
-  thread,
-  fetchReplies,
-  agentCommentIds,
-  giveUpAt,
-  pause = pauseFor,
-}) {
-  while (Date.now() < giveUpAt) {
-    try {
-      const reply = firstReply(
-        await fetchReplies(thread),
-        thread,
-        agentCommentIds(),
-      );
-      if (reply) {
-        return reply;
-      }
-    } catch (error) {
-      if (lostAccess(error)) {
-        return null;
-      }
-    }
-    await pause(pollMs);
-  }
-  return null;
-}
-
 export function wakeTargets(thread) {
   return thread.service === 'linear'
     ? [`linear:comment:${thread.threadId}`]
@@ -757,6 +744,28 @@ export function accessToken(wakeUrl, run = execFileSync) {
   }
 }
 
+async function longPoll({ wakeUrl, token, waitId, giveUpAt, fetchImpl, pause, maxFailures = Infinity }) {
+  let failures = 0;
+  while (Date.now() < giveUpAt) {
+    const response = await fetchImpl(`${wakeUrl}/api/waits/${waitId}?timeout=${wakeLongPollSeconds}`, {
+      headers: { 'cf-access-token': token },
+      signal: AbortSignal.timeout((wakeLongPollSeconds + 10) * 1000),
+    }).catch(() => null);
+    if (response?.ok) {
+      failures = 0;
+      const wait = await response.json();
+      if (wait.status === 'expired') return { expired: true };
+      if (wait.status === 'fired') return { change: wait.change ?? {} };
+      continue;
+    }
+    if ([401, 403, 404].includes(response?.status)) return { problem: response.status };
+    failures += 1;
+    if (failures >= maxFailures) return { problem: response?.status ?? 'nothing' };
+    await pause(wakeRetryMs);
+  }
+  return { expired: true };
+}
+
 export async function waitThroughWake({
   thread,
   wakeUrl,
@@ -766,49 +775,35 @@ export async function waitThroughWake({
   fetchImpl = fetch,
   pause = pauseFor,
 }) {
-  const headers = { 'cf-access-token': token, 'content-type': 'application/json' };
   const register = async () => {
-    const response = await fetchImpl(`${wakeUrl}/api/waits`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        targets: wakeTargets(thread),
-        ttl_hours: Math.max((giveUpAt - Date.now()) / 3600000, 0.01),
-      }),
-      signal: AbortSignal.timeout(30 * 1000),
-    });
-    if (!response.ok) {
-      throw new Error(`Wake answered ${response.status}`);
+    for (let attempt = 1; ; attempt += 1) {
+      const response = await fetchImpl(`${wakeUrl}/api/waits`, {
+        method: 'POST',
+        headers: { 'cf-access-token': token, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targets: wakeTargets(thread),
+          ttl_hours: Math.max((giveUpAt - Date.now()) / 3600000, 0.01),
+        }),
+        signal: AbortSignal.timeout(30 * 1000),
+      }).catch(() => null);
+      if (response?.ok) return (await response.json()).wait_id;
+      if (attempt >= wakeRegisterAttempts || [401, 403].includes(response?.status)) {
+        throw new Error(`Wake answered ${response?.status ?? 'nothing'}`);
+      }
+      await pause(wakeRetryMs);
     }
-    return (await response.json()).wait_id;
   };
   let waitId = await register();
+  let lostWaits = 0;
   while (Date.now() < giveUpAt) {
-    let response;
-    try {
-      response = await fetchImpl(
-        `${wakeUrl}/api/waits/${waitId}?timeout=${wakeLongPollSeconds}`,
-        { headers, signal: AbortSignal.timeout((wakeLongPollSeconds + 10) * 1000) },
-      );
-    } catch {
-      await pause(wakeRetryMs);
+    const { change, expired, problem } = await longPoll({ wakeUrl, token, waitId, giveUpAt, fetchImpl, pause, maxFailures: wakeMaxFailures });
+    if (expired) return null;
+    if (problem) {
+      lostWaits += 1;
+      if (problem !== 404 || lostWaits >= wakeRegisterAttempts) throw new Error(`Wake answered ${problem}`);
+      waitId = await register();
       continue;
     }
-    if ([401, 403, 404].includes(response.status)) {
-      return null;
-    }
-    if (!response.ok) {
-      await pause(wakeRetryMs);
-      continue;
-    }
-    const wait = await response.json();
-    if (wait.status === 'expired') {
-      return null;
-    }
-    if (wait.status !== 'fired') {
-      continue;
-    }
-    const change = wait.change ?? {};
     if (change.item && agentCommentIds().some(id => sameId(id, change.item))) {
       waitId = await register();
       continue;
@@ -839,44 +834,17 @@ export function watchedWait(input) {
 }
 
 export async function pollWait({ wakeUrl, token, waitId, giveUpAt, fetchImpl = fetch, pause = pauseFor }) {
-  const headers = { 'cf-access-token': token };
-  while (Date.now() < giveUpAt) {
-    let response;
-    try {
-      response = await fetchImpl(
-        `${wakeUrl}/api/waits/${waitId}?timeout=${wakeLongPollSeconds}`,
-        { headers, signal: AbortSignal.timeout((wakeLongPollSeconds + 10) * 1000) },
-      );
-    } catch {
-      await pause(wakeRetryMs);
-      continue;
-    }
-    if ([401, 403, 404].includes(response.status)) {
-      return null;
-    }
-    if (!response.ok) {
-      await pause(wakeRetryMs);
-      continue;
-    }
-    const wait = await response.json();
-    if (wait.status === 'expired') {
-      return null;
-    }
-    if (wait.status === 'fired') {
-      return wait.change ?? {};
-    }
-  }
-  return null;
+  return (await longPoll({ wakeUrl, token, waitId, giveUpAt, fetchImpl, pause })).change ?? null;
 }
 
 const sourceName = { calendar: 'Google Calendar', discord: 'Discord', gmail: 'Gmail', figma: 'Figma', github: 'GitHub', gitlab: 'GitLab', linear: 'Linear', notion: 'Notion', slack: 'Slack', ...microsoftServices.names, ...amadanServices.names };
 
 export function changeMessage(change) {
-  const who = change.actor ? ` by ${change.actor}` : '';
-  const where = (change.keys ?? []).join(', ');
+  const who = change.actor ? ` by ${oneLine(change.actor)}` : '';
+  const where = oneLine((change.keys ?? []).join(', '));
   return [
-    `${sourceName[change.source] ?? 'Wake'}: ${change.kind ?? 'a change'}${who} on ${where}${change.url ? ` (${change.url})` : ''}:`,
-    (change.summary ?? '').trim(),
+    `${sourceName[change.source] ?? 'Wake'}: ${oneLine(change.kind ?? 'a change')}${who} on ${where}${change.url ? ` (${oneLine(change.url)})` : ''}:`,
+    ...(change.summary?.trim() ? [quoted(change.summary), outsideNote] : []),
     'Carry on with the work that was waiting on this.',
   ].filter(Boolean).join('\n');
 }
@@ -887,7 +855,6 @@ const wakeServices = new Set(['linear', 'notion']);
 const credentialSource = {
   linear: { env: 'LINEAR_API_KEY', keychain: 'reply-waiter-linear' },
   notion: { env: 'NOTION_TOKEN', keychain: 'reply-waiter-notion' },
-  gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
   figma: { env: 'FIGMA_TOKEN', keychain: 'reply-waiter-figma' },
   slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
   discord: { env: 'DISCORD_BOT_TOKEN', keychain: 'reply-waiter-discord' },
@@ -912,42 +879,34 @@ export function keychainSecret(service, run = execFileSync) {
   }
 }
 
-export function glabToken(host = 'gitlab.com', run = execFileSync) {
-  if (proxyEnabled()) return;
-  try {
-    return run('glab', ['config', 'get', 'token', '--host', host], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function serviceCredential(
   service,
   env = process.env,
   readKeychain = keychainSecret,
   readGlab = glabToken,
+  host = 'https://gitlab.com',
 ) {
+  if (service === 'gitlab') return gitlabCredential(host, { env, readKeychain, readGlab });
   if (proxyEnabled(env) && service !== 'amadan') return proxyCredential(service, env);
   const source = credentialSource[service];
   if (source.read) {
     return source.read(env, readKeychain);
   }
-  return env[source.env] || readKeychain(source.keychain) || (service === 'gitlab' ? readGlab() : undefined);
+  return env[source.env] || readKeychain(source.keychain);
 }
+
+export const threadCredential = (service, thread) => serviceCredential(service, undefined, undefined, undefined, thread.host);
 
 const atlassianKeyHelp =
   'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
 
-const keyHelp = {
+export const keyHelp = {
   linear:
     'No Linear key: set LINEAR_API_KEY or save a personal API key in Keychain as reply-waiter-linear',
   notion:
     'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
   gitlab:
-    'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+    'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab. For a self-hosted GitLab, sign in to that host with `glab` or set its `host` in ~/.config/reply-waiter/gitlab.json. If you use an environment variable',
   figma:
     'No Figma token: set FIGMA_TOKEN or save a personal access token with file_comments:read in Keychain as reply-waiter-figma',
   gmail:
@@ -983,22 +942,42 @@ export function missingKeyNotice(service) {
   ].join('\n');
 }
 
+export function failingNotice(service, error) {
+  const proxied = proxyEnabled() && / 503$/.test(error.message);
+  return [
+    `reply-waiter: checks for ${serviceName[service]} replies keep failing (${oneLine(error.message)}).`,
+    ...(/ 401$/.test(error.message) ? ['The saved sign-in was refused, so it needs renewing.'] : []),
+    ...(proxied ? [`The credential proxy answers 503 when it has no saved ${serviceName[service]} credential.`] : []),
+    "It keeps trying, but replies there won't wake this session until a check works.",
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+}
+
+export const stoppedNotice = (thread, error) =>
+  [
+    `reply-waiter: stopped watching ${thread.where ? oneLine(thread.where) : `a ${serviceName[thread.service]} thread`} for replies, because the last checks were all refused (${oneLine(error.message)}).`,
+    'Tell the person this once, then carry on.',
+  ].join('\n');
+
 const actionOf = reply => reply.action ?? (reply.inThread === false ? 'commented' : 'replied to your comment');
 
+const headingFor = (thread, reply) =>
+  `${serviceName[thread.service]}: ${oneLine(reply.author)} ${actionOf(reply)}${thread.where ? ` on ${oneLine(thread.where)}` : ''}`;
+
 export function wakeMessage(thread, reply) {
-  const where = thread.where ? ` on ${thread.where}` : '';
   return [
-    `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}:`,
-    reply.body.trim(),
+    `${headingFor(thread, reply)}:`,
+    quoted(reply.body),
+    outsideNote,
     'Carry on with the work that was waiting on this reply.',
   ].join('\n');
 }
 
 function handoverMessage({ thread, reply }) {
-  const where = thread.where ? ` on ${thread.where}` : '';
   return [
-    `${serviceName[thread.service]}: ${reply.author} ${actionOf(reply)}${where}, in a thread that a session which has ended or gone quiet was waiting on:`,
-    reply.body.trim(),
+    `${headingFor(thread, reply)}, in a thread that a session which has ended or gone quiet was waiting on:`,
+    quoted(reply.body),
+    outsideNote,
     'That session can no longer act on it. Carry on with it if it fits what you are doing; otherwise tell the person.',
   ].join('\n');
 }
@@ -1011,10 +990,12 @@ export function rememberAgentComment(sessionId, commentId) {
   if (!commentId) {
     return;
   }
-  const ids = readAgentComments(sessionId);
-  if (!ids.includes(commentId)) {
-    jsonFiles().writeJson('session', sessionId, [...ids, commentId].slice(-500));
-  }
+  withFileLock(jsonFiles().fileFor('session', sessionId), () => {
+    const ids = readAgentComments(sessionId);
+    if (!ids.includes(commentId)) {
+      jsonFiles().writeJson('session', sessionId, [...ids, commentId].slice(-500));
+    }
+  });
 }
 
 export function readAgentComments(sessionId) {
@@ -1023,11 +1004,12 @@ export function readAgentComments(sessionId) {
 
 const remembered = credentialFor => {
   const known = new Map();
-  return service => {
-    if (!known.has(service)) {
-      known.set(service, credentialFor(service));
+  return (service, thread) => {
+    const key = service === 'gitlab' ? `${service} ${thread.host}` : service;
+    if (!known.has(key)) {
+      known.set(key, credentialFor(service, thread));
     }
-    return known.get(service);
+    return known.get(key);
   };
 };
 
@@ -1039,7 +1021,7 @@ function eventsMessage(entries, { handedOver = false } = {}) {
     handedOver
       ? `${service}: changes on what a session which has ended or gone quiet was following:`
       : entries[0].thread.inbox ? 'Amadan: changes in your inbox:' : `${service}: changes on what you commented on:`,
-    ...entries.map(({ thread, reply }) => `- ${thread.where}: ${reply.body}`),
+    ...entries.map(({ thread, reply }) => `- ${oneLine(thread.where)}: ${plainLines(reply.body).trim().replaceAll('\n', '\n  > ')}`),
     'Carry on with anything they change.',
   ].join('\n');
 }
@@ -1060,7 +1042,7 @@ export async function runThreadHook({
   thread = null,
   store,
   now = Date.now,
-  credentialFor = serviceCredential,
+  credentialFor = threadCredential,
   fetchActivity = (polled, credential, previous) =>
     polled.service === 'gitlab'
       ? gitlabActivity(polled, credential)
@@ -1075,6 +1057,7 @@ export async function runThreadHook({
   tool,
   accepts = () => true,
   onPollError = () => {},
+  onPoll = () => {},
 }) {
   const credential = remembered(credentialFor);
   const withHint = (message, entries) => {
@@ -1110,7 +1093,7 @@ export async function runThreadHook({
     const standing = standingAmadan(watch.thread);
     if (codexPoll && (!standing || (watch.thread.inbox && watch.session !== session))) return false;
     if (standing && !watches('amadan')) return false;
-    return Boolean(credential(service));
+    return Boolean(credential(service, watch.thread));
   };
   const adopted = adoptWatches(store, { session, now: now(), pid, canPoll, holding: own ? [own.id] : [] });
   const activeWatches = [own, ...adopted].filter(Boolean);
@@ -1159,28 +1142,37 @@ export async function runThreadHook({
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
-      const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
+      const activity = await fetchActivity(watch.thread, credential(watch.thread.service, watch.thread), previous);
+      onPoll(watch.thread.service);
       if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
+      if (watch.failures) {
+        delete watch.failures;
+        store.json.writeJson('watch', watch.id, watch);
+      }
       let alreadyDelivered = false;
-      const reply = firstReply(activity.replies, watch.thread, ids, item => {
+      const incoming = newReplies(activity.replies, watch.thread, ids, item => {
         if (watch.thread.service !== 'amadan' || !watch.thread.branch || claimDecision(store.markers, 'amadan-' + fingerprint([key, item.id]))) return true;
         alreadyDelivered = true;
         return false;
       });
-      if (reply && !activity.events?.length) return { reply };
+      const reply = joinReplies(incoming);
+      const delivering = incoming.map(item => item.id);
+      if (reply && !activity.events?.length) return { reply, delivering };
       const outcome = watch.thread.service in eventSources ? followEvents(watch, activity) : null;
       if (key && activity.snapshot && JSON.stringify(activity.snapshot) !== JSON.stringify(previous)) {
         store.json.writeJson('amadan-snapshot', key, activity.snapshot);
       }
-      if (reply) return { events: [reply, ...(outcome?.events ?? [])], terminal: true };
+      if (reply) return { events: [reply, ...(outcome?.events ?? [])], delivering, terminal: activity.terminal };
       if (alreadyDelivered && !outcome) return 'lost';
       return activity.terminal || alreadyDelivered ? { events: [], ...outcome, terminal: true } : outcome;
     } catch (error) {
-      if (lostAccess(error)) {
-        return 'lost';
-      }
-      onPollError(error, watch.thread.service);
-      return null;
+      const { lost, tell, ...failures } = countFailure(watch.failures, error);
+      onPoll(watch.thread.service, error);
+      if (failures.refusals === 0) onPollError(error, watch.thread.service);
+      if (lost) return { notice: stoppedNotice(watch.thread, error), terminal: true };
+      watch.failures = failures;
+      store.json.writeJson('watch', watch.id, watch);
+      return tell && tellOnceADay(store.json, session, watch.thread.service, now()) ? { notice: failingNotice(watch.thread.service, error) } : null;
     }
   };
   const found = await nextThreadEvent({
@@ -1208,6 +1200,11 @@ export async function runThreadHook({
     letGo(store, found.watch, pid);
     return null;
   }
+  if (found.notice) {
+    if (found.terminal) endWatch(store, found.watch, pid);
+    else letGo(store, found.watch, pid);
+    return { message: found.notice };
+  }
   if (found.due) {
     return delivered(found.due, false);
   }
@@ -1215,14 +1212,16 @@ export async function runThreadHook({
     return delivered(found.handed, true);
   }
   if (found.events) {
+    const entries = found.events.map(reply => queueDelivery(store, { session, thread: found.watch.thread, reply, owner: found.watch.session, now: now() }));
+    if (found.delivering?.length) markDelivered(store, found.watch, found.delivering);
     if (found.terminal) endWatch(store, found.watch, pid);
     else letGo(store, found.watch, pid);
-    if (!found.events.length) return null;
-    const entries = found.events.map(reply => queueDelivery(store, { session, thread: found.watch.thread, reply, owner: found.watch.session, now: now() }));
+    if (!entries.length) return null;
     return delivered(entries, found.watch.session !== session);
   }
-  endWatch(store, found.watch, pid);
   const entry = queueDelivery(store, { session, thread: found.watch.thread, reply: found.reply, owner: found.watch.session, now: now() });
+  markDelivered(store, found.watch, found.delivering);
+  letGo(store, found.watch, pid);
   return delivered([entry], found.watch.session !== session);
 }
 
@@ -1243,7 +1242,7 @@ if (isMainModule(import.meta.url)) {
   const reportedNull = tags => error => reporter.report(error, tags).then(() => null);
   const input = readHookInput();
   if (!proxyEnabled() && process.env.REPLY_WAITER_LOG) {
-    fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`);
+    fs.appendFileSync(process.env.REPLY_WAITER_LOG, `${JSON.stringify(input)}\n`, { mode: 0o600 });
   }
   if (codexPoll && !watches('amadan')) process.exit(0);
   const { restricted, amadan, follows, names } = hookFeatures(process.argv.slice(2));
@@ -1311,15 +1310,23 @@ if (isMainModule(import.meta.url)) {
       token,
       agentCommentIds: () => readAgentComments(sessionId),
       giveUpAt: watch.giveUpAt,
-    }).catch(reportedNull({ service: 'wake' }));
-    endWatch(store, watch);
-    if (reply) {
-      queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
-      wakeSession(wakeMessage(thread, reply));
+    }).catch(async error => {
+      await reporter.report(error, { service: 'wake' });
+      return 'unavailable';
+    });
+    if (reply !== 'unavailable') {
+      if (reply) {
+        queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
+        if (reply.id) markDelivered(store, watch, [reply.id]);
+        letGo(store, watch);
+        wakeSession(wakeMessage(thread, reply));
+      }
+      endWatch(store, watch);
+      process.exit(0);
     }
-    process.exit(0);
+    letGo(store, watch);
   }
-  if (thread && !serviceCredential(thread.service)) {
+  if (thread && !threadCredential(thread.service, thread)) {
     if (claimNotice(sessionId, thread.service)) {
       wakeWatcher(missingKeyNotice(thread.service));
     }
@@ -1347,6 +1354,7 @@ if (isMainModule(import.meta.url)) {
     profile: readProfile(),
     accepts,
     endOfTurn: input.hook_event_name === 'Stop',
+    onPoll: recordThreadPoll,
     onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
   });
   if (outcome?.message) {

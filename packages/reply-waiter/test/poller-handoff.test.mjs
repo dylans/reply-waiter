@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { routingStore } from '../github-routing.mjs';
+import { pollRecords } from '../watcher-health.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 
@@ -73,6 +74,8 @@ globalThis.fetch = async () => {
   return { dir, gh, start, polls, waits };
 }
 
+const recorded = (dir, source) => pollRecords(dir).find(record => record.source === source);
+
 const configs = {
   github: dir => ({ repos: ['acme/app'], folders: { [dir]: 'acme/app' } }),
   gitlab: dir => ({ projects: [{ project: 'acme/app', folder: dir }] }),
@@ -123,9 +126,13 @@ test('github: a failed first check is retried until it works', { timeout: 30000 
   fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
   const child = start('a');
   await until(() => polls().length > 0, 'the first check');
+  const failed = await until(() => recorded(dir, 'github'), 'a recorded check');
+  assert.ok(failed.failures > 0);
+  assert.match(failed.error, /Bad gateway \(HTTP 502\)$/);
   fs.rmSync(path.join(dir, 'refusal'));
   await until(() => fs.existsSync(path.join(dir, 'github-watcher-acme-app.json')), 'a saved check');
   assert.equal(child.exitCode, null);
+  await until(() => recorded(dir, 'github').failures === 0, 'a recorded success');
 });
 
 test('github: a queued review survives a failed check and arrives once GitHub answers', { timeout: 30000 }, async t => {
@@ -150,9 +157,9 @@ test('github: a queued review survives a failed check and arrives once GitHub an
   assert.match(text, /#9/);
 });
 
-for (const [what, prepare] of [
-  ['is signed out', ({ dir }) => fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad credentials (HTTP 401)\n')],
-  ['is missing', ({ gh }) => fs.rmSync(gh)],
+for (const [what, prepare, reason] of [
+  ['is signed out', ({ dir }) => fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad credentials (HTTP 401)\n'), /Bad credentials \(HTTP 401\)$/],
+  ['is missing', ({ gh }) => fs.rmSync(gh), /^spawnSync gh ENOENT$/],
 ]) {
   test(`github: when gh ${what}, the session is told once and the watcher stops`, { timeout: 30000 }, async t => {
     const place = machine(t, 'github', configs.github);
@@ -160,7 +167,10 @@ for (const [what, prepare] of [
     const first = await ending(place.start('a'));
     assert.equal(first.code, 2);
     assert.match(first.text, /gh is missing or signed out/);
+    assert.equal(recorded(place.dir, 'github').failures, 1);
+    assert.match(recorded(place.dir, 'github').error, reason);
     assert.deepEqual(await ending(place.start('a')), { code: 0, text: '' });
+    assert.equal(recorded(place.dir, 'github').failures, 2);
     assert.equal(fs.existsSync(path.join(place.dir, 'github-watcher-acme-app.lock')), false);
   });
 }
@@ -178,6 +188,8 @@ for (const [what, answer, extra, reason] of [
     const [file] = fs.readdirSync(dir).filter(name => name.startsWith('gitlab-failing-'));
     const count = () => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')).count;
     assert.equal(count(), 3);
+    assert.equal(recorded(dir, 'gitlab').failures, 3);
+    assert.match(recorded(dir, 'gitlab').error, reason);
     const again = start('a');
     await until(() => count() > 6, 'more failed checks');
     assert.equal(again.exitCode, null);

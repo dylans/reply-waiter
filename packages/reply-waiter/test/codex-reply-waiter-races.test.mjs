@@ -93,6 +93,6 @@ test('accepting a reply preserves a newer watch on the same thread', () => {
       },
     });
     assert.equal(result, 'accepted');
-    assert.deepEqual(readPending(sessionId), [newerWatch]);
+    assert.deepEqual(readPending(sessionId), [{ ...newerWatch, delivered: [watch.reply.id] }]);
   });
 });

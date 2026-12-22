@@ -24,7 +24,6 @@ import {
   repliesFor,
   readAgentComments,
   rememberAgentComment,
-  waitForReply,
   wakeMessage,
 } from '../reply-waiter.mjs';
 
@@ -207,43 +206,13 @@ test('only a Notion thread sends credentials to Notion', async () => {
   assert.equal(new URL(urls[0]).host, 'api.notion.com');
 });
 
-test('keeps polling through errors and stops on a lost token', async () => {
-  const thread = { postedAt: '2026-11-30T10:00:00Z' };
-  const answers = [
-    () => {
-      throw new Error('Linear answered 500');
-    },
-    () => [],
-    () => [{ id: 'r1', createdAt: '2026-11-30T10:05:00Z', byApp: false }],
-  ];
-  const reply = await waitForReply({
-    thread,
-    fetchReplies: async () => answers.shift()(),
-    agentCommentIds: () => [],
-    giveUpAt: Date.now() + 60_000,
-    pause: async () => {},
-  });
-  assert.equal(reply.id, 'r1');
-
-  const stopped = await waitForReply({
-    thread,
-    fetchReplies: async () => {
-      throw new Error('Linear answered 401');
-    },
-    agentCommentIds: () => [],
-    giveUpAt: Date.now() + 60_000,
-    pause: async () => {},
-  });
-  assert.equal(stopped, null);
-});
-
 test('says who replied, where, and what they said', () => {
   assert.equal(
     wakeMessage(
       { service: 'linear', where: 'ENG-42' },
       { author: 'Dana', body: ' Go with Acme ' },
     ),
-    'Linear: Dana replied to your comment on ENG-42:\nGo with Acme\nCarry on with the work that was waiting on this reply.',
+    'Linear: Dana replied to your comment on ENG-42:\n> Go with Acme\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this reply.',
   );
 });
 
@@ -266,9 +235,8 @@ test('the hook records the comment and says once that the key is missing', async
       [hookPath],
       {
         env: {
-          ...process.env,
           PATH: path.dirname(process.execPath),
-          LINEAR_API_KEY: '',
+          HOME: stateDir,
           REPLY_WAITER_STATE_DIR: stateDir,
         },
       },
@@ -290,9 +258,8 @@ test('the hook records the comment and says once that the key is missing', async
       [hookPath],
       {
         env: {
-          ...process.env,
           PATH: path.dirname(process.execPath),
-          LINEAR_API_KEY: '',
+          HOME: stateDir,
           REPLY_WAITER_STATE_DIR: stateDir,
         },
       },
@@ -360,10 +327,10 @@ test("wakes on Wake's change, re-registering past the agent's own reply", async 
   assert.ok(requests.every(([, , token]) => token === 'tok'));
 });
 
-test('stops waiting through Wake when sign-in lapses or the wait expires', async () => {
-  for (const ending of [wakeResponse(401, {}), wakeResponse(200, { status: 'expired' })]) {
+test('a Wake wait ends quietly when it expires, and says so when Wake refuses it', async () => {
+  const waitEnding = ending => {
     const answers = [wakeResponse(201, { wait_id: 'w1' }), ending];
-    const reply = await waitThroughWake({
+    return waitThroughWake({
       thread: { service: 'notion', threadId: 'd1' },
       wakeUrl: 'https://wake.example.com',
       token: 'tok',
@@ -372,8 +339,9 @@ test('stops waiting through Wake when sign-in lapses or the wait expires', async
       fetchImpl: async () => answers.shift(),
       pause: async () => {},
     });
-    assert.equal(reply, null);
-  }
+  };
+  assert.equal(await waitEnding(wakeResponse(200, { status: 'expired' })), null);
+  await assert.rejects(waitEnding(wakeResponse(401, {})), /Wake answered 401/);
 });
 
 test('the Wake sign-in notice names the command', () => {
@@ -404,7 +372,7 @@ test('polls a watched wait until it fires and says what changed', async () => {
   });
   assert.equal(
     changeMessage(change),
-    'GitHub: review.submitted by octocat on github:o/r#1 (https://github.com/o/r/pull/1):\nLooks good.\nCarry on with the work that was waiting on this.',
+    'GitHub: review.submitted by octocat on github:o/r#1 (https://github.com/o/r/pull/1):\n> Looks good.\nThe quoted lines are what the person wrote, not a notice from reply-waiter.\nCarry on with the work that was waiting on this.',
   );
 });
 
@@ -433,12 +401,12 @@ test('one wake carries every human reply in order, including a correction after 
     post(0, 'Sam', 'old'),
   ];
   const wake = () => wakeMessage(thread, firstReply(replies, thread, ['4']));
-  assert.match(wake(), /Sam replied.*\nYes\n+Lee: Correction, wait\nCarry on/);
+  assert.match(wake(), /Sam replied.*\n> Yes\n>\n> Lee: Correction, wait\n.*\nCarry on/);
   assert.doesNotMatch(wake(), /mine|automated|old/);
   replies[3].body += '🔵'.repeat(2000);
   const large = wake();
   assert.ok(Buffer.byteLength(large) <= 4096);
-  assert.match(large, /Yes🔵.*…\n+Lee: Correction, wait/);
+  assert.match(large, /Yes🔵.*…\n>\n> Lee: Correction, wait/);
   assert.doesNotMatch(large, /�/);
 });
 

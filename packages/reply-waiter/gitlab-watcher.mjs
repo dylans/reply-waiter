@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { configuredOrigin, proxyCredential, proxyEnabled } from './proxy-client.mjs';
+import { configuredOrigin, proxyEnabled } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, co
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { reviewCandidate, reviewFeatures, reviewSettings } from './review-features.mjs';
 import { retryGuidance } from './review-cancellations.mjs';
@@ -16,8 +17,8 @@ import { gitlabReview } from './gitlab-review.mjs';
 import { reviewRules } from './review-policy.mjs';
 import { headline } from './review-commits.mjs';
 import { gitlabAdapter, projectKey, projectOrigin, usernamesOf, after } from './gitlab-adapter.mjs';
-import { gitlabFetch } from './gitlab-fetch.mjs';
-import { glabToken, keychainSecret } from './reply-waiter.mjs';
+import { gitlabCredential, gitlabFetch, glabToken } from './gitlab-fetch.mjs';
+import { keychainSecret } from './reply-waiter.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, safeName, touchSession,
   unreadAfterMs,
@@ -63,7 +64,7 @@ export function readConfig(file = configPath('gitlab'), home = os.homedir()) {
 }
 
 export const hostToken = (host, env = process.env, readKeychain = keychainSecret, readGlab = glabToken) =>
-  proxyCredential('gitlab', env) || env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN || readKeychain('reply-waiter-gitlab') || readGlab(host) || undefined;
+  gitlabCredential(host, { env: { ...env, GITLAB_TOKEN: env.REPLY_WAITER_GITLAB_TOKEN || env.GITLAB_TOKEN }, readKeychain, readGlab });
 
 function gitlabReader(token, fetchImpl) {
   const request = async (url, init) => {
@@ -265,7 +266,7 @@ async function configuredRules(config, onError) {
   }
 }
 
-export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, rules }) {
+export async function check({ config, state = {}, now = new Date().toISOString(), tokenFor = hostToken, fetchImpl = fetch, onError = () => {}, onPoll = () => {}, rules }) {
   const all = [];
   const holds = [];
   const readinessDigest = [];
@@ -289,8 +290,10 @@ export async function check({ config, state = {}, now = new Date().toISOString()
       holds.push(...result.holds);
       readinessDigest.push(...result.readinessDigest);
       nextState[key] = result.state;
+      onPoll(project);
     } catch (error) {
       failures.set(projectKey(project), error);
+      onPoll(project, error);
       onError(error, project);
     }
   }
@@ -438,7 +441,7 @@ if (isMainModule(import.meta.url)) {
   const session = input.session_id ?? 'session';
   const profile = readProfile();
   const store = gitlabStore(stateDir());
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const waiting = [...heldProjects('gitlab', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
   if (waiting.length > 0) {
@@ -461,6 +464,7 @@ if (isMainModule(import.meta.url)) {
         now,
         rules,
         onError,
+        onPoll: (project, error) => recordPoll('gitlab', error, { target: projectKey(project) }),
       }).catch(error => reporter.report(error, { service: 'gitlab-watcher' }).then(() => null));
       if (result) {
         recordOff(store.dir, result.holds, now);

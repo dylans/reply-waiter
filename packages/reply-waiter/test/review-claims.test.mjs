@@ -21,6 +21,10 @@ import {
   tokenFor,
 } from '../review-claims.mjs';
 
+const gitlabConfig = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-gitlab-hosts-')), 'gitlab.json');
+fs.writeFileSync(gitlabConfig, JSON.stringify({ projects: [{ host: 'gitlab.example.com' }] }));
+process.env.REPLY_WAITER_GITLAB_CONFIG = gitlabConfig;
+
 const now = '2026-12-11T12:00:00Z';
 const minutesAgo = minutes => new Date(Date.parse(now) - minutes * 60 * 1000).toISOString();
 
@@ -209,9 +213,12 @@ test('tokens come from the GitHub account in the config, then the environment, K
   assert.equal(await tokenFor(github, { env: { GH_TOKEN: 'env' }, ...readers }), 'env');
   assert.equal(await tokenFor(github, { env: {}, ...readers }), 'keychain-gh');
   assert.equal(await tokenFor(github, { env: {}, ...readers, readKeychain: () => undefined }), 'gh-default');
-  assert.equal(await tokenFor(gitlab, { env: { GITLAB_TOKEN: 'env-gl' }, ...readers }), 'env-gl');
-  assert.equal(await tokenFor(gitlab, { env: {}, ...readers }), 'keychain-gl');
-  assert.equal(await tokenFor(gitlab, { env: {}, ...readers, readKeychain: () => undefined }), 'glab-gitlab.example.com');
+  const hosted = parseTarget('https://gitlab.com/acme/app/-/merge_requests/1');
+  assert.equal(await tokenFor(hosted, { env: { GITLAB_TOKEN: 'env-gl' }, ...readers }), 'env-gl');
+  assert.equal(await tokenFor(hosted, { env: {}, ...readers }), 'keychain-gl');
+  assert.equal(await tokenFor(hosted, { env: {}, ...readers, readKeychain: () => undefined }), 'glab-gitlab.com');
+  assert.equal(await tokenFor(gitlab, { env: { GITLAB_TOKEN: 'env-gl' }, ...readers }), 'glab-gitlab.example.com');
+  assert.equal(await tokenFor(gitlab, { env: { GITLAB_TOKEN: 'env-gl' }, ...readers, readGlab: () => undefined }), 'env-gl');
 });
 
 const config = {

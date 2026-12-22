@@ -210,7 +210,7 @@ esac
     assert.equal(result.code, 0);
     assert.match(result.stdout, /Follow-up/);
     assert.match(JSON.parse(result.stdout).reason, /Amadan: Sam replied/);
-    assert.deepEqual(readPending('s1'), []);
+    assert.ok(readPending('s1').every(pending => pending.answered));
   }
 });
 
@@ -237,19 +237,19 @@ test('the queued message targets the exact session and resumes only when asked',
   assert.deepEqual(queueArgs('s-uuid', 'hi', { REPLY_WAITER_CODEX_RESUME: '1' }).at(-1), '--resume');
 });
 
-test('an accepted reply is queued once, names the reply, and stops being watched', () => {
+test('an accepted reply is queued once, names the reply, and keeps the thread for the next one', () => {
   freshState();
   addPending('s1', thread('c1'));
   const queue = recordingQueue([]);
   assert.equal(deliverReply({ sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue }), 'accepted');
   assert.equal(queue.calls[0][2], 's1');
   assert.match(queue.calls[0][4], /reply r1 on thread c1/);
-  assert.deepEqual(readPending('s1'), []);
+  assert.deepEqual(readPending('s1').map(pending => [pending.answered, pending.delivered]), [[true, ['r1']]]);
 
   addPending('s1', thread('c1'));
   assert.equal(deliverReply({ sessionId: 's1', thread: thread('c1'), reply: reply('r1', '2026-12-01T10:05:00Z'), runQueue: queue.runQueue }), 'already-sent');
   assert.equal(queue.calls.length, 1);
-  assert.deepEqual(readPending('s1'), []);
+  assert.deepEqual(readPending('s1').map(pending => [pending.answered, pending.delivered]), [[true, ['r1']]]);
 });
 
 test('a warning after acceptance counts as sent and is never retried', () => {
@@ -288,6 +288,7 @@ test('one worker per session, and a dead worker\'s lock is taken over', () => {
 test('in queue mode the turn end returns at once instead of waiting', async () => {
   const stateDir = freshState();
   addPending('s1', thread('c1', new Date().toISOString()));
+  assert.equal(claimWorker('s1', process.pid), true);
   const started = Date.now();
   const stopped = await runHook('stop', { session_id: 's1', stop_hook_active: false }, stateDir, {
     LINEAR_API_KEY: 'key',

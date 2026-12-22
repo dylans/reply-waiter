@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readJsonFile, writeJsonFile } from './wake-engine/index.mjs';
 import { execFileSync } from 'node:child_process';
-import { gitlabFetch } from './gitlab-fetch.mjs';
+import { gitlabCredential, gitlabFetch, glabToken } from './gitlab-fetch.mjs';
 import { githubDefaults } from './watcher-defaults.mjs';
 
 export const defaultClaimHours = githubDefaults.reviewClaimHours;
@@ -188,16 +188,14 @@ function ghToken(user = null, run = execFileSync) {
   }
 }
 
-export async function tokenFor(target, { env = process.env, ghUser = null, readKeychain, readGlab, readGh = ghToken } = {}) {
-  const proxied = proxyCredential(target.service, env, ghUser);
+export async function tokenFor(target, { env = process.env, ghUser = null, readKeychain, readGlab = glabToken, readGh = ghToken } = {}) {
+  const proxied = target.service === 'github' && proxyCredential('github', env, ghUser);
   if (proxied) return proxied;
-  const helpers = readKeychain && readGlab ? null : await import('./reply-waiter.mjs');
-  const keychain = readKeychain ?? helpers.keychainSecret;
-  const glab = readGlab ?? helpers.glabToken;
+  const keychain = readKeychain ?? (await import('./reply-waiter.mjs')).keychainSecret;
   if (target.service === 'github') {
     return (ghUser ? readGh(ghUser) : undefined) || env.GITHUB_TOKEN || env.GH_TOKEN || keychain('reply-waiter-github') || readGh();
   }
-  return env.GITLAB_TOKEN || keychain('reply-waiter-gitlab') || glab(new URL(target.host).hostname);
+  return gitlabCredential(target.host, { env, readKeychain: keychain, readGlab });
 }
 
 export const reviewUsage = 'usage: reply-waiter review check|claim|release <pull request or merge request URL> [--hours <n>]';

@@ -14,6 +14,7 @@ import { githubDefaults as defaults } from './watcher-defaults.mjs';
 import { claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, sessionFor, turnedGreen, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, recordOff, runSetup } from './presets.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import {
   emptyShare, expireClaims, followPull, isEmptyShare, mergeShares, pullKey, recordToolUse,
   routeResult, routingStore, activeBound, anyCase, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
@@ -295,6 +296,8 @@ const writeState = state => writeJsonFile(stateFile(), state);
 export const pollFailureNotice = (file, error, now) =>
   failureNotice(file, error, now, (since, reason) =>
     `GitHub: every check since ${since} has failed (${reason}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`);
+
+const pollReason = error => [...new Set([error.message.split('\n')[0], lastLine(error)])].join(': ');
 
 const signInFailed = error =>
   (error.code === 'ENOENT' && error.path === 'gh') || error.status === 4 || /HTTP 401|answered 401|no oauth token/i.test(error.message);
@@ -1041,7 +1044,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   }
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
-  fs.mkdirSync(stateDir(), { recursive: true });
+  fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   const giveUpAt = Date.now() + giveUpAfterMs;
   let polling = claimLock(lock);
   if (!polling) {
@@ -1068,6 +1071,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
         signedOut = !me && signInFailed(error);
         await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
       }
+      recordPoll('github', failure && pollReason(failure), { target: slug ?? 'all' });
       let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
       initial = false;
       if (result) {

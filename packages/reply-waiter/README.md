@@ -36,7 +36,10 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - A reply means a newer comment in that thread that the agent didn't post and an app didn't post. The hook keeps a list of every comment the agent posts in the session, so the agent's own follow-ups never count.
 - When a poll finds replies, the hook wakes the session once with all qualifying replies in chronological order. If someone answers “Yes” and then “Correction, wait” before the next poll, both appear in that wake. Claude Code receives them through exit code 2.
 - The combined reply text has a 3,600-byte budget. Long replies share the available space and end in … when shortened. If an oversized batch exceeds 150 replies, the wake keeps the first and most recent replies and flags the omitted ones. Open the thread for the full text.
-- It gives up after 24 hours, or when the key stops working.
+- After a reply, the hook keeps the thread and remembers what it delivered. A second reply sent while the agent works arrives at its next hook run, even if the agent has commented again since.
+- Reply text arrives quoted, with `> ` before each line and hidden control characters removed, so it can't be mistaken for a notice from the hook.
+- It gives up after 24 hours, or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
+- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so at most once a day per service in each session, and keeps trying.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
 
@@ -188,7 +191,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-discord -l "DISCORD_
 
 ### GitLab
 
-The agent comments with `glab mr note <id> -m …` or `glab issue note <id> -m …` in its shell. The hook runs after every shell command (the `Bash` matcher in `settings.example.json`), leaves at once unless the command was a `glab … note` that printed a note link, and then watches that merge request or issue. A reply in the agent's thread wakes the session as a reply; a new comment elsewhere on the same merge request or issue wakes it as a comment, since GitLab reviewers often comment without replying in the thread. System notes, such as pushed commits, are ignored. The host comes from the note link, so a self-hosted GitLab works with a token from that instance. GitLab threads always poll; they don't go through a Wake server.
+The agent comments with `glab mr note <id> -m …` or `glab issue note <id> -m …` in its shell. The hook runs after every shell command (the `Bash` matcher in `settings.example.json`), leaves at once unless the command was a `glab … note` that printed a note link, and then watches that merge request or issue. A reply in the agent's thread wakes the session as a reply; a new comment elsewhere on the same merge request or issue wakes it as a comment, since GitLab reviewers often comment without replying in the thread. System notes, such as pushed commits, are ignored. Watches, claims and deployment reads send a GitLab token only over HTTPS and only to gitlab.com, a host you set up, or a host `glab` is signed in to. For a self-hosted GitLab, run `glab auth login --hostname <host>`, or set `host` on a project in `~/.config/reply-waiter/gitlab.json` or a GitLab target in `~/.config/reply-waiter/deploy.json`, or set `GITLAB_HOST`. Each self-hosted GitLab uses its own token first: a Keychain item named `reply-waiter-gitlab:<origin>`, then `glab`'s sign-in for that host. A host you set up can also use `GITLAB_TOKEN` or `reply-waiter-gitlab`. For a server without HTTPS, write `http://` in the `host` you set. GitLab threads always poll; they don't go through a Wake server.
 
 On a merge request the waiter also reports, like the GitHub watcher:
 
@@ -218,13 +221,13 @@ Set `REPLY_WAITER_AMADAN_INBOX` for assignments. A read-only dry run against a l
 - A review verdict on the branch, approved or changes requested (`feedback`).
 - CI on the branch tip failing, once per commit (`attention`), and CI passing after a failed or pending run, once per commit (`green`).
 
-A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
+A branch watch also reports a merge or closure once (`closed`) and ends. For a checkout whose HTTP(S) origin matches the hub and repository, the hook remembers the remote tip and checks whether it is an ancestor of the remote default branch. Set `REPLY_WAITER_AMADAN_TARGET` to override the target. Git fetches missing objects into a separate bare repository at `~/.cache/reply-waiter/amadan/<host>/<namespace>/<repo>.git`. The checkout supplies the origin URL only for Git lookups. If the watched branch disappears without a reachable tip, it looks for the `Squashed from <branch> into <target>` line that `amadan branch merge -squash` writes, in commits since the branch left the target, and reports a squash merge. Without that line, the notice says closed or abandoned. Without a matching checkout, the watcher can recognize a missing branch after verifying repository access, but cannot establish ancestry.
 
 These options are off until set in the hook environment. The first poll establishes a baseline. Later changes are deduplicated on disk.
 
 | Setting | Effect |
 | --- | --- |
-| `REPLY_WAITER_AMADAN_SQUASH=1` | Also read the checkout's `amadan ledger show <branch>` for a squash marker matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
+| `REPLY_WAITER_AMADAN_SQUASH=1` | Also report a squash merge while the branch still exists, from a marker in the checkout's `amadan ledger show <branch>` matching the watched tip and target. Its landed commit must be reachable from the target. The watcher never writes the marker. |
 | `REPLY_WAITER_AMADAN_INBOX=example/app` | At Stop, watch one repository for assignments, claims and pending branch review requests (`review`). The holder in `claimed_by` is matched against `amadan auth whoami`. The person assigning the work is in `assigned_by`. |
 | `REPLY_WAITER_AMADAN_INBOX_UNASSIGNED=1` | Also include pending unassigned branch reviews from other authors in the inbox. |
 | `REPLY_WAITER_AMADAN_HANDOFFS=1` | Report changes to state, next, blocked and decided on watched branches (`feedback`). |
@@ -276,7 +279,7 @@ Only text authored by the configured owner can wake a session. Bot and app messa
 
 ### Jira and Confluence
 
-The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`).
+The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`). It must be an Atlassian Cloud address: `https://<site>.atlassian.net` or `https://api.atlassian.com`.
 
 - **Jira:** comments aren't threaded, so the hook reads the issue's comments newest first (`GET /rest/api/3/issue/<KEY>/comment?orderBy=-created`) and includes newer comments from people other than the agent. It skips app accounts.
 - **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and includes replies from other people. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
@@ -403,7 +406,7 @@ One matching session gets each event. If the chosen agent is away, the watcher h
 
 Check the hooks with `install --codex --dry-run` and review the installed commands in `/hooks`. Keep one `Stop` and one `PostToolUse` command for reply-waiter. [Selecting providers](#install-selected-features) merges entries for you. When upgrading both tools, refresh both copies and their tool matchers.
 
-In Stop mode the hook waits even without a pending thread when a watcher is active. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
+In Stop mode the hook waits even without a pending thread when a watcher is active. A thread that already had a reply is checked once at the end of each turn, without holding the turn open. Watchers share the turn budget and poll in parallel. Each hook poll has at most eight seconds, so use [queue mode](#queue-mode) for longer polls. A background poll can take up to five minutes. A failed queue send leaves the message on disk for the next attempt. In hook examples below, use `~/.codex/hooks/` for a default Codex install.
 
 ### Queue mode
 
@@ -411,8 +414,9 @@ The default requires a Codex CLI with `codex queue`.
 
 - After a comment, `post` notes the thread and starts one background worker for that session, then returns.
 - `Stop` returns at once. The session goes idle as usual.
-- The worker checks the session's threads every 30 seconds for up to a day. On a reply it runs `codex queue --thread <session_id> --message <reply>`, targeting that session. The message names the service, thread and first reply ID.
-- The first reply ID identifies the batch for deduplication. Exit code 0 counts as queued even with a warning. A queue that fails keeps the thread watched and is tried again.
+- `Stop` also starts the worker again if replies are still pending and the worker has stopped, for example after a restart.
+- The worker checks the session's threads every 30 seconds for up to a day, and notices sources you turn on or off while it runs. On a reply it runs `codex queue --thread <session_id> --message <reply>`, targeting that session. The message names the service, thread and first reply ID. The thread stays watched for the next reply.
+- Every reply ID in the batch is remembered for deduplication. Exit code 0 counts as queued even with a warning. A queue that fails keeps the thread watched and is tried again.
 - `REPLY_WAITER_CODEX_RESUME=1` adds `--resume`, for sessions that aren't loaded; it needs a Codex CLI that has that flag. `REPLY_WAITER_CODEX_BIN` overrides the `codex` path.
 
 Codex's own `async` hooks aren't used for this: their output waits for the next user turn and never starts one.
@@ -525,7 +529,7 @@ A person who starts reviewing puts 👀 on the pull request (GitHub) or the merg
 - Nothing is dropped: the pull request comes back as a reminder after `remindMinutes`. Once the claim is released or older than the window, the reminder wakes you as usual.
 - Events on your own pull requests (feedback, failing checks, closures) are never held back by a claim.
 - `npx @dylans/reply-waiter review check <url>` lists who else is reviewing. `review claim <url>` adds your 👀, once. `review release <url>` takes off only yours. `--hours <n>` changes the window for `check`.
-- GitHub uses `ghUser` from `github.json` when set, then `GITHUB_TOKEN` or `GH_TOKEN`, then a Keychain item `reply-waiter-github`, then your `gh` sign-in. GitLab uses `GITLAB_TOKEN`, then `reply-waiter-gitlab` in Keychain, then your `glab` sign-in for that host. Claiming and releasing need a token that can write: `api` scope on GitLab.
+- GitHub uses `ghUser` from `github.json` when set, then `GITHUB_TOKEN` or `GH_TOKEN`, then a Keychain item `reply-waiter-github`, then your `gh` sign-in. GitLab.com uses `GITLAB_TOKEN`, then `reply-waiter-gitlab` in Keychain, then your `glab` sign-in. A self-hosted GitLab follows [the GitLab host rules](#gitlab). Claiming and releasing need a token that can write: `api` scope on GitLab.
 - The GitLab waiter has no review queue to hold back, so on GitLab, claims are the `review` command only.
 
 ### Role presets
@@ -800,7 +804,7 @@ The loop guard resets its count after a gap over 120 seconds or a break in alter
 
 ## The hooks' own errors (GlitchTip or Sentry)
 
-Off until you give it a DSN. Then a hook that crashes, or a poll that fails for any reason other than lost access, sends an event to GlitchTip or Sentry. Each process sends a given failure once.
+Off until you give it a DSN. Then a hook that crashes, or a poll that fails for any reason other than a 401, 403 or 404, sends an event to GlitchTip or Sentry. Each process sends a given failure once.
 
 - Set `REPLY_WAITER_SENTRY_DSN`, or keep the DSN in Keychain: `security add-generic-password -s reply-waiter-sentry-dsn -a "$USER" -w '<dsn>'`. A plain `SENTRY_DSN` is ignored, so an app's DSN in your shell never gets hook errors.
 - `REPLY_WAITER_SENTRY_ENVIRONMENT` sets the event's environment.
@@ -910,6 +914,7 @@ What starts a watch, read from the command and its output:
 | `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
 | `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
 | `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
+| `carlos deploy` | The build it promoted, when the command returned before the rollout ended: with `--no-wait`, in a bake window, waiting for a confirmation, or after its own watch timed out if the agent runs hooks for failed commands. App, channel and build come from its output (`--json` or text). |
 
 When it is done, per provider:
 
@@ -927,19 +932,30 @@ When it is done, per provider:
 | Cloudflare Pages (`cloudflare-pages`) | `GET /client/v4/accounts/<account>/pages/projects/<project>/deployments` | `latest_stage` is `deploy` with `success` | any stage `failure` or `canceled` |
 | Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
 | Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
+| CARLOS (`carlos`) | `carlos rollout status --json --app <app> --channel <channel> <build>` | exit 0, `succeeded` | exit 5, `failed`, with its reason |
 
-Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest.
+Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest; a CARLOS deploy wakes the session instead.
+
+**CARLOS.** Hosted consoles such as `https://console.carloku.com` and self-hosted ones work the same way. The watch runs in the deploy's folder and passes on the command's `--console`, `--destination`, `--account`, `--account-id` and `--host`, and `CARLOS_CONSOLE` or `CARLOS_DESTINATION` when they are set in front of it. It ends with one message in every case:
+
+- `running` and `unknown` are asked again for up to 2 hours.
+- A deploy in a bake window is watched until 2 hours after `held_until`. Without that time, the limit is 26 hours. One Stop hook runs for about 2 hours, so a longer hold is picked up again at the end of the session's next turn.
+- A promote that needs a confirmation is waited for, up to 2 hours. Until the build has been seen rolling out, `not_current` means not promoted yet. After that it means the build was replaced.
+- `untracked` (static sites, and apps CARLOS cannot follow) says so once.
+- When the status cannot be read 10 times in a row, the watch ends with the last error.
+
+A deploy that waited for its rollout and finished is not watched again. A `carlos deploy` sent to the background, or with its output sent to a file, leaves nothing to read and is not watched.
 
 Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPLY_WAITER_DEPLOY_CONFIG` moves it). Each entry under `targets` is one deploy to watch:
 
 - `provider`, and `environment`, the name a wake uses (`dev`, `production`);
 - `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
 - `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
-- `app` (Fly.io), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
+- `app` (Fly.io), `app`, `channel` and optional `console` (CARLOS), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
 - for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
 - for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
 
-Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io and Workers releases don't carry a commit, so those targets only follow `fly deploy` and `wrangler deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
+Commands that name a deploy themselves (`vercel deploy`, `netlify deploy`, `fly deploy`, `render deploys create`, `railway up`, `wrangler deploy`, `wrangler pages deploy`, `flux reconcile`, `kubectl apply`, `kargo promote`, `carlos deploy`) are watched without a target; a matching target only adds its environment name, cluster, team or account. Merges and pushes need a target for their repository. Render, Railway and Pages targets follow merges and pushes by commit; Fly.io, Workers and CARLOS releases don't carry a commit, so those targets only follow `fly deploy`, `wrangler deploy` and `carlos deploy`. A deploy command that already printed its result, such as a `fly deploy` that waited for its machines, is not watched again.
 
 Credentials:
 
@@ -954,6 +970,7 @@ Credentials:
 | Railway | `reply-waiter-railway` | `RAILWAY_API_TOKEN` (account or workspace token), else `RAILWAY_TOKEN` (project token). Make one at railway.com → Account Settings → Tokens. |
 | Cloudflare Pages, Workers | `reply-waiter-cloudflare` | `CLOUDFLARE_API_TOKEN`, with Pages Read for Pages and Workers Scripts Read for Workers. Workers also use `wrangler login`. |
 | Flux, Kargo | none | none: uses your kubeconfig, read-only (`kubectl get` only) |
+| CARLOS | none | none: uses your `carlos auth login`. That sign-in can also deploy and promote, because CARLOS has no read-only one yet. The watcher only runs `carlos rollout status` and stores no credential. Not available in proxy mode. |
 
 ```bash
 security add-generic-password -U -a "$USER" -s reply-waiter-vercel -l "VERCEL_TOKEN (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
@@ -961,7 +978,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_
 security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl` or `wrangler` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl`, `wrangler` or `carlos` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that owns the deploy. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 
@@ -973,7 +990,7 @@ Copying new hook files over old ones is enough. Each watcher that is still polli
 
 ## Optional: a Wake server
 
-If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, the hook checks the thread itself, as described above.
+If you run a Wake server, which receives Linear, Notion and GitHub webhooks and tells sessions when to wake, set `WAKE_URL` to its address. The Claude Code hook then asks Wake to watch the thread instead of checking it with your own tokens, and signs in with `cloudflared access token`. It also waits on any wait started with a Wake MCP server's `watch` tool. Without `WAKE_URL`, or when the Wake server can't take or keep the wait after a few tries, the hook checks the thread itself, as described above.
 
 ## Public API
 
@@ -997,6 +1014,30 @@ Pass an array of GitHub review threads with `id`, `isResolved` and an optional `
 ## Releasing
 
 Releases are cut with changesets and published by CI; see [Releasing](https://github.com/dylans/reply-waiter#releasing) in the repository's README.
+
+## Doctor: find out why nothing wakes you
+
+```
+npx @dylans/reply-waiter@latest doctor
+```
+
+`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem.
+
+| Result | Meaning |
+| --- | --- |
+| `ok` | The hooks are in place, a credential was found and a check has worked. |
+| `unchecked` | It is set up, but no check has been recorded yet, so nothing proves it works. A new install shows this until its first check. |
+| `warning` | It still works, but something needs a look: an older hook file, a failed check or no check in the last day. |
+| `broken` | It can't wake you: a missing hook or file, a config file that doesn't parse, no credential, an expired or refused sign-in, or three failed checks in a row. |
+| `not set up` | A full install includes it, but it has no credential or config file yet. A provider you name with `--only` is `broken` until it has its credential. |
+
+- `--online` also tests the credentials with one read per service. It skips Figma, Atlassian and Microsoft, and, through the credential proxy, Notion and Google. Without this flag, doctor contacts only the local credential proxy and the sign-in commands on your machine.
+- `--json` prints the same report as JSON.
+- The exit code is 1 when something is broken. Warnings, unchecked providers and providers you haven't installed or set up exit 0.
+- Run it through `npx` to compare your installed files with the latest version. The installed copy, `node ~/.claude/hooks/cli.mjs doctor`, checks everything else.
+- Watchers check only while a session waits for you, so an old check is normal when no session is open.
+
+Each watcher saves its last good check and last error in `health-*.json` in the state directory. Doctor ignores records older than a week.
 
 ## Checking it
 

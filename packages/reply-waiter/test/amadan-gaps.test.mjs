@@ -40,6 +40,14 @@ function fixture() {
     if (args[0] === 'ls-remote')
       return 'ref: refs/heads/main\tHEAD\n' + data.main + '\tHEAD' + (data.present ? '\n' + tip + '\trefs/heads/topic' : '');
     if (args[0] === 'cat-file') return null;
+    if (args[0] === 'merge-base' && args[1] !== '--is-ancestor') {
+      assert.deepEqual(args.slice(1), [tip, data.main]);
+      return data.shared ?? null;
+    }
+    if (args[0] === 'log') {
+      assert.equal(args.at(-1), data.shared + '..' + data.main);
+      return data.log ?? '';
+    }
     assert.deepEqual(args.slice(0, 2), ['merge-base', '--is-ancestor']);
     assert.equal(args[3], data.main);
     return args[2] === data.ancestor ? '' : null;
@@ -78,6 +86,26 @@ test('a remembered tip distinguishes merge from abandonment across a restart', a
     const closed = await poll(stored(initial));
     assert.equal(closed.terminal, true);
     assert.equal(closed.events[0].text, merged ? 'topic merged into main' : 'topic closed or abandoned');
+    assert.deepEqual((await poll(stored(closed))).events, []);
+  }
+});
+
+test('a deleted branch is merged when the target has the squash commit the hub wrote for it', async () => {
+  const cases = [
+    ['add topic\n\nSquashed from topic into main.\n\nCo-Authored-By: Reader <reader@example.org>', 'topic merged via squash into main'],
+    ['add topic\n\nSquashed from topic into main-next.', 'topic closed or abandoned'],
+    ['mentions that it was Squashed from topic into main.', 'topic closed or abandoned'],
+    ['', 'topic closed or abandoned'],
+  ];
+  for (const [log, text] of cases) {
+    const { data, poll } = fixture();
+    const initial = await poll();
+    Object.assign(data, { main: landed, shared: main, log });
+    assert.deepEqual((await poll(stored(initial))).events, []);
+    data.present = false;
+    const closed = await poll(stored(initial));
+    assert.equal(closed.terminal, true);
+    assert.equal(closed.events[0].text, text);
     assert.deepEqual((await poll(stored(closed))).events, []);
   }
 });
