@@ -329,3 +329,19 @@ test('a session without an Atlassian credential leaves an orphaned Jira watch fo
   assert.equal(none, null);
   assert.equal(fs.existsSync(store.json.fileFor('watch', watch.id)), true);
 });
+
+test('Atlassian credentials go only to Atlassian Cloud sites over https', async () => {
+  const neverFetch = async () => assert.fail('sent a request');
+  const elsewhere = ['https://jira.example.org', 'http://acme.atlassian.net', 'https://acme.atlassian.net.example.org', 'https://alex@acme.atlassian.net', 'https://acme.atlassian.net:8443', 'https://acme.atlassian.net@example.org'];
+  for (const other of elsewhere) {
+    const thread = { issue: 'ACME-7', threadId: '3000', kind: 'footer', site: other };
+    await assert.rejects(jiraReplies(thread, 'alex@example.com:token', neverFetch), /treat it as 403$/);
+    await assert.rejects(confluenceReplies(thread, 'alex@example.com:token', neverFetch), /treat it as 403$/);
+    const jira = { ...jiraPosted, self: `${other}/rest/api/3/issue/10010/comment/10500` };
+    const confluence = { ...confluencePosted, _links: { base: `${other}/wiki`, webui: '/x' } };
+    assert.equal(postedComment({ ...jiraPost, tool_response: jira }).site, site);
+    assert.equal(postedComment({ ...confluencePost, tool_response: confluence }).site, site);
+    assert.equal(postedComment({ ...jiraPost, tool_input: { cloudId: other, issueIdOrKey: 'ACME-7' }, tool_response: jira }), null);
+    assert.equal(postedComment({ ...confluencePost, tool_input: { cloudId: other }, tool_response: confluence }), null);
+  }
+});

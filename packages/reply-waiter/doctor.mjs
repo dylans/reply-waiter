@@ -166,7 +166,8 @@ function credentialFrom(lookup, env, hasItem = keychainHas) {
   };
   const signedIn = (host = 'gitlab.com') => {
     if (proxied && host !== 'gitlab.com') return undefined;
-    if (!commandHasOutput('glab', ['config', 'get', 'token', '--host', host], own)) return undefined;
+    const { GITLAB_TOKEN, GITLAB_ACCESS_TOKEN, OAUTH_TOKEN, ...signInOnly } = own;
+    if (!commandHasOutput('glab', ['config', 'get', 'token', '--host', host], signInOnly)) return undefined;
     source = 'glab sign-in';
     return 'saved';
   };

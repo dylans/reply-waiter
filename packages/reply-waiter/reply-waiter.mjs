@@ -13,7 +13,7 @@ import {
   takeOverdue, threadStore,
 } from './thread-routing.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
-import { gitlabFetch } from './gitlab-fetch.mjs';
+import { gitlabCredential, gitlabFetch, glabToken, trustsGitlab } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { recordThreadPoll } from './watcher-health.mjs';
 import { atlassianComment, atlassianCredential, atlassianService, confluenceReplies, jiraReplies } from './atlassian.mjs';
@@ -30,7 +30,7 @@ const notionUrl = 'https://api.notion.com/v1/comments';
 const notionVersion = '2022-06-28';
 const wakeLongPollSeconds = 25;
 const gitlabNoteUrl =
-  /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/;
+  /(https?:\/\/[^\s/]+)\/([^\s]+?)\/-\/(merge_requests|issues)\/(\d+)#note_(\d+)/g;
 const figmaUrl = 'https://api.figma.com/v1/files';
 const figmaFileKey = /figma\.com\/(?:v1\/files|design|file|board|proto|slides)\/([A-Za-z0-9]{10,})/;
 const figmaPostTool = /^mcp__.*figma.*__(?=.*comment)(?!.*(get|list|read|delete|reaction))/i;
@@ -125,21 +125,22 @@ const gitlabComment = input => {
   if (!/\bglab\b/.test(commandOf(input)) || !/\bnote\b/.test(commandOf(input))) {
     return null;
   }
-  let match = null;
+  const links = [];
   visitAll(input.tool_response, node => {
-    if (!match && typeof node === 'string') {
-      match = gitlabNoteUrl.exec(node);
+    if (typeof node === 'string') {
+      links.push(...node.matchAll(gitlabNoteUrl));
     }
   });
-  if (!match) {
+  if (links.length === 0) {
     return null;
   }
-  const [url, host, project, kind, iid, noteId] = match;
+  const known = links.find(link => trustsGitlab(link[1]));
+  const [url, host, project, kind, iid, noteId] = known ?? links[0];
   return {
     service: 'gitlab',
     commentId: noteId,
     threadId: noteId,
-    host,
+    host: known ? host : null,
     project,
     kind,
     iid,
@@ -888,7 +889,6 @@ const wakeServices = new Set(['linear', 'notion']);
 const credentialSource = {
   linear: { env: 'LINEAR_API_KEY', keychain: 'reply-waiter-linear' },
   notion: { env: 'NOTION_TOKEN', keychain: 'reply-waiter-notion' },
-  gitlab: { env: 'GITLAB_TOKEN', keychain: 'reply-waiter-gitlab' },
   figma: { env: 'FIGMA_TOKEN', keychain: 'reply-waiter-figma' },
   slack: { env: 'SLACK_TOKEN', keychain: 'reply-waiter-slack' },
   discord: { env: 'DISCORD_BOT_TOKEN', keychain: 'reply-waiter-discord' },
@@ -913,31 +913,23 @@ export function keychainSecret(service, run = execFileSync) {
   }
 }
 
-export function glabToken(host = 'gitlab.com', run = execFileSync) {
-  if (proxyEnabled()) return;
-  try {
-    return run('glab', ['config', 'get', 'token', '--host', host], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export function serviceCredential(
   service,
   env = process.env,
   readKeychain = keychainSecret,
   readGlab = glabToken,
+  host = 'https://gitlab.com',
 ) {
+  if (service === 'gitlab') return gitlabCredential(host, { env, readKeychain, readGlab });
   if (proxyEnabled(env) && service !== 'amadan') return proxyCredential(service, env);
   const source = credentialSource[service];
   if (source.read) {
     return source.read(env, readKeychain);
   }
-  return env[source.env] || readKeychain(source.keychain) || (service === 'gitlab' ? readGlab() : undefined);
+  return env[source.env] || readKeychain(source.keychain);
 }
+
+export const threadCredential = (service, thread) => serviceCredential(service, undefined, undefined, undefined, thread.host);
 
 const atlassianKeyHelp =
   'No Atlassian token: set ATLASSIAN_EMAIL and ATLASSIAN_API_TOKEN, or save `you@example.com:<API token>` in Keychain as reply-waiter-atlassian';
@@ -948,7 +940,7 @@ export const keyHelp = {
   notion:
     'No Notion token: set NOTION_TOKEN or save a personal access token in Keychain as reply-waiter-notion',
   gitlab:
-    'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab',
+    'No GitLab token: sign in with `glab auth login`, set GITLAB_TOKEN, or save a personal access token with read_api in Keychain as reply-waiter-gitlab. For a self-hosted GitLab, sign in to that host with `glab` or set its `host` in ~/.config/reply-waiter/gitlab.json. If you use an environment variable',
   figma:
     'No Figma token: set FIGMA_TOKEN or save a personal access token with file_comments:read in Keychain as reply-waiter-figma',
   gmail:
@@ -1024,11 +1016,12 @@ export function readAgentComments(sessionId) {
 
 const remembered = credentialFor => {
   const known = new Map();
-  return service => {
-    if (!known.has(service)) {
-      known.set(service, credentialFor(service));
+  return (service, thread) => {
+    const key = service === 'gitlab' ? `${service} ${thread.host}` : service;
+    if (!known.has(key)) {
+      known.set(key, credentialFor(service, thread));
     }
-    return known.get(service);
+    return known.get(key);
   };
 };
 
@@ -1061,7 +1054,7 @@ export async function runThreadHook({
   thread = null,
   store,
   now = Date.now,
-  credentialFor = serviceCredential,
+  credentialFor = threadCredential,
   fetchActivity = (polled, credential, previous) =>
     polled.service === 'gitlab'
       ? gitlabActivity(polled, credential)
@@ -1112,7 +1105,7 @@ export async function runThreadHook({
     const standing = standingAmadan(watch.thread);
     if (codexPoll && (!standing || (watch.thread.inbox && watch.session !== session))) return false;
     if (standing && !watches('amadan')) return false;
-    return Boolean(credential(service));
+    return Boolean(credential(service, watch.thread));
   };
   const adopted = adoptWatches(store, { session, now: now(), pid, canPoll, holding: own ? [own.id] : [] });
   const activeWatches = [own, ...adopted].filter(Boolean);
@@ -1161,7 +1154,7 @@ export async function runThreadHook({
       const ids = [...new Set([...agentCommentIds(watch.session), ...agentCommentIds(session)])];
       const key = watch.thread.service === 'amadan' ? watch.thread.hub + '/' + watch.thread.threadId : null;
       const previous = key ? store.json.readJson('amadan-snapshot', key) : null;
-      const activity = await fetchActivity(watch.thread, credential(watch.thread.service), previous);
+      const activity = await fetchActivity(watch.thread, credential(watch.thread.service, watch.thread), previous);
       onPoll(watch.thread.service);
       if ((watch.thread.inbox && !accepts(watch)) || (owner && branchOwner(store, watch, now()) !== session)) return { moved: true };
       let alreadyDelivered = false;
@@ -1323,7 +1316,7 @@ if (isMainModule(import.meta.url)) {
     }
     process.exit(0);
   }
-  if (thread && !serviceCredential(thread.service)) {
+  if (thread && !threadCredential(thread.service, thread)) {
     if (claimNotice(sessionId, thread.service)) {
       wakeWatcher(missingKeyNotice(thread.service));
     }

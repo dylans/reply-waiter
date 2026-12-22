@@ -131,6 +131,17 @@ test('a config that does not parse is broken for the watcher that reads it', t =
   assert.match(texts(run().agent), /settings\.json is not valid JSON/);
 });
 
+test('a self-hosted GitLab names the credential that is really used', t => {
+  const { run, config, command } = fixture(t);
+  command('glab', '[ -n "$GITLAB_TOKEN$GITLAB_ACCESS_TOKEN$OAUTH_TOKEN" ] && echo "$GITLAB_TOKEN$GITLAB_ACCESS_TOKEN$OAUTH_TOKEN" && exit 0\nexit 1');
+  config('gitlab', { projects: [{ project: 'group/app', folder: '~/app', host: 'https://git.example.com' }] });
+  const source = extra => run(extra).provider('gitlab').credentials[0].source;
+  assert.equal(source({ GITLAB_TOKEN: secret }), 'environment variable GITLAB_TOKEN');
+  assert.equal(source({ OAUTH_TOKEN: secret }), null);
+  command('glab', 'echo saved');
+  assert.equal(source({ GITLAB_TOKEN: secret }), 'glab sign-in');
+});
+
 test('missing hook entries are reported by event', t => {
   const { run, editSettings } = fixture(t, { args: ['--only', 'linear'] });
   const env = { LINEAR_API_KEY: secret };

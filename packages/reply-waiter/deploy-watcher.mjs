@@ -11,14 +11,14 @@ import { agent, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, conf
 import { commandOf, shellTools } from './hook-input.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { recordPoll } from './watcher-health.mjs';
-import { gitlabFetch } from './gitlab-fetch.mjs';
+import { gitlabCredential, gitlabFetch, glabToken } from './gitlab-fetch.mjs';
 import { deployRequests, gitTools } from './deploy-commands.mjs';
 import {
   KubectlProblem, SetupProblem, checkDeploy, commandOnlyProviders, gitlabBase, makeCli, makeGhJson,
   makeKubectl, needsSha, providerNames, shortSha, signedInCli,
 } from './deploy-providers.mjs';
 import { digestLines, modeFor, runMute, readProfile, recordOff } from './presets.mjs';
-import { glabToken, keychainSecret, serviceCredential } from './reply-waiter.mjs';
+import { keychainSecret } from './reply-waiter.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock, safeName,
   stateFiles, unreadAfterMs,
@@ -60,17 +60,9 @@ function railwayCredential(env, readKeychain) {
   return env.RAILWAY_TOKEN ? { 'project-access-token': env.RAILWAY_TOKEN } : undefined;
 }
 
-const hostnameOf = host => {
-  try {
-    return new URL(host).hostname;
-  } catch {
-    return 'gitlab.com';
-  }
-};
-
 export function deployCredential(provider, target = {}, { env = process.env, readKeychain = keychainSecret, readGlab = glabToken } = {}) {
   if (provider === 'gitlab') {
-    return serviceCredential('gitlab', env, readKeychain, () => readGlab(hostnameOf(target.host ?? 'https://gitlab.com')));
+    return gitlabCredential(target.host ?? 'https://gitlab.com', { env, readKeychain, readGlab });
   }
   if (proxyEnabled(env) && (provider === 'railway' || credentialItems[provider])) return;
   if (provider === 'railway') {

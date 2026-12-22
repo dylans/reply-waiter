@@ -54,6 +54,13 @@ export function atlassianService(input) {
 
 const withoutSlash = url => url.replace(/\/+$/, '');
 
+const atlassianHost = /^(api\.atlassian\.com|[a-z\d-]+\.atlassian\.net)$/;
+
+const isAtlassian = address => {
+  const url = URL.parse(address ?? '');
+  return url?.protocol === 'https:' && !url.port && !url.username && !url.password && atlassianHost.test(url.hostname);
+};
+
 const siteFromArgs = (args, product) => {
   const site = args.siteUrl ?? args.site_url ?? args.baseUrl ?? args.cloudId ?? args.cloud_id;
   if (typeof site !== 'string' || site === '') {
@@ -81,7 +88,7 @@ const jiraComment = (input, tool) => {
   }
   const fromSelf = jiraCommentSelf.exec(comment.self ?? '');
   const fromCommand = jiraCommentsUrl.exec(commandOf(input));
-  const site = fromSelf?.[1] ?? fromCommand?.[1] ?? siteFromArgs(args, 'jira');
+  const site = [fromSelf?.[1], fromCommand?.[1], siteFromArgs(args, 'jira')].find(isAtlassian);
   const issue = fromCommand?.[2] ?? args.issueIdOrKey ?? args.issueKey ?? args.issue_key ?? args.issueId ?? fromSelf?.[2];
   if (!site || !issue) {
     return null;
@@ -116,7 +123,7 @@ const confluenceComment = (input, tool) => {
     return null;
   }
   const base = typeof comment._links?.base === 'string' ? withoutSlash(comment._links.base) : null;
-  const site = base?.replace(/\/wiki$/, '') ?? confluenceCommentsUrl.exec(commandOf(input))?.[1] ?? siteFromArgs(args, 'confluence');
+  const site = [base?.replace(/\/wiki$/, ''), confluenceCommentsUrl.exec(commandOf(input))?.[1], siteFromArgs(args, 'confluence')].find(isAtlassian);
   if (!site) {
     return null;
   }
@@ -154,6 +161,9 @@ export function atlassianCredential(env, readKeychain) {
 const basicAuth = credential => `Basic ${Buffer.from(credential).toString('base64')}`;
 
 const atlassianRequest = async (url, credential, fetchImpl, product, init = {}) => {
+  if (!isAtlassian(url)) {
+    throw new Error(`This ${product} site is not on Atlassian Cloud, so treat it as 403`);
+  }
   const response = await providerFetch(credential, fetchImpl)(url, {
     ...init,
     headers: { ...(!credential?.provider && { authorization: basicAuth(credential) }), accept: 'application/json', ...(init.headers ?? {}) },
