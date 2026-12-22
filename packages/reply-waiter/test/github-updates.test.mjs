@@ -234,6 +234,14 @@ test('state for closed pull requests is dropped, while cursors stay for a reopen
   assert.deepEqual(later.state.feedbackSeen, {});
 });
 
+test('a review you have not submitted does not count as your review of that head', async () => {
+  const teammate = pull(3, 's1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = { 'repos/acme/app/pulls?': [teammate], 'repos/acme/app/pulls/3/reviews': [{ user: { login: 'me' }, state: 'PENDING', commit_id: 's1' }] };
+  assert.deepEqual((await poll(routes, start, 1)).toReview.map(({ reason }) => reason), ['new']);
+  routes['repos/acme/app/pulls/3/reviews'][0].state = 'COMMENTED';
+  assert.deepEqual((await poll(routes, start, 1)).toReview, []);
+});
+
 test('review threads are read only when watchReviewThreads is on, and report a resolve or unresolve since the last poll', async () => {
   const routes = { 'repos/acme/app/pulls?': [pull(3, 'h1')], 'repos/acme/app/pulls/3': [{}], ...runs('h1', 'success') };
   const threads = [{ id: 't1', isResolved: false, path: 'a.ts' }];
