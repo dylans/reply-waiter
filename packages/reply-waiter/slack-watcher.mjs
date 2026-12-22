@@ -8,6 +8,7 @@ import { registerSession, usageRouter } from './usage-routing.mjs';
 import { agent, wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
+import { recordPoll } from './watcher-health.mjs';
 import {
   claimDecision, exitWhenCodeChanges, isMainModule, isRunning, readHookInput, readJsonFile, sessionFor,
   stateFiles,
@@ -79,7 +80,7 @@ export function slackApi(token, files, fetchImpl = fetch, now = Date.now) {
       throw new Error(`Slack ${method} rate limited`);
     }
     const data = response.ok ? await response.json().catch(() => null) : null;
-    if (!data?.ok) throw new Error(`Slack ${method} failed (HTTP ${response.status})`);
+    if (!data?.ok) throw new Error(`Slack ${method} failed (${/^[a-z_]+$/.exec(data?.error ?? '')?.[0] ?? `HTTP ${response.status}`})`);
     return data;
   };
 }
@@ -260,7 +261,19 @@ if (isMainModule(import.meta.url)) {
   const input = readHookInput();
   const session = input.session_id ?? String(process.pid);
   const files = slackStore(stateDir());
-  const api = slackApi(token, files);
+  const request = slackApi(token, files);
+  let called = false;
+  let failure;
+  const api = (...args) => {
+    called = true;
+    return request(...args);
+  };
+  const noted = {
+    reportOnce: (key, error, tags) => {
+      if (!key.startsWith('skipped:')) failure = error;
+      return reporter.reportOnce(key, error, tags);
+    },
+  };
   const identity = {};
   const end = Date.now() + 86400000;
   registerSession('slack', session, agent, { cwd: path.resolve(input.cwd ?? process.cwd()) });
@@ -272,7 +285,10 @@ if (isMainModule(import.meta.url)) {
   });
   try {
     while (Date.now() < end && files.readJson('session', session)?.pid === process.pid) {
-      const message = await poll({ config, files, session, api, reporter, identity });
+      called = false;
+      failure = undefined;
+      const message = await poll({ config, files, session, api, reporter: noted, identity });
+      if (called) recordPoll('slack', failure);
       if (message) {
         if (files.readJson('session', session)?.pid === process.pid) files.remove('session', session);
         wakeWatcher(message);
