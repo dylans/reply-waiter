@@ -81,7 +81,7 @@ const configs = {
 };
 
 for (const [name, config] of Object.entries(configs)) {
-  test(`${name}: when the polling process ends, exactly one waiting session takes over`, async t => {
+  test(`${name}: when the polling process ends, exactly one waiting session takes over`, { timeout: 30000 }, async t => {
     const { start, polls, waits } = machine(t, name, config);
     const first = start('a');
     await until(() => polls().includes(first.pid), 'the first poll');
@@ -99,7 +99,7 @@ for (const [name, config] of Object.entries(configs)) {
   });
 }
 
-test('github: a poller that wakes its own session hands polling to a waiting session', async t => {
+test('github: a poller that wakes its own session hands polling to a waiting session', { timeout: 30000 }, async t => {
   const { dir, start, polls, waits } = machine(t, 'github', configs.github);
   const first = start('a');
   await until(() => polls().includes(first.pid), 'the first poll');
@@ -118,7 +118,7 @@ const ending = child => {
   return once(child, 'exit').then(([code]) => ({ code, text }));
 };
 
-test('github: a failed first check is retried until it works', async t => {
+test('github: a failed first check is retried until it works', { timeout: 30000 }, async t => {
   const { dir, start, polls } = machine(t, 'github', configs.github);
   fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
   const child = start('a');
@@ -128,7 +128,7 @@ test('github: a failed first check is retried until it works', async t => {
   assert.equal(child.exitCode, null);
 });
 
-test('github: a queued review survives a failed check and arrives once GitHub answers', async t => {
+test('github: a queued review survives a failed check and arrives once GitHub answers', { timeout: 30000 }, async t => {
   const queued = { number: 9, state: 'open', title: 'Change', user: { login: 'author' }, head: { sha: 'abc', ref: 'topic' }, base: { ref: 'main', sha: 'base' } };
   const { dir, gh, start, polls, waits } = machine(t, 'github', place => ({
     ...configs.github(place), reviewRules: [{ name: 'all', when: { authors: ['author'] }, action: 'review' }],
@@ -136,11 +136,11 @@ test('github: a queued review survives a failed check and arrives once GitHub an
   const poller = start('a');
   await until(() => polls().includes(poller.pid), 'the first poll');
   const script = fs.readFileSync(gh, 'utf8');
-  fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
-  routingStore(dir).addPending('b', { toReview: [{ repo: 'acme/app', pull: queued, reason: 'new', decision: { action: 'review', rule: 'all' } }] });
   const waiter = start('b');
   const woke = ending(waiter);
   await waits('b');
+  fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad gateway (HTTP 502)\n');
+  routingStore(dir).addPending('b', { toReview: [{ repo: 'acme/app', pull: queued, reason: 'new', decision: { action: 'review', rule: 'all' } }] });
   await until(() => polls().filter(pid => pid === waiter.pid).length > 3, 'several failed checks');
   assert.equal(waiter.exitCode, null);
   fs.writeFileSync(gh, script.replace("case \"$4\" in", `case "$4" in */pulls/9) echo '[${JSON.stringify(queued)}]' ;;`), { mode: 0o700 });
@@ -154,7 +154,7 @@ for (const [what, prepare] of [
   ['is signed out', ({ dir }) => fs.writeFileSync(path.join(dir, 'refusal'), 'gh: Bad credentials (HTTP 401)\n')],
   ['is missing', ({ gh }) => fs.rmSync(gh)],
 ]) {
-  test(`github: when gh ${what}, the session is told once and the watcher stops`, async t => {
+  test(`github: when gh ${what}, the session is told once and the watcher stops`, { timeout: 30000 }, async t => {
     const place = machine(t, 'github', configs.github);
     prepare(place);
     const first = await ending(place.start('a'));
@@ -169,7 +169,7 @@ for (const [what, answer, extra, reason] of [
   ['is refused', "new Response('{}', { status: 403 })", {}, /GitLab answered 403/],
   ['has no token', undefined, { GITLAB_TOKEN: '' }, /no GitLab token for gitlab\.com/],
 ]) {
-  test(`gitlab: a project that ${what} three times in a row is reported once`, async t => {
+  test(`gitlab: a project that ${what} three times in a row is reported once`, { timeout: 30000 }, async t => {
     const { dir, start } = machine(t, 'gitlab', configs.gitlab, answer, extra);
     const { code, text } = await ending(start('a'));
     assert.equal(code, 2, text);
