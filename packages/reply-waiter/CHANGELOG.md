@@ -1,5 +1,19 @@
 # @dylans/reply-waiter
 
+## 0.20.5
+
+### Patch Changes
+
+- 741e75a: GitLab tokens now go only over HTTPS and only to gitlab.com, a host you set up, or a host `glab` is signed in to. The check also covers waits saved by older versions, and each self-hosted GitLab uses its own token first. Atlassian credentials go only to Atlassian Cloud addresses.
+
+  If you use a self-hosted GitLab with only `GITLAB_TOKEN`, sign in to that host with `glab`, or set its `host` in `~/.config/reply-waiter/gitlab.json`.
+
+## 0.20.4
+
+### Patch Changes
+
+- fd47957: GitHub lists longer than 100 items load through the credential proxy again, so one pull request with more than 100 checks no longer stops every GitHub notice. When three checks in a row fail, the GitHub watcher says so once.
+
 ## 0.20.3
 
 ### Patch Changes
