@@ -16,7 +16,7 @@ import { digestLines, modeFor, runMute, presetTable, profilePath, readProfile, r
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import {
   emptyShare, expireClaims, followPull, isEmptyShare, mergeShares, pullKey, recordToolUse,
-  routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
+  routeResult, routingStore, activeBound, anyCase, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
   unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
 import { approvalNotice, checkResult, githubAdapter, login } from './github-adapter.mjs';
@@ -327,7 +327,7 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now, requ
   if (login(pull) === me) return skip('own pull request');
   if (config.ignoreAuthors.includes(login(pull))) return skip('ignored author');
   if (handled[key] === pull.head.sha) return skip('already handled');
-  if (activeBound(routingStore(stateDir()).bound(), now)[key]) return skip('bound to another watcher');
+  if (activeBound(routingStore(stateDir()).bound(), now)[anyCase(key)]) return skip('bound to another watcher');
   const host = githubAdapter(gh, repo);
   const reviews = host.reviews(pull.number);
   const previous = lastReview(reviews, me);
@@ -829,7 +829,7 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     [...held].map(([key, count]) => ({
       kind: 'bound',
       key,
-      summary: `${count} ${count === 1 ? 'event' : 'events'} held while bound until ${bound[key]}`,
+      summary: `${count} ${count === 1 ? 'event' : 'events'} held while bound until ${bound[anyCase(key)]}`,
     })),
     now,
   );

@@ -15,6 +15,19 @@ const fileKey = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-')
 
 export const pullKey = (repo, number) => `${repo}#${number}`;
 
+export const anyCase = key => key.toLowerCase();
+
+const newest = (a, b) => ((a.at ?? a) > (b.at ?? b) ? a : b);
+
+const byAnyCase = entries => {
+  const found = {};
+  for (const [key, value] of Object.entries(entries)) {
+    const name = anyCase(key);
+    found[name] = found[name] ? newest(found[name], value) : value;
+  }
+  return found;
+};
+
 const shareFields = ['feedback', 'toReview', 'attention', 'closed', 'updates', 'notices'];
 
 const shares = shareShape(shareFields);
@@ -32,9 +45,9 @@ export function routingStore(dir) {
   const box = mailbox({ files: stateFiles({ dir, pattern: 'github-{kind}-{id}.json', idName: fileKey }), fields: shareFields });
   return {
     dir, sessionsFile, claimsFile,
-    claims: () => readJsonFile(claimsFile, {}),
+    claims: () => byAnyCase(readJsonFile(claimsFile, {})),
     saveClaims: claims => writeJsonFile(claimsFile, claims),
-    bound: () => readJsonFile(boundFile, {}),
+    bound: () => byAnyCase(readJsonFile(boundFile, {})),
     saveBound: bound => writeJsonFile(boundFile, bound),
     sessions: () => readJsonFile(sessionsFile, {}),
     saveSessions: sessions => writeJsonFile(sessionsFile, sessions),
@@ -59,13 +72,13 @@ export const applyClaim = (claims, { key, session, branch, at, agent }) =>
 
 const moveClaimsOnPush = (claims, { repo, branch, session, sessions, at }) =>
   handOff(claims, { session, at, matches: (key, claim) =>
-    claim.branch === branch && key.startsWith(`${repo}#`) && acceptsPush(claim, agent, sessions, at) });
+    claim.branch === branch && key.startsWith(anyCase(`${repo}#`)) && acceptsPush(claim, agent, sessions, at) });
 
 export const expireClaims = (claims, { closedKeys = [], sessions, now }) =>
-  expireEngineClaims(claims, { closedKeys, isLive: claim => isLive(sessions, claim.session, now, claim.at) });
+  expireEngineClaims(claims, { closedKeys: closedKeys.map(anyCase), isLive: claim => isLive(sessions, claim.session, now, claim.at) });
 
 function routeTarget({ key, repo, branch, review }, { claims, sessions, starter, now, scope, ownerOf, unowned }) {
-  const claim = claims[key];
+  const claim = claims[anyCase(key)];
   if (claim && isLive(sessions, claim.session, now, claim.at)) {
     return claim.session;
   }
@@ -78,7 +91,7 @@ function routeTarget({ key, repo, branch, review }, { claims, sessions, starter,
   if (onBranch) {
     return onBranch[0];
   }
-  const commented = live.find(([, entry]) => (entry.commented ?? []).includes(key));
+  const commented = live.find(([, entry]) => (entry.commented ?? []).some(name => anyCase(name) === anyCase(key)));
   return commented ? commented[0] : fallback();
 }
 
@@ -114,7 +127,7 @@ export function holdBound(result, bound) {
   for (const field of ['feedback', 'toReview', 'attention', 'closed', 'updates']) {
     kept[field] = (result[field] ?? []).filter(entry => {
       const key = pullKey(entry.repo, entry.pull.number);
-      if (!(key in bound)) {
+      if (!(anyCase(key) in bound)) {
         return true;
       }
       held.set(key, (held.get(key) ?? 0) + 1);
@@ -137,12 +150,12 @@ export function holdClaimed(result, now) {
 }
 
 export function bindPull(store, key, until) {
-  store.saveBound({ ...store.bound(), [key]: until });
+  store.saveBound({ ...store.bound(), [anyCase(key)]: until });
   return `bound ${key} until ${until}`;
 }
 
 export function unbindPull(store, key) {
-  store.saveBound(Object.fromEntries(Object.entries(store.bound()).filter(([bound]) => bound !== key)));
+  store.saveBound(Object.fromEntries(Object.entries(store.bound()).filter(([bound]) => bound !== anyCase(key))));
   return `unbound ${key}`;
 }
 
@@ -201,11 +214,11 @@ export const movedNotice = (key, to) => ({ key, text: `${key} moved to another s
 export function followPull(store, target, { session, agent, at }) {
   return withFileLock(store.claimsFile, () => {
     const claims = store.claims();
-    const key = Object.keys(claims).find(name => name.toLowerCase() === target.toLowerCase()) ?? target;
+    const key = anyCase(target);
     const result = applyClaim(claims, { key, session, branch: null, at, agent });
     store.saveClaims(result.claims);
     if (result.displaced) {
-      store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(key, session)] });
+      store.addPending(result.displaced, { ...emptyShare(), notices: [movedNotice(target, session)] });
     }
     return claims[key]?.session;
   });
@@ -234,7 +247,7 @@ function recordActions(input, { store, session, at, repo, branch, effects }) {
   for (const action of toolActions(input)) {
     if (action.kind === 'claim') {
       const key = pullKey(action.repo, action.number);
-      const result = applyClaim(claims, { key, session, branch: repo?.toLowerCase() === action.repo.toLowerCase() ? branch : null, at });
+      const result = applyClaim(claims, { key: anyCase(key), session, branch: repo?.toLowerCase() === action.repo.toLowerCase() ? branch : null, at });
       claims = result.claims;
       recorded.push(key);
       if (result.displaced) {

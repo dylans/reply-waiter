@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { stateFiles } from './wake-engine/index.mjs';
-import { activeBound, pullKey } from './github-routing.mjs';
+import { activeBound, anyCase, pullKey } from './github-routing.mjs';
 import { login } from './github-adapter.mjs';
 import { modeFor } from './presets.mjs';
 
@@ -40,7 +40,7 @@ export function reviewTabNotifier({ config, store, profile, env = process.env, p
     if (profile?.reviewAuthors && !profile.reviewAuthors.includes(login(pull))) return;
     const id = createHash('sha256').update(`${key.toLowerCase()}:${pull.head.sha}`).digest('hex');
     if (!opened.claimOnce('github-review-tab', id, now) || quietAt(now)) return;
-    if (activeBound(store.bound(), now)[key] || store.claims()[key] || claims().length) return;
+    if (activeBound(store.bound(), now)[anyCase(key)] || store.claims()[anyCase(key)] || claims().length) return;
     const url = pullUrl(repo, pull);
     const command = platform === 'darwin' ? 'open' : platform === 'win32' ? 'rundll32.exe' : 'xdg-open';
     const args = platform === 'win32' ? ['url.dll,FileProtocolHandler', url] : [url];

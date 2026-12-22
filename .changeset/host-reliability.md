@@ -17,3 +17,4 @@ The GitHub and GitLab watchers miss fewer notices.
 - A queued review stays queued when GitHub cannot be read, instead of disappearing.
 - The GitLab watcher says so once when three checks of a project in a row fail, or when it has no token for it.
 - Two timeline events on one GitHub pull request in the same second are both reported.
+- A claim or bound pull request matches the configured repository name in any letter case.
