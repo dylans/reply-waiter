@@ -39,7 +39,12 @@ const api = ({ requests = [], issues = [], notes = {}, pipelines = {} }) => {
     if (pathOnly === `${base}/merge_requests`) return requests;
     if (pathOnly === `${base}/issues`) return issues;
     const notesMatch = /merge_requests\/(\d+)\/notes$/.exec(pathOnly);
-    if (notesMatch) return notes[notesMatch[1]] ?? [];
+    if (notesMatch) {
+      const query = new URL(url).searchParams;
+      const first = (Number(query.get('page') ?? 1) - 1) * 100;
+      const all = notes[notesMatch[1]] ?? [];
+      return (query.get('sort') === 'desc' ? all.toReversed() : all).slice(first, first + 100);
+    }
     const pipesMatch = /merge_requests\/(\d+)\/pipelines$/.exec(pathOnly);
     if (pipesMatch) return pipelines[pipesMatch[1]] ?? [];
     throw new Error(`unexpected ${url}`);
@@ -47,7 +52,7 @@ const api = ({ requests = [], issues = [], notes = {}, pipelines = {} }) => {
   return { get, calls };
 };
 
-const run = (data, state, overrides = {}) => projectEvents({ project, get: api(data).get, me: 'me', state, events: allOn, now, ...overrides });
+const run = (data, state, overrides = {}) => projectEvents({ project, get: data && api(data).get, me: 'me', state, events: allOn, now, ...overrides });
 
 const kinds = result => result.events.map(event => `${event.kind} ${event.ref}`);
 
@@ -119,6 +124,27 @@ test('comments and reviews from others wake once; system noise and my own notes 
   assert.deepEqual(kinds(result), ['comment !6', 'review !6', 'review !6']);
   assert.match(result.events[0].detail, /^sam: Can this handle an empty list\?$/);
   assert.deepEqual(kinds(await run(data, result.state)), []);
+});
+
+const many = (count, first, created_at) => Array.from({ length: count }, (_, index) => note(first + index, { created_at, body: `Note ${first + index}` }));
+
+test('new comments on a merge request with more than 100 notes are raised once, across pages', async () => {
+  const old = many(110, 1, before);
+  const first = await run({ requests: [request(6)], notes: { 6: old } }, undefined);
+  const added = many(150, 1000, fresh);
+  const data = { requests: [request(6)], notes: { 6: [...old, ...added] } };
+  const second = await run(data, first.state);
+  assert.deepEqual(second.events.map(event => event.detail), added.map(({ body }) => `sam: ${body}`));
+  assert.deepEqual(kinds(await run(data, JSON.parse(JSON.stringify(second.state)))), []);
+});
+
+test('state saved from the oldest 100 notes raises only what is newer than the last look', async () => {
+  const old = many(260, 1, before);
+  const saved = { since, requests: { 6: { notes: old.slice(0, 100).map(({ id }) => id), failedPipeline: null } }, issues: [] };
+  const source = api({ requests: [request(6)], notes: { 6: [...old, note(999)] } });
+  const result = await run(null, saved, { get: source.get });
+  assert.deepEqual(result.events.map(event => event.detail), ['sam: Looks good']);
+  assert.equal(source.calls.filter(url => url.includes('/notes?')).length, 1);
 });
 
 test('an old merge request newly in view only raises notes written since the last look', async () => {

@@ -137,7 +137,7 @@ const lists = [
   base + '/merge_requests?state=opened&per_page=100&order_by=updated_at&sort=desc&updated_after=2026-12-14T11%3A58%3A00.000Z',
   base + '/issues?state=opened&per_page=100&order_by=created_at&sort=desc&created_after=2026-12-14T11%3A58%3A00.000Z',
 ];
-const notes = requestUrl + '/notes?sort=asc&order_by=created_at&per_page=100';
+const notes = requestUrl + '/notes?sort=desc&order_by=created_at&per_page=100';
 const pipelines = requestUrl + '/pipelines?per_page=100&page=1';
 const jobs = base + '/pipelines/1/jobs?per_page=100&page=1';
 

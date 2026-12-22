@@ -90,6 +90,23 @@ const requestRef = (project, request) => ({
   url: request.web_url ?? null,
 });
 
+async function readNotes(source, before, since) {
+  const seen = new Set(before?.notes ?? []);
+  const known = Boolean(before?.newestFirst);
+  const enough = page => page.length < 100 || !since || page.some(note => seen.has(note.id)) || (!known && !after(page.at(-1).created_at, since));
+  const page = (await source.comments('desc')) ?? [];
+  const found = new Map(page.map(note => [note.id, note]));
+  for (let number = 2, last = page; !enough(last); number += 1) {
+    const next = await source.comments('desc', number);
+    if (next[0]?.id === last[0].id) throw new Error('GitLab notes page did not advance');
+    for (const note of next) found.set(note.id, note);
+    last = next;
+  }
+  const notes = [...found.values()].reverse();
+  const fresh = notes.filter(note => !seen.has(note.id) && (known || after(note.created_at, since)));
+  return { page, notes, fresh, ids: [...new Set([...seen, ...notes.map(note => note.id)])].slice(-keptNotes) };
+}
+
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], ignoreReviewers = [], rules = [], onError = () => {}, ...settings }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
@@ -126,13 +143,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const candidate = request.sha && reviewable;
     const trackComment = features.commits && events.review && candidate;
     const source = host.ref(id);
-    const descending = Boolean(features.holds || trackComment);
-    const page = (await source.comments(descending ? 'desc' : 'asc')) ?? [];
-    const notes = descending ? [...page].reverse() : page;
-    const seenNotes = new Set(before?.notes ?? []);
+    const { page, notes, fresh, ids } = await readNotes(source, before, since);
     const latest = authoredByMe ? (await source.recentPipelines())?.[0] : null;
     const record = {
-      notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
+      notes: ids,
+      newestFirst: true,
       failedPipeline: before?.failedPipeline ?? null,
     };
     const checkCI = features.reviewCI && events.review && candidate;
@@ -176,10 +191,8 @@ export async function projectEvents({ project, get, me, state, events, now, igno
       if (!before && after(request.created_at, since) && reviewable) {
         incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
-      for (const note of notes) {
-        if (seenNotes.has(note.id) || note.author?.username === me || ignored(note.author) || (!before && !after(note.created_at, since))) {
-          continue;
-        }
+      for (const note of fresh) {
+        if (note.author?.username === me || ignored(note.author)) continue;
         const who = note.author?.username ?? 'someone';
         const body = String(note.body ?? '').trim();
         if (!note.system) {
