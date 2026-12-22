@@ -60,6 +60,63 @@ test('checks that turn green after a failing or pending run are reported once pe
   assert.deepEqual([kinds(red), kinds(green), kinds(again), kinds(newHead), kinds(pending), kinds(passed)], [[], ['green #1'], [], [], [], ['green #1']]);
 });
 
+const checked = async (steps, minute = 1) => {
+  let state = start;
+  const results = [];
+  for (const [index, { conclusion, statuses = [] }] of steps.entries()) {
+    const routes = {
+      'repos/acme/app/pulls?': [pull(1, 'h1')],
+      'repos/acme/app/pulls/1': [{}],
+      'repos/acme/app/commits/h1/status': [{ statuses: statuses.map(([context, state]) => ({ context, state })) }],
+      ...runs('h1', conclusion),
+    };
+    const result = await poll(routes, state, minute + index);
+    state = JSON.parse(JSON.stringify(result.state));
+    results.push({ green: kinds(result).length > 0, reasons: result.attention.flatMap(({ reasons }) => reasons) });
+  }
+  return results;
+};
+
+test('a pending check that ends cancelled, stale or as a startup failure is not reported as passed', async () => {
+  for (const conclusion of ['cancelled', 'stale', 'startup_failure', 'something_new']) {
+    const [, ended, rerun] = await checked([{ conclusion: null }, { conclusion }, { conclusion: 'success' }]);
+    assert.equal(ended.green, false, conclusion);
+    assert.equal(rerun.green, true, conclusion);
+  }
+  for (const conclusion of ['neutral', 'skipped']) {
+    const [, ended] = await checked([{ conclusion: null }, { conclusion }]);
+    assert.equal(ended.green, true, conclusion);
+  }
+  const [, startup] = await checked([{ conclusion: null }, { conclusion: 'startup_failure' }]);
+  assert.deepEqual(startup.reasons, ['failing checks: job0']);
+});
+
+test('commit statuses count toward failing and passing checks on your own pull requests', async () => {
+  const [pending, red, still, green] = await checked([
+    { conclusion: 'success', statuses: [['build', 'pending']] },
+    { conclusion: 'success', statuses: [['build', 'failure'], ['deploy', 'error']] },
+    { conclusion: 'success', statuses: [['build', 'failure'], ['deploy', 'success']] },
+    { conclusion: 'success', statuses: [['build', 'success'], ['deploy', 'success']] },
+  ]);
+  assert.deepEqual([pending, red, still, green], [
+    { green: false, reasons: [] },
+    { green: false, reasons: ['failing checks: build, deploy'] },
+    { green: false, reasons: ['failing checks: build'] },
+    { green: true, reasons: [] },
+  ]);
+});
+
+test('a token that cannot read commit statuses still gets check results', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1': [{}], ...runs('h1', 'failure') };
+  const gh = fakeGh(routes);
+  const refused = url => {
+    if (url.includes('/status?')) throw new Error('gh: Resource not accessible by personal access token (HTTP 403)');
+    return gh(url);
+  };
+  const result = await check({ config, gh: refused, me: 'me', state: start, now: () => '2026-12-08T10:01:00Z' });
+  assert.deepEqual(result.attention.flatMap(({ reasons }) => reasons), ['failing checks: job0']);
+});
+
 test('a title or description changed on the same head is reported, and a new commit is not', async () => {
   const routes = { 'repos/acme/app/pulls?': [pull(2, 'h1')], 'repos/acme/app/pulls/2': [{}], ...runs('h1', 'success') };
   const first = await poll(routes, start, 1);

@@ -19,7 +19,7 @@ import {
   routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
   unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
-import { approvalNotice, githubAdapter, login, needsApproval } from './github-adapter.mjs';
+import { approvalNotice, checkResult, githubAdapter, login } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { githubMessage, quietSettings, reviewStance, unchangedMerge } from './github-quiet.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
@@ -100,10 +100,20 @@ export function makeGh(config, run) {
   return api;
 }
 
-function checksTurnedGreen(runs, head, seen) {
-  const failing = runs.some(run => failingConclusions.includes(run.conclusion));
-  const pending = runs.some(run => run.conclusion == null || needsApproval(run));
-  return turnedGreen(seen, { head, failing, pending, passed: runs.length > 0 && !failing && !pending });
+function checksTurnedGreen(runs, statuses, head, seen) {
+  const none = runs.length + statuses.length === 0;
+  const { failures, pending } = checkResult(runs, statuses);
+  const failing = failures.length > 0;
+  return turnedGreen(seen, { head, failing, pending: pending && !none, passed: !failing && !pending });
+}
+
+function ownStatuses(host, sha) {
+  try {
+    return host.statuses(sha);
+  } catch (error) {
+    if (/Resource not accessible|answered 403/.test(error.message)) return [];
+    throw error;
+  }
 }
 
 function editsOnSameHead(pull, seen) {
@@ -189,14 +199,17 @@ export function newCommitsReason(rangeCommits, ownCommits, base) {
   return describeChanges(rangeCommits, ownCommits, base).reason;
 }
 
-const failingConclusions = ['failure', 'timed_out'];
+const failingConclusions = ['failure', 'timed_out', 'startup_failure'];
 
-export function attentionFor(detail, checkRuns) {
+export function attentionFor(detail, checkRuns, statuses = []) {
   const reasons = [];
   if (detail?.mergeable_state === 'dirty') {
     reasons.push('merge conflict with the base branch');
   }
-  const failing = [...new Set(checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name))];
+  const failing = [...new Set([
+    ...checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name),
+    ...statuses.filter(status => ['failure', 'error'].includes(status.state)).map(status => status.context),
+  ])];
   if (failing.length > 0) {
     reasons.push(`failing checks: ${failing.join(', ')}`);
   }
@@ -446,19 +459,20 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);
+          const statuses = ownStatuses(host, pull.head.sha);
           if (features.readiness) {
             const evidence = { sha: pull.head.sha, host, pull, detail, reviews, comments, runs, events };
             const { digest, ready } = await runFeature('readiness', evidence, 'ready');
             if (digest) readinessDigest.push(digest);
             if (ready) updates.push({ repo, pull, kind: 'green', text: `ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.` });
           }
-          const reasons = attentionFor(detail, runs);
+          const reasons = attentionFor(detail, runs, statuses);
           const signature = `${pull.head.sha} ${reasons.join('; ')}`;
           if (reasons.length > 0 && nextState.attentionSeen[key] !== signature) {
             attention.push({ repo, pull, reasons });
           }
           nextState.attentionSeen[key] = reasons.length > 0 ? signature : undefined;
-          const green = checksTurnedGreen(runs, pull.head.sha, nextState.checksSeen[key]);
+          const green = checksTurnedGreen(runs, statuses, pull.head.sha, nextState.checksSeen[key]);
           nextState.checksSeen[key] = green.next;
           if (green.report) {
             updates.push({ repo, pull, kind: 'green', text: 'all checks passed after a failing or pending run' });

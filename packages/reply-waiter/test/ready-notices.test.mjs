@@ -387,7 +387,7 @@ test('GitHub retries unavailable readiness data and preserves the announcement a
     state: JSON.parse(JSON.stringify(state)), me, gh: lookup, now: () => now, reporter,
   });
   const reads = ['pulls', 'pulls/1/reviews', 'issues/1/comments', 'pulls/1/comments', 'issues/1/timeline',
-    'pulls/1', 'commits/' + sha + '/check-runs'];
+    'pulls/1', 'commits/' + sha + '/check-runs', 'commits/' + sha + '/status'];
   let denied = true;
   lookup.graphql = () => {
     calls.push('approvals');

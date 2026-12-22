@@ -241,7 +241,7 @@ test('GitHub readiness follows the GraphQL cursor and records a missing approval
   const result = await poll({});
   const variables = { owner: 'example', name: 'app', number: 1 };
   assert.deepEqual(pages, [variables, { ...variables, after: 'page-two' }]);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
   assert.deepEqual(result.updates, []);
   deliver({ result, store: routingStore(dir), session: 'starter', scope: true, now });
   assert.deepEqual(digestLines(dir, { now }), ['2026-12-14 readiness: example/app#1 (needs: team approval)']);

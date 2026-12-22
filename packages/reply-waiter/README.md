@@ -445,7 +445,7 @@ Run the matching command from the kit and follow its hook setup instructions.
 `github-watcher.mjs` checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
 - someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
-- one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
+- one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. Commit statuses count as checks. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
 - an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
 - one of your pull requests is merged or closed without merging;
 - the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
