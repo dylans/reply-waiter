@@ -475,7 +475,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         const { reviews, comments, fresh, cursors } = feedbackOn(host, pull.number, key);
         if (Object.keys(cursors).length) nextState.feedbackSeen[key] = cursors;
         if (fresh.length) feedback.push({ repo, pull, items: fresh });
-        const { events } = await runFeature('timeline', { since: nextState.eventsSeen[key] ?? lookbackStart, headlineOf });
+        const { events } = await runFeature('timeline', { seen: nextState.eventsSeen[key], start: lookbackStart, headlineOf });
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);

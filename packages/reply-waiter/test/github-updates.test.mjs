@@ -466,6 +466,24 @@ test('a saved cursor shared by every kind of feedback still applies to each kind
   assert.deepEqual((await poll(routes, first.state, 2)).feedback.flatMap(({ items }) => items), [review]);
 });
 
+test('timeline events that share a second are each reported once, also from a saved timestamp', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const dismissed = { node_id: 'one', event: 'review_dismissed', created_at: at, dismissed_review: { state: 'APPROVED' } };
+  const removed = { node_id: 'two', event: 'removed_from_merge_queue', created_at: at };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/issues/1/timeline': [dismissed] };
+  const reasons = result => result.attention.flatMap(entry => entry.reasons);
+  const first = await poll(routes, start, 1);
+  assert.deepEqual(reasons(first), ['an approval was dismissed']);
+  const legacy = await poll(routes, { ...start, eventsSeen: { 'acme/app#1': at } }, 1);
+  assert.deepEqual(reasons(legacy), []);
+  routes['repos/acme/app/issues/1/timeline'] = [dismissed, removed];
+  for (const { state } of [first, legacy]) {
+    const next = await poll(routes, JSON.parse(JSON.stringify(state)), 2);
+    assert.deepEqual(reasons(next), ['removed from the merge queue']);
+    assert.deepEqual(reasons(await poll(routes, next.state, 3)), []);
+  }
+});
+
 test('a legacy timestamp silently baselines existing feedback and admits later ids in that second', async () => {
   const at = '2026-12-08T10:00:00Z';
   const old = { id: 11, user: { login: 'reader' }, created_at: at };
