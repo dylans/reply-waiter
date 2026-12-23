@@ -1,9 +1,9 @@
 import { stringsIn } from './hook-input.mjs';
 import { reviewFeatures } from './review-features.mjs';
-import { amadanAdapter, amadanCredential, checkoutLookup, discussionLink, fingerprint, repoArgument } from './amadan-adapter.mjs';
+import { amadanAdapter, amadanCredential, amadanSignInProblem, checkoutLookup, discussionLink, fingerprint, repoArgument } from './amadan-adapter.mjs';
 import { turnedGreen } from './wake-engine/index.mjs';
 
-export { amadanCredential, runAmadan } from './amadan-adapter.mjs';
+export { amadanCredential, amadanSignInProblem, runAmadan, sharedLists } from './amadan-adapter.mjs';
 
 const maxThreadReads = 10;
 const ownPostSlackMs = 5 * 1000;
@@ -116,6 +116,7 @@ export async function amadanActivity(
     amadanInboxUnassigned = process.env.REPLY_WAITER_AMADAN_INBOX_UNASSIGNED === '1',
     handoffs = process.env.REPLY_WAITER_AMADAN_HANDOFFS === '1',
     dependencies = process.env.REPLY_WAITER_AMADAN_DEPENDENCIES === '1',
+    sharedList = false,
     onError = () => {},
   } = {},
 ) {
@@ -152,7 +153,7 @@ export async function amadanActivity(
   if (branch?.outcome) return { replies: [], terminal: true, ...changesSince(context, { branch }) };
   const postedAt = Date.parse(thread.since ?? thread.postedAt);
   const after = seconds => Number(seconds) * 1000 > postedAt;
-  const { scoped, listed, items } = await host.branchDiscussions(dependencies);
+  const { scoped, listed, items } = await host.branchDiscussions(dependencies || sharedList);
   const handoff = await features.handoff?.({ host, thread, previous, onError });
   const opened = listed.filter(discussion => !discussion.status && after(discussion.created)).map(openedReply(thread));
   const answered = listed.filter(discussion => after(discussion.last_reply ?? 0)).slice(0, maxThreadReads);
@@ -210,11 +211,24 @@ export function amadanEvents({ activity, seenDiscussions, ciSeen }) {
 export const amadanCiKey = thread =>
   thread.inbox ? `${thread.hub}/${thread.repo}:inbox` : `${thread.hub}/${thread.repo}@${thread.branch ?? thread.discussion}`;
 
+const amadanHelp = {
+  missing: {
+    text: "amadan isn't on the PATH this hook runs with",
+    fix: 'Install it with `go install amadan.net/amadan/amadan/cmd/amadan@latest`. If it already works in your terminal, add its folder to the PATH that Claude Code or Codex starts with. Then restart the session.',
+  },
+  'signed-out': {
+    text: 'amadan is installed but not signed in',
+    fix: 'Run `amadan agent connect` or `amadan auth login`. For a self-hosted hub, first set AMADAN_HUB or run `amadan hub <url>`.',
+  },
+};
+
+export const amadanProblem = (problem = amadanSignInProblem()) => (amadanHelp[problem] ? { id: `amadan-${problem}`, ...amadanHelp[problem] } : null);
+
+const hubEnv = (thread, env) => (thread?.hub ? { ...env, AMADAN_HUB: thread.hub } : env);
+
+export const amadanThreadProblem = (thread, env = process.env) => amadanProblem(amadanSignInProblem(hubEnv(thread, env)));
+
 export const amadanServices = {
   names: { amadan: 'Amadan' },
   credentials: { amadan: { read: env => amadanCredential(env) } },
-  help: {
-    amadan:
-      'No Amadan sign-in: install the amadan CLI (`go install amadan.net/amadan/amadan/cmd/amadan@latest`), connect it with `amadan agent connect` or `amadan auth login`, and for a self-hosted hub set AMADAN_HUB or run `amadan hub <url>`',
-  },
 };

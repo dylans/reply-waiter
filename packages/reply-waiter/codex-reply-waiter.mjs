@@ -7,14 +7,14 @@ import { proxyEnabled } from './proxy-client.mjs';
 import { recordUsage } from './usage-routing.mjs';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
 import { shellTools, argsOf } from './hook-input.mjs';
-import { carryPosition, threadStore, startWatch, letGo, withDelivered } from './thread-routing.mjs';
+import { carryPosition, threadStore, startWatch, letGo, waitLifetimeMs, withDelivered } from './thread-routing.mjs';
 import { hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, withFileLock } from './wake-engine/index.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { countFailure, tellOnceADay } from './poll-failures.mjs';
 import { recordThreadPoll } from './watcher-health.mjs';
 import {
-  failingNotice, joinReplies, missingKeyNotice, newReplies, stoppedNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
+  failingNotice, joinReplies, missingKey, newReplies, stoppedNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
   threadCredential, wakeMessage,
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
@@ -22,7 +22,6 @@ import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue
 export { queueArgs };
 
 const pollMs = 30 * 1000;
-const threadLifetimeMs = 24 * 60 * 60 * 1000;
 const reporter = errorReporter({ hook: 'codex-reply-waiter' });
 const reportFetchError = (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service });
 const defaultStopWaitSeconds = 3300;
@@ -72,7 +71,7 @@ function markAnswered(sessionId, thread, ids) {
 }
 
 export function liveThreads(threads, now = Date.now()) {
-  return threads.filter(thread => now - Date.parse(thread.postedAt) < threadLifetimeMs);
+  return threads.filter(thread => now - Date.parse(thread.postedAt) < waitLifetimeMs(thread));
 }
 
 const fetchRepliesFor = (thread, credential, budget) => {
@@ -267,10 +266,10 @@ async function onStop(sessionId, input, args) {
   const threads = pendingThreads(sessionId, follows);
   const watchers = queueMode() ? null : watcherPolls(input, restricted ? names : undefined);
   if (!threads.length && !watchers) return;
-  const missing = [...new Set(threads.filter(thread => !threadCredential(thread.service, thread)).map(thread => thread.service))];
-  const unannounced = missing.filter(service => claimNotice(sessionId, service));
+  const missing = new Map(threads.filter(thread => !threadCredential(thread.service, thread)).map(missingKey).map(({ id, notice }) => [id, notice]));
+  const unannounced = [...missing].filter(([id]) => claimNotice(sessionId, id));
   if (unannounced.length > 0) {
-    process.stdout.write(continueWith(unannounced.map(missingKeyNotice).join('\n')));
+    process.stdout.write(continueWith(unannounced.map(([, notice]) => notice).join('\n')));
     return;
   }
   if (queueMode()) {

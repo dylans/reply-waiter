@@ -15,6 +15,7 @@ import { instanceToken, issuesUrl, readConfig as sentryConfig, tokenEnvName } fr
 import { readConfig as slackConfig, slackToken } from './slack-watcher.mjs';
 import { configPath, hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
 import { pollRecords } from './watcher-health.mjs';
+import { amadanProblem, amadanSignInProblem } from './amadan-source.mjs';
 import { ageOf, readHolder, readJsonFile, scrub, stillHolds } from './wake-engine/index.mjs';
 
 const dayMs = 24 * 60 * 60 * 1000;
@@ -281,8 +282,12 @@ function credentialChecks(provider, config, env) {
   }
   if (provider === 'amadan') {
     return [{
-      label: null, source: () => (onPath('amadan', env) ? 'Amadan CLI' : null), fix: 'Install the Amadan CLI and run `amadan auth login`.',
-      online: () => (serviceCredential('amadan', env) ? {} : { rejected: 'the Amadan CLI is not signed in' }),
+      label: null, source: () => (onPath('amadan', env) ? 'Amadan CLI' : null), missing: amadanProblem('missing').text, fix: amadanProblem(onPath('amadan', env) ? 'signed-out' : 'missing').fix,
+      online: () => {
+        const problem = amadanSignInProblem(env);
+        if (problem === 'unreachable') throw new Error('could not reach the Amadan hub');
+        return problem ? { rejected: amadanProblem(problem).text } : {};
+      },
     }];
   }
   if (!services) return [];
@@ -294,9 +299,9 @@ function credentialChecks(provider, config, env) {
 
 async function checkCredentials(checks, env, online) {
   const results = [];
-  for (const { label, lookup, source, fix, online: verify } of checks) {
+  for (const { label, lookup, source, missing, fix, online: verify } of checks) {
     const found = lookup ? credentialFrom(lookup, env) : source();
-    const result = { ...(label && { for: label }), source: found, fix };
+    const result = { ...(label && { for: label }), source: found, ...(missing && { missing }), fix };
     if (online && found && verify) {
       try {
         const { rejected, skipped } = await verify(lookup?.(env));
@@ -401,9 +406,9 @@ async function checkProvider({ agent, provider, hooks, env, online, records, run
   const setUp = !needsSetup && (chosen || provider === 'peers' || provider === 'deploys' || (checks.length > 0 && !missingKeys.length));
   if (off) return { provider, status: 'off', problems };
   if (!setUp && !problems.length) return { provider, status: 'not set up', problems };
-  for (const check of missingKeys) add('broken', `no credential found${check.for ? ` for ${check.for}` : ''}`, check.fix);
+  for (const check of missingKeys) add('broken', check.missing ?? `no credential found${check.for ? ` for ${check.for}` : ''}`, check.fix);
   for (const check of checks) {
-    if (check.online === 'rejected') add('broken', `the credential${check.for ? ` for ${check.for}` : ''} was refused: ${check.detail}`, check.fix);
+    if (check.online === 'rejected') add('broken', check.missing ? check.detail : `the credential${check.for ? ` for ${check.for}` : ''} was refused: ${check.detail}`, check.fix);
     if (check.online === 'unreachable') add('warning', `the online check failed: ${check.detail}`, 'Check the network, then run doctor again.');
   }
   const where = poll.target ? ` for ${poll.target}` : '';

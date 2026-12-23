@@ -48,7 +48,11 @@ export function markDelivered(store, watch, ids) {
   store.json.writeJson('watch', watch.id, watch);
 }
 
-export function startWatch(store, { session, thread, now, agent, pid = process.pid, lifetimeMs = claimIdleMs }) {
+const amadanWaitMs = 14 * 24 * 60 * 60 * 1000;
+
+export const waitLifetimeMs = thread => (thread.service === 'amadan' && !thread.inbox ? amadanWaitMs : claimIdleMs);
+
+export function startWatch(store, { session, thread, now, agent, pid = process.pid, lifetimeMs = waitLifetimeMs(thread) }) {
   const id = waitId(session, thread);
   if (!store.locks.claimLock('wait', id, pid)) {
     return null;
@@ -121,7 +125,7 @@ const snippet = text => {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 };
 
-export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfterMs, limitMs = claimIdleMs }) {
+export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfterMs }) {
   const seenBy = target => ({ [target]: { seenAt: store.json.readSince(target, 0, 'seen') } });
   const taken = store.box.takeUnread({
     kinds: ['thread-pending', 'thread-batch'],
@@ -133,13 +137,13 @@ export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfter
     decide: entry => claimDecision(store.markers, entry.id),
   });
   const all = [...taken.replies.map(entry => ({ entry, field: 'replies' })), ...taken.events.map(entry => ({ entry, field: 'events' }))];
-  const stale = all.filter(({ entry }) => ageOf(entry.firstQueuedAt ?? entry.queuedAt, now) > limitMs).map(({ entry }) => entry);
+  const stale = all.filter(({ entry }) => ageOf(entry.firstQueuedAt ?? entry.queuedAt, now) > waitLifetimeMs(entry.thread)).map(({ entry }) => entry);
   recordDigest(
     store.digestFile,
     stale.map(entry => ({
       kind: entry.reply.kind ?? 'reply',
       key: entry.thread.where ?? `${entry.thread.service} ${entry.thread.threadId}`,
-      summary: `${entry.reply.author}: ${snippet(entry.reply.body)}; no session read it within a day`,
+      summary: `${entry.reply.author}: ${snippet(entry.reply.body)}; no session read it within ${waitLifetimeMs(entry.thread) === amadanWaitMs ? '14 days' : 'a day'}`,
     })),
     isoAt(now),
   );
