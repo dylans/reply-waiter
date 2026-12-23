@@ -5,6 +5,7 @@ import path from 'node:path';
 import { keychainItem, parseDsn, readJsonFile } from './wake-engine/index.mjs';
 import { microsoftAccessToken, sharepointScope } from './microsoft-graph.mjs';
 import { driveAccessToken } from './drive-comments.mjs';
+import { signInRefused } from './poll-failures.mjs';
 import { configuredOrigin, proxyDir } from './proxy-client.mjs';
 
 const origins = new Map(
@@ -47,7 +48,7 @@ function allowed(provider, url, method, body) {
       case 'figma':
         return /^\/v1\/files\/[^/]+\/comments$/.test(route);
       case 'atlassian':
-        return /\/(rest\/api\/3\/issue\/[^/]+\/comment|wiki\/api\/v2\/(inline|footer)-comments\/[^/]+\/children)$/.test(route);
+        return /\/(rest\/api\/3\/issue\/[^/]+\/comment|wiki\/api\/v2\/(inline|footer)-comments\/[^/]+\/(children|versions\/1))$/.test(route);
       case 'google':
         return url.hostname === 'gmail.googleapis.com'
           ? route.startsWith('/gmail/v1/users/me/threads/')
@@ -226,12 +227,18 @@ export async function forward(
     return outbound(target.href, init, transport);
   };
   let token = credential;
-  if (provider === 'google') token = await driveAccessToken(credential, refresh);
-  if (provider === 'microsoft')
-    token = await microsoftAccessToken(credential, {
-      fetchImpl: refresh,
-      ...(site(provider, url.hostname) && { scope: sharepointScope(url.hostname) }),
-    });
+  try {
+    if (provider === 'google') token = await driveAccessToken(credential, refresh);
+    if (provider === 'microsoft')
+      token = await microsoftAccessToken(credential, {
+        fetchImpl: refresh,
+        ...(site(provider, url.hostname) && { scope: sharepointScope(url.hostname) }),
+      });
+  } catch (error) {
+    if (error.consentMissing) return failure(403);
+    if (signInRefused(error)) return failure(401);
+    throw error;
+  }
   if (!token) return failure(503);
   const auth = authHeaders(provider, token);
   const send = authorization => outbound(url.href, { method, body, headers: { ...safe, ...authorization } }, transport);

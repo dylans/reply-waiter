@@ -62,7 +62,7 @@ test('check reads only new notes, keeps the matching ones and remembers what it 
   });
 
   assert.deepEqual(result.matches.map(match => match.note.id), [fresh.id]);
-  assert.deepEqual(result.state, { since: '2026-12-05T06:00:00Z', seen: [seenNote.id, fresh.id, quiet.id] });
+  assert.deepEqual(result.state, { since: '2026-12-05T06:00:00Z', seen: [seenNote.id, fresh.id], retry: [] });
   assert.match(urls[0], /updated_after=2026-12-05T00%3A00%3A00Z/);
   assert.match(urls[1], /cursor=c2/);
   assert.match(wakeMessage(result.matches), /^Granola: a meeting note matches your filters:\n- Weekly sync \(mentions "rollout"\) https:\/\/notes\.granola\.ai\/d\/1/);

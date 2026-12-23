@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { driveScope } from './drive-comments.mjs';
+import { saveKeychainItem } from './keychain-save.mjs';
 import { isMainModule } from './wake-engine/index.mjs';
 
 const scopes = [
@@ -87,10 +88,10 @@ if (isMainModule(import.meta.url)) {
     process.stderr.write(`Google gave no refresh token (${granted.error ?? response.status}).\n`);
     process.exit(1);
   }
-  execFileSync('security', [
-    'add-generic-password', '-U', '-a', process.env.USER, '-s', 'reply-waiter-google',
-    '-l', 'Google (reply waiter)', '-w', JSON.stringify(savedCredential(client, granted)),
-  ]);
+  saveKeychainItem({
+    service: 'reply-waiter-google', label: 'Google (reply waiter)', account: process.env.USER,
+    secret: JSON.stringify(savedCredential(client, granted)),
+  });
   process.stdout.write('Saved to Keychain as reply-waiter-google.\n');
   const unchecked = missingScopes(granted.scope);
   if (unchecked.length > 0) {

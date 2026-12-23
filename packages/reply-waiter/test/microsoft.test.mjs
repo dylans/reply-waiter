@@ -29,7 +29,7 @@ const graph = routes => {
     if (href.startsWith('https://login.microsoftonline.com/')) {
       return { ok: true, status: 200, json: async () => ({ access_token: 'access', expires_in: 3600 }) };
     }
-    const route = routes.find(([pattern]) => pattern.test(decodeURIComponent(href)));
+    const route = [...routes, [/\/me\?\$select=id,mail,userPrincipalName/, { id: 'u-me' }]].find(([pattern]) => pattern.test(decodeURIComponent(href)));
     if (!route) {
       return { ok: false, status: 404, json: async () => ({}) };
     }
@@ -218,7 +218,7 @@ const mail = ({ id, from, name, at, subject = 'Re: Q3 numbers', isDraft = false 
 test('an Outlook conversation found through Sent Items wakes on the first email from someone else', async () => {
   const thread = { service: 'outlook', threadId: 'subject:Q3 numbers', subject: "Q3 'final' numbers", postedAt: '2026-12-06T12:00:00Z', where: '"Q3 numbers"' };
   const { fetchImpl, calls } = graph([
-    [/\/me\?\$select=mail,userPrincipalName/, { mail: 'Me@Acme.example.com', userPrincipalName: 'me@acme.example.com' }],
+    [/\/me\?\$select=id,mail,userPrincipalName/, { mail: 'Me@Acme.example.com', userPrincipalName: 'me@acme.example.com' }],
     [
       /\/mailFolders\/sentitems\/messages/,
       {
@@ -295,11 +295,12 @@ test('the access token is reused until it nearly expires, and a rotated refresh 
 
 test('a rotated token goes back to Keychain only when the credential came from Keychain', () => {
   const runs = [];
-  const run = (...args) => runs.push(args);
+  const run = (command, args, options) => runs.push([command, args, options.input]);
   saveRotatedCredential('{"refresh_token":"r"}', { env: { MICROSOFT_REPLY_WAITER: '{}' }, run });
   assert.equal(runs.length, 0);
   saveRotatedCredential('{"refresh_token":"r"}', { env: { USER: 'octocat' }, run });
-  assert.deepEqual(runs[0][1].slice(0, 6), ['add-generic-password', '-U', '-a', 'octocat', '-s', 'reply-waiter-microsoft']);
+  assert.deepEqual(runs[0].slice(0, 2), ['security', ['-i']]);
+  assert.equal(runs[0][2], 'add-generic-password -U -a "octocat" -s "reply-waiter-microsoft" -l "Microsoft (reply waiter)" -w "{\\"refresh_token\\":\\"r\\"}"\n');
 });
 
 test('Teams and Outlook share one Microsoft credential from the environment or Keychain', () => {

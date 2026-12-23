@@ -1,6 +1,6 @@
 import { providerFetch } from './proxy-client.mjs';
-import { execFileSync } from 'node:child_process';
 import { answerError } from './poll-failures.mjs';
+import { saveKeychainItem } from './keychain-save.mjs';
 
 export const graphUrl = 'https://graph.microsoft.com/v1.0';
 export const microsoftKeychainItem = 'reply-waiter-microsoft';
@@ -176,25 +176,27 @@ export function microsoftPost({ tool, shell, command, args, response }) {
 
 const accessTokens = new Map();
 
-export function saveRotatedCredential(credential, { env = process.env, run = execFileSync } = {}) {
+export function saveRotatedCredential(credential, { env = process.env, run } = {}) {
   if (env[microsoftCredentialEnv]) {
     return;
   }
   try {
-    run('security', ['add-generic-password', '-U', '-a', env.USER ?? 'reply-waiter', '-s', microsoftKeychainItem, '-l', 'Microsoft (reply waiter)', '-w', credential], {
-      stdio: 'ignore',
-    });
+    saveKeychainItem({ service: microsoftKeychainItem, label: 'Microsoft (reply waiter)', secret: credential, account: env.USER }, run);
   } catch {
     return;
   }
 }
 
-const consentErrors = new Set(['invalid_grant', 'interaction_required', 'consent_required', 'invalid_scope']);
+const consentErrors = new Set(['consent_required', 'invalid_scope']);
+const consentCodes = [65001, 65004];
+
+const lacksConsent = ({ error, suberror, error_codes = [] }) =>
+  consentErrors.has(error) || suberror === 'consent_required' || consentCodes.some(code => error_codes.includes(code));
 
 const refusedSignIn = async response => {
   const answer = await response.json().catch(() => ({}));
   const error = new Error(`Microsoft sign-in answered ${response.status}${answer.error ? ` (${answer.error})` : ''}`);
-  error.signInNeeded = response.status === 400 && consentErrors.has(answer.error);
+  error.consentMissing = response.status === 400 && lacksConsent(answer);
   return error;
 };
 
@@ -262,18 +264,28 @@ export const plainBody = body => {
   return text.replace(/\s+/g, ' ').trim();
 };
 
-const teamsMessage = message => ({
+const teamsMessage = me => message => ({
   id: message.id,
   body: plainBody(message.body),
   createdAt: message.createdDateTime,
   author: message.from?.user?.displayName ?? message.from?.application?.displayName ?? 'Someone',
-  byApp: message.messageType !== 'message' || !message.from?.user || Boolean(message.deletedDateTime),
+  byApp: message.messageType !== 'message' || !message.from?.user || message.from.user.id === me.id || Boolean(message.deletedDateTime),
   action: 'replied to your message',
 });
 
 const segment = value => encodeURIComponent(value);
 
+const signedInAs = new Map();
+
+const profileOf = async (credential, fetchImpl) => {
+  if (!signedInAs.has(credential)) {
+    signedInAs.set(credential, await graphGet(`${graphUrl}/me?$select=id,mail,userPrincipalName`, credential, fetchImpl));
+  }
+  return signedInAs.get(credential);
+};
+
 export async function teamsReplies(thread, credential, fetchImpl = fetch) {
+  const me = await profileOf(credential, fetchImpl);
   if (thread.chatId) {
     const postedAt = Date.parse(thread.since ?? thread.postedAt);
     const messages = await allPages(
@@ -282,26 +294,21 @@ export async function teamsReplies(thread, credential, fetchImpl = fetch) {
       fetchImpl,
       page => page.length > 0 && Date.parse(page.at(-1).createdDateTime) > postedAt,
     );
-    return messages.map(teamsMessage);
+    return messages.map(teamsMessage(me));
   }
   const replies = await allPages(
     `${graphUrl}/teams/${segment(thread.teamId)}/channels/${segment(thread.channelId)}/messages/${segment(thread.threadId)}/replies?$top=50`,
     credential,
     fetchImpl,
   );
-  return replies.map(teamsMessage);
+  return replies.map(teamsMessage(me));
 }
 
 const odataString = value => `'${String(value).replace(/'/g, "''")}'`;
 
-const ownAddresses = new Map();
-
 const addressesOf = async (credential, fetchImpl) => {
-  if (!ownAddresses.has(credential)) {
-    const me = await graphGet(`${graphUrl}/me?$select=mail,userPrincipalName`, credential, fetchImpl);
-    ownAddresses.set(credential, new Set([me.mail, me.userPrincipalName].filter(Boolean).map(address => address.toLowerCase())));
-  }
-  return ownAddresses.get(credential);
+  const me = await profileOf(credential, fetchImpl);
+  return new Set([me.mail, me.userPrincipalName].filter(Boolean).map(address => address.toLowerCase()));
 };
 
 const conversations = new Map();
@@ -430,7 +437,7 @@ const sharepointGet = async (url, thread, credential, fetchImpl) => {
   try {
     token = await microsoftAccessToken(credential, { fetchImpl, scope: sharepointScope(thread.host) });
   } catch (error) {
-    if (error.signInNeeded) {
+    if (error.consentMissing) {
       throw new Error(`SharePoint access for ${thread.host} was not granted to this sign-in, so treat it as 403`);
     }
     throw error;
@@ -474,7 +481,7 @@ export async function sharepointAccessNotice(thread, credential, fetchImpl = fet
     await microsoftAccessToken(credential, { fetchImpl, scope: sharepointScope(thread.host) });
     return null;
   } catch (error) {
-    return error.signInNeeded ? sharepointSignInNotice(thread.host) : null;
+    return error.consentMissing ? sharepointSignInNotice(thread.host) : null;
   }
 }
 

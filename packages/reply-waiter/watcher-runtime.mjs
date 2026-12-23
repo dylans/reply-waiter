@@ -11,13 +11,13 @@ export const giveUpAfterMs = 24 * 60 * 60 * 1000;
 export const failedPollsBeforeNotice = 3;
 export const lastLine = error => String(error.message).trim().split('\n').at(-1);
 
-export function failureNotice(file, error, now = new Date().toISOString(), describe) {
+export function failureNotice(file, error, now = new Date().toISOString(), describe, mayTell) {
   if (!error) {
     fs.rmSync(file, { force: true });
     return null;
   }
   const { since = now, count = 0, told = false } = readJsonFile(file, {});
-  const tell = !told && count + 1 >= failedPollsBeforeNotice;
+  const tell = count + 1 >= failedPollsBeforeNotice && (mayTell ? mayTell() : !told);
   writeJsonFile(file, { since, count: count + 1, told: told || tell });
   return tell ? describe(since, lastLine(error)) : null;
 }

@@ -104,6 +104,7 @@ test('a Teams chat is read back to the last position, not just to the latest com
   ];
   const fetchImpl = async url => {
     if (String(url).includes('login.microsoftonline.com')) return Response.json({ access_token: 'x', expires_in: 3600 });
+    if (String(url).includes('/me?')) return Response.json({ id: 'u-me' });
     requested.push(String(url));
     return Response.json(pages.shift());
   };
