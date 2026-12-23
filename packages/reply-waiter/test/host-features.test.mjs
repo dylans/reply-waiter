@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { amadanActivity } from '../amadan-source.mjs';
@@ -43,7 +44,7 @@ test('GitHub polls the timeline before checks and threads, enriching each remova
   });
   const first = await poll({});
   const trace = ['pulls', 'pulls/1/reviews', 'issues/1/comments', 'pulls/1/comments', 'issues/1/timeline',
-    'event', 'pulls/1', 'commits/abc/check-runs', 'threads', 'pulls/2/reviews', 'notify', 'issues/2/reactions'];
+    'event', 'pulls/1', 'commits/abc/check-runs', 'commits/abc/status', 'threads', 'pulls/2/reviews', 'notify', 'issues/2/reactions'];
   assert.deepEqual(calls, trace);
   assert.deepEqual(first.attention[0].reasons, ['removed from the merge queue']);
   assert.deepEqual(first.updates, []);

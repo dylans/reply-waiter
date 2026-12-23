@@ -454,12 +454,14 @@ Run the matching command from the kit and follow its hook setup instructions.
 `github-watcher.mjs` checks GitHub every 5 minutes with your `gh` sign-in. No extra token. It wakes the session when:
 
 - someone reviews or comments on one of your open pull requests, summed up per person, with the head they reviewed and the review's summary line ("sam: approved, 2 inline, 1 comment at 1a2b3c4d5e ("Looks good apart from the retry.")");
-- one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
+- one of your open pull requests has a merge conflict, a failing check or a check waiting for maintainer approval. Commit statuses count as checks. The watcher links to checks awaiting approval and reports changes to the list of issues on each head.
 - an approval on one of your pull requests is dismissed, or the pull request is removed from the merge queue;
 - one of your pull requests is merged or closed without merging;
 - the checks on one of your pull requests all pass after an earlier check saw a failing or pending run, once per head;
 - the title or description of one of your pull requests changes without a new commit;
 - three GitHub checks in a row fail, once until a check succeeds, because no other notice can arrive while they do;
+- one pull request fails to load in three checks in a row, once. The others keep working, and its missed updates arrive when it loads again;
+- `gh` is missing or signed out, once until a check succeeds. The watcher stops, and tries again after the session's next turn. Any other failure, including one on the first check, is retried at the next poll;
 - with `watchReviewThreads` on, a review thread on one of your pull requests is resolved or unresolved since the last check. This reads GitHub's GraphQL `reviewThreads`, one extra `gh api graphql` call per pull request, so it is off by default;
 - a teammate opens a pull request, or pushes new commits after your last review, so the agent can review it (for example with a review skill such as `/pr-combo`). The watcher counts new commits separately from merges of the base branch. Drafts and the authors you list are skipped, and each head is reported once.
 
@@ -494,9 +496,9 @@ The watcher makes at most three extra calls per new removal. It looks for checks
 
 Several sessions often work in one repository at once. Each of your pull requests wakes the session that opened it, not whichever session happened to start the watcher:
 
-- When a session runs `gh pr create`, or a publish script that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
+- When a session runs `gh pr create`, or runs a publish script (such as `./publish.sh` or `npm run publish:docs`) that prints a pull request URL, the `post` hook records a claim: that pull request belongs to that session.
 - The watcher routes feedback, failing checks, conflicts and closures on a claimed pull request to its claimant. Teammates' pull requests to review, and your pull requests that no session has claimed, go to the session that started the watcher, as before.
-- A session that didn't start the watcher waits for its own events only, and wakes when one arrives.
+- A session that didn't start the watcher waits for its own events only, and wakes when one arrives. When the polling session wakes or ends, one waiting session takes over polling within 15 seconds. The GitLab, GlitchTip, Sentry and Granola watchers do the same.
 - `node ~/.claude/hooks/github-watcher.mjs claim owner/repo#123` hands a pull request to the session that runs it. The previous owner gets a notice when a claim moves.
 - Only your own pull requests can be claimed. A claim ends when its pull request merges or closes, or when its session has been idle for a day.
 
@@ -863,6 +865,8 @@ The first look only remembers what is already open, so an existing backlog never
 Which session: each project names a `folder`. The newest live session working in that folder or below it gets the update; with no such session it goes to the digest (`node ~/.claude/hooks/reply-waiter.mjs digest`). With a profile (see [Role presets](#role-presets)), the `opened` kind covers new and ready merge requests and new issues, `feedback` covers comments and reviews, and `attention` covers failed pipelines.
 
 See the [watcher settings](#github-and-gitlab-watcher-settings). Copy `gitlab.example.json` to `~/.config/reply-waiter/gitlab.json`. `host` defaults to `gitlab.com`. The token is `REPLY_WAITER_GITLAB_TOKEN` or `GITLAB_TOKEN`, else the Keychain item `reply-waiter-gitlab`, else the token `glab auth login` saved for that host. It needs `read_api`. Only merge requests, their notes and pipelines, and issues are read; nothing is written to GitLab.
+
+When three checks of a project in a row fail, or it has no token, the session is told once until a check succeeds. A single merge request that fails to load doesn't hold back the others.
 
 To see what the watcher would raise without waking anyone or saving its state, run `node ~/.claude/hooks/gitlab-watcher.mjs dry-run 24` (hours to look back).
 

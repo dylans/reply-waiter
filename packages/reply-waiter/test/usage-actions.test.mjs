@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { usageActions } from '../usage-actions.mjs';

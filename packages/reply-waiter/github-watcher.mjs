@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -17,10 +17,10 @@ import { errorReporter, reportUncaught } from './error-report.mjs';
 import { recordPoll } from './watcher-health.mjs';
 import {
   emptyShare, expireClaims, followPull, isEmptyShare, mergeShares, pullKey, recordToolUse,
-  routeResult, routingStore, activeBound, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
+  routeResult, routingStore, activeBound, anyCase, bindPull, holdBound, holdClaimed, splitBatched, touchSession,
   unbindPull, unreadAfterMs,
 } from './github-routing.mjs';
-import { approvalNotice, githubAdapter, login, needsApproval } from './github-adapter.mjs';
+import { approvalNotice, checkResult, githubAdapter, login } from './github-adapter.mjs';
 import { pullUrl, reviewTabNotifier } from './github-tabs.mjs';
 import { githubMessage, quietSettings, reviewStance, unchangedMerge } from './github-quiet.mjs';
 import { reviewFor, reviewRules, describeChanges } from './review-policy.mjs';
@@ -77,15 +77,16 @@ export async function watcherConfig(file, profile, reporter) {
   return config;
 }
 
-export function makeGh(config, run = execFileSync) {
-  if (proxyEnabled()) return proxyGithub(config.ghUser);
+export function makeGh(config, run) {
+  if (!run && proxyEnabled()) return proxyGithub(config.ghUser);
+  run ??= execFileSync;
   const env = { ...process.env };
   if (config.ghUser) {
     delete env.GH_TOKEN;
-    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    env.GH_TOKEN = run('gh', ['auth', 'token', '--user', config.ghUser], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   }
   const api = apiPath =>
-    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))?.flat() ?? [];
+    parsed(run('gh', ['api', '--paginate', '--slurp', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }))?.flat() ?? [];
   api.retryJob = apiPath => run('gh', ['api', '--method', 'POST', '--silent', apiPath], { env, stdio: 'ignore' });
   api.page = apiPath => parsed(run('gh', ['api', apiPath], { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }));
   api.graphql = (query, variables) =>
@@ -100,20 +101,32 @@ export function makeGh(config, run = execFileSync) {
   return api;
 }
 
-function checksTurnedGreen(runs, head, seen) {
-  const failing = runs.some(run => failingConclusions.includes(run.conclusion));
-  const pending = runs.some(run => run.conclusion == null || needsApproval(run));
-  return turnedGreen(seen, { head, failing, pending, passed: runs.length > 0 && !failing && !pending });
+function checksTurnedGreen(runs, statuses, head, seen) {
+  const none = runs.length + statuses.length === 0;
+  const { failures, pending } = checkResult(runs, statuses);
+  const failing = failures.length > 0;
+  return turnedGreen(seen, { head, failing, pending: pending && !none, passed: !failing && !pending });
 }
 
+function ownStatuses(host, sha) {
+  try {
+    return host.statuses(sha);
+  } catch (error) {
+    if (/Resource not accessible|answered 403/.test(error.message)) return [];
+    throw error;
+  }
+}
+
+const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
 function editsOnSameHead(pull, seen) {
-  const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', body: pull.body ?? '' };
+  const now = { head: pull.head?.sha ?? null, title: pull.title ?? '', bodyHash: hashOf(pull.body ?? '') };
   if (!seen || seen.head !== now.head) {
     return { changes: [], next: now };
   }
   const changes = [
     ...(seen.title !== now.title ? ['the title changed without a new commit'] : []),
-    ...(seen.body !== now.body ? ['the description changed without a new commit'] : []),
+    ...((seen.bodyHash ?? hashOf(seen.body ?? '')) !== now.bodyHash ? ['the description changed without a new commit'] : []),
   ];
   return { changes, next: now };
 }
@@ -136,6 +149,21 @@ function feedbackCursor(items, fresh, previous) {
   const ids = new Set(previous.at === at ? previous.ids : []);
   for (const item of items) if (timeOf(item) === at) ids.add(feedbackId(item));
   return { at, ids: [...ids] };
+}
+
+function readFeedback(host, number, { seen, start, me, ignore }) {
+  const feeds = { reviews: host.reviews(number), comments: host.comments(number), inline: host.reviewComments(number) };
+  const shared = typeof seen === 'string' || seen?.at ? seen : null;
+  const cursors = shared ? {} : { ...seen };
+  const fresh = [];
+  for (const [feed, items] of Object.entries(feeds)) {
+    const since = shared ?? seen?.[feed] ?? start;
+    const added = feedbackSince(items, { me, since, ignore });
+    if (added.length || typeof shared === 'string') cursors[feed] = feedbackCursor(items, added, since);
+    else if (shared) cursors[feed] = shared;
+    fresh.push(...added);
+  }
+  return { ...feeds, cursors, fresh: fresh.sort((a, b) => timeOf(a).localeCompare(timeOf(b))) };
 }
 
 const headlineLimit = 100;
@@ -189,14 +217,17 @@ export function newCommitsReason(rangeCommits, ownCommits, base) {
   return describeChanges(rangeCommits, ownCommits, base).reason;
 }
 
-const failingConclusions = ['failure', 'timed_out'];
+const failingConclusions = ['failure', 'timed_out', 'startup_failure'];
 
-export function attentionFor(detail, checkRuns) {
+export function attentionFor(detail, checkRuns, statuses = []) {
   const reasons = [];
   if (detail?.mergeable_state === 'dirty') {
     reasons.push('merge conflict with the base branch');
   }
-  const failing = [...new Set(checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name))];
+  const failing = [...new Set([
+    ...checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name),
+    ...statuses.filter(status => ['failure', 'error'].includes(status.state)).map(status => status.context),
+  ])];
   if (failing.length > 0) {
     reasons.push(`failing checks: ${failing.join(', ')}`);
   }
@@ -261,19 +292,20 @@ const readState = () => readJsonFile(stateFile(), { feedbackSeen: {}, announcedH
 
 const writeState = state => writeJsonFile(stateFile(), state);
 
-const failedPollsBeforeNotice = 3;
 
-export function pollFailureNotice(file, error, now = new Date().toISOString()) {
-  if (!error) {
-    fs.rmSync(file, { force: true });
-    return null;
-  }
-  const { since = now, count = 0, told = false } = readJsonFile(file, {});
-  const tell = !told && count + 1 >= failedPollsBeforeNotice;
-  writeJsonFile(file, { since, count: count + 1, told: told || tell });
-  return tell
-    ? `GitHub: every check since ${since} has failed (${error.message}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`
-    : null;
+export const pollFailureNotice = (file, error, now) =>
+  failureNotice(file, error, now, (since, reason) =>
+    `GitHub: every check since ${since} has failed (${reason}). Reviews, comments and check results are not reaching this session. Read them on GitHub until the watcher recovers.`);
+
+const pollReason = error => [...new Set([error.message.split('\n')[0], lastLine(error)])].join(': ');
+
+const signInFailed = error =>
+  (error.code === 'ENOENT' && error.path === 'gh') || error.status === 4 || /HTTP 401|answered 401|no oauth token/i.test(error.message);
+
+function signInNotice(file) {
+  if (readJsonFile(file, {}).signedOut) return null;
+  writeJsonFile(file, { signedOut: true });
+  return 'GitHub: the watcher stopped because gh is missing or signed out. Run gh auth login, or renew the credential the proxy uses. Reviews, comments and check results reach this session again from its next turn.';
 }
 
 export function explainReview(target, { profile = readProfile(), config = readConfig(configPath('github'), profile), gh, handled = readHandled(), now = new Date().toISOString() } = {}) {
@@ -300,7 +332,7 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now, requ
   if (login(pull) === me) return skip('own pull request');
   if (config.ignoreAuthors.includes(login(pull))) return skip('ignored author');
   if (handled[key] === pull.head.sha) return skip('already handled');
-  if (activeBound(routingStore(stateDir()).bound(), now)[key]) return skip('bound to another watcher');
+  if (activeBound(routingStore(stateDir()).bound(), now)[anyCase(key)]) return skip('bound to another watcher');
   const host = githubAdapter(gh, repo);
   const reviews = host.reviews(pull.number);
   const previous = lastReview(reviews, me);
@@ -323,7 +355,7 @@ function currentReview({ repo, pull, gh, me, handled, profile, config, now, requ
 const reportPolicyError = (reporter, key, sha, error) =>
   reporter.reportOnce(`review-policy:${key}@${sha}`, error, { service: 'github' });
 
-export async function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), reporter }) {
+export async function refreshReviews(share, { config, profile, gh, me, handled = readHandled(), now = new Date().toISOString(), reporter, keep = () => {} }) {
   const reports = [];
   const seen = new Set(share.toReview.filter(entry => !entry.queuedAt).map(entry => pullKey(entry.repo, entry.pull.number)));
   share.toReview = share.toReview.filter(entry => {
@@ -345,6 +377,7 @@ export async function refreshReviews(share, { config, profile, gh, me, handled =
       return true;
     } catch (error) {
       reports.push(reportPolicyError(reporter, key, pull.head.sha, error));
+      if (!/HTTP 404|answered 404/.test(error.message)) keep(entry);
       return false;
     }
   });
@@ -389,6 +422,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     editsSeen: { ...state.editsSeen },
     stances: {},
     unchanged: {},
+    unread: { ...state.unread },
   };
   const closed = [];
   const openNow = new Set();
@@ -397,12 +431,31 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     Date.parse(now()) - Date.parse(nextState.announcedAt[key] ?? 0) < remindAfterMs;
   const hasCiRules = config.reviewRules?.some(rule => rule.when.ci);
   const lookbackStart = hoursBefore(nextState.started, config.firstRunLookbackHours ?? 24);
+  const feedbackOn = (host, number, key) =>
+    readFeedback(host, number, { seen: nextState.feedbackSeen[key], start: lookbackStart, me, ignore: config.ignoreCommenters });
+  const savedPoint = (valueOf, key) => {
+    const values = Object.keys(nextState).filter(field => field !== 'started' && field !== 'unread').map(field => [field, valueOf(field)]);
+    const lists = [feedback, toReview, attention, updates, readinessDigest].map(list => [list, list.length]);
+    return () => {
+      for (const [list, length] of lists) list.length = length;
+      for (const [field, value] of values) {
+        if (value === undefined) delete nextState[field][key];
+        else nextState[field][key] = value;
+      }
+    };
+  };
+  const unreadable = async ({ repo, pull, key, error }) => {
+    nextState.unread[key] = (nextState.unread[key] ?? 0) + 1;
+    await reporter?.reportOnce(`poll:${key}`, error, { service: 'github' });
+    if (nextState.unread[key] === failedPollsBeforeNotice) {
+      attention.push({ repo, pull, reasons: [`could not be read in ${failedPollsBeforeNotice} checks in a row (${lastLine(error)}). Its updates are not reaching this session`] });
+    }
+  };
   for (const repo of config.repos) {
     const host = githubAdapter(gh, repo);
     const features = reviewFeatures(host, config, 'github');
     const pulls = host.openRequests();
-    for (const pull of pulls) {
-      const key = `${repo}#${pull.number}`;
+    const readPull = async (pull, key, keepSoFar) => {
       const runFeature = async (id, evidence, errorKey, options) => {
         const prior = state.reviewHolds?.[key];
         const previous = {
@@ -422,34 +475,29 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       };
       if (config.watchOwnPullRequests && login(pull) === me) {
         if (features.cancellations && !pull.draft) await runFeature('cancellations', host.reviewEvidence(pull, [], me), 'cancelled');
-        openNow.add(key);
+        keepSoFar();
         nextState.ownOpen[key] = { repo, number: pull.number, title: pull.title, ref: pull.head?.ref ?? null };
-        const since = nextState.feedbackSeen[key] ?? lookbackStart;
-        const reviews = host.reviews(pull.number);
-        const comments = host.comments(pull.number);
-        const items = [...reviews, ...host.reviewComments(pull.number), ...comments];
-        const fresh = feedbackSince(items, { me, since, ignore: config.ignoreCommenters });
-        if (fresh.length || typeof state.feedbackSeen?.[key] === 'string') {
-          nextState.feedbackSeen[key] = feedbackCursor(items, fresh, since);
-        }
+        const { reviews, comments, fresh, cursors } = feedbackOn(host, pull.number, key);
+        if (Object.keys(cursors).length) nextState.feedbackSeen[key] = cursors;
         if (fresh.length) feedback.push({ repo, pull, items: fresh });
-        const { events } = await runFeature('timeline', { since: nextState.eventsSeen[key] ?? lookbackStart, headlineOf });
+        const { events } = await runFeature('timeline', { seen: nextState.eventsSeen[key], start: lookbackStart, headlineOf });
         if (!pull.draft) {
           const detail = host.request(pull.number);
           const runs = host.checks(pull.head.sha);
+          const statuses = ownStatuses(host, pull.head.sha);
           if (features.readiness) {
             const evidence = { sha: pull.head.sha, host, pull, detail, reviews, comments, runs, events };
             const { digest, ready } = await runFeature('readiness', evidence, 'ready');
             if (digest) readinessDigest.push(digest);
             if (ready) updates.push({ repo, pull, kind: 'green', text: `ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.` });
           }
-          const reasons = attentionFor(detail, runs);
+          const reasons = attentionFor(detail, runs, statuses);
           const signature = `${pull.head.sha} ${reasons.join('; ')}`;
           if (reasons.length > 0 && nextState.attentionSeen[key] !== signature) {
             attention.push({ repo, pull, reasons });
           }
           nextState.attentionSeen[key] = reasons.length > 0 ? signature : undefined;
-          const green = checksTurnedGreen(runs, pull.head.sha, nextState.checksSeen[key]);
+          const green = checksTurnedGreen(runs, statuses, pull.head.sha, nextState.checksSeen[key]);
           nextState.checksSeen[key] = green.next;
           if (green.report) {
             updates.push({ repo, pull, kind: 'green', text: 'all checks passed after a failing or pending run' });
@@ -461,14 +509,14 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           updates.push({ repo, pull, kind: 'edited', text });
         }
         if (features.threads) await runFeature('threads', { seen: nextState.threadsSeen[key] ?? {} });
-        continue;
+        return;
       }
       const skipQueue = !config.watchReviewQueue || handled[key] === pull.head?.sha;
       const author = login(pull);
       const candidate = author && reviewCandidate(author, me, pull.draft, config.ignoreAuthors?.includes(author));
       const checkCI = features.reviewCI && candidate && !nextState.reviewCI[key]?.includes(pull.head.sha);
       const checkRuns = features.cancellations && candidate;
-      if (!checkCI && !checkRuns && skipQueue) continue;
+      if (!checkCI && !checkRuns && skipQueue) return;
       const reviews = host.reviews(pull.number);
       const lastReviewed = lastReview(reviews, me);
       const checkHold = features.holds && candidate;
@@ -480,7 +528,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         if (notice && !hold?.held) updates.push({ repo, pull, kind: 'review', text: notice });
       }
       if (checkRuns) await runFeature('cancellations', evidence, 'cancelled', { claimChecked: checkCI });
-      if (skipQueue || hold?.held) continue;
+      keepSoFar();
+      if (skipQueue || hold?.held) return;
       const released = hold?.released;
       const priorMerge = state.unchanged?.[key];
       let mergeOnly = priorMerge?.head === pull.head.sha && priorMerge.previous === lastReviewed;
@@ -493,7 +542,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (stance) nextState.stances[key] = stance.state;
       if (released) delete nextState.announcedHeads[key];
       const reason = stance?.renewed ? 'review requested again' : released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
-      if (!reason) continue;
+      if (!reason) return;
       let diff;
       if (nextState.reviewInputs) {
         const inputs = [config.reviewRules, me, pull.head.sha, pull.base?.sha, pull.user.login, pull.user.type,
@@ -503,8 +552,8 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         nextState.reviewInputs[key] = fingerprint;
         if (!released && !stance?.renewed && state.reviewInputs?.[key] === fingerprint) {
           const ignored = state.reviewActions?.[key] === 'ignore';
-          if (ignored && !hasCiRules) continue;
-          if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) continue;
+          if (ignored && !hasCiRules) return;
+          if (!ignored && state.announcedHeads?.[key] === pull.head.sha && announcedRecently(key)) return;
         }
         diff = diffCache.get(key);
         if (!diff || diff.head !== pull.head.sha || diff.base !== pull.base?.sha) {
@@ -521,7 +570,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       if (nextState.reviewActions) {
         nextState.reviewActions[key] = decision.action;
       }
-      if (decision.action === 'ignore') continue;
+      if (decision.action === 'ignore') return;
       const reminder = !stance?.renewed && nextState.announcedHeads[key] === pull.head.sha && sameAction;
       const announce = !reminder || !announcedRecently(key);
       const recent = !firstRun || isRecent(pull, now(), config.firstRunLookbackHours ?? 24);
@@ -543,7 +592,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           }
         }
         if (reminder && !isRecent(pull, now(), (config.remindWithinDays ?? 7) * 24)) {
-          continue;
+          return;
         }
         nextState.announcedHeads[key] = pull.head.sha;
         nextState.announcedAt[key] = now();
@@ -561,23 +610,53 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
           });
         }
       }
+    };
+    for (const pull of pulls) {
+      const key = `${repo}#${pull.number}`;
+      openNow.add(key);
+      let undo = savedPoint(field => state[field]?.[key], key);
+      const keepSoFar = () => {
+        undo = savedPoint(field => (['stances', 'unchanged', 'reviewInputs'].includes(field) ? state[field] : nextState[field])?.[key], key);
+      };
+      try {
+        await readPull(pull, key, keepSoFar);
+        delete nextState.unread[key];
+      } catch (error) {
+        undo();
+        await unreadable({ repo, pull, key, error });
+      }
     }
   }
   for (const [key, own] of Object.entries(state.ownOpen ?? {})) {
     if (openNow.has(key) || !config.repos.includes(own.repo)) {
       continue;
     }
+    const pull = { number: own.number, title: own.title, head: { ref: own.ref ?? null } };
+    let detail;
+    try {
+      const host = githubAdapter(gh, own.repo);
+      detail = host.request(own.number);
+      if (detail?.state === 'closed') {
+        const { fresh, cursors } = feedbackOn(host, own.number, key);
+        if (Object.keys(cursors).length) nextState.feedbackSeen[key] = cursors;
+        if (fresh.length) feedback.push({ repo: own.repo, pull: { ...pull, head: { ...pull.head, sha: detail.head?.sha } }, items: fresh });
+      }
+    } catch (error) {
+      await unreadable({ repo: own.repo, pull, key, error });
+      if (nextState.unread[key] < failedPollsBeforeNotice) continue;
+    }
+    delete nextState.unread[key];
     delete nextState.ownOpen[key];
     if (nextState.readiness) delete nextState.readiness[key];
-    const detail = githubAdapter(gh, own.repo).request(own.number);
     if (detail?.state === 'closed') {
       closed.push({
         repo: own.repo,
-        pull: { number: own.number, title: own.title, head: { ref: own.ref ?? null } },
+        pull,
         merged: Boolean(detail.merged_at),
       });
     }
   }
+  forgetClosed(nextState, { repos: config.repos, open: openNow, now: now() });
   if (config.quiet) {
     const observed = Date.parse(now());
     for (const entry of [...feedback, ...toReview, ...attention, ...updates]) {
@@ -586,6 +665,23 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     }
   }
   return { feedback, toReview, attention, closed, updates, state: nextState, ...(readinessDigest.length ? { readinessDigest } : {}), ...(holds.size ? { holds: [...holds.values()] } : {}) };
+}
+
+const cursorFields = ['feedbackSeen', 'eventsSeen'];
+const keepCursorsHours = 90 * 24;
+
+const cursorAt = cursor =>
+  typeof cursor === 'string' ? cursor : cursor?.at ?? Object.values(cursor ?? {}).map(feed => feed?.at ?? '').sort().at(-1) ?? '';
+
+function forgetClosed(state, { repos, open, now }) {
+  const oldest = hoursBefore(now, keepCursorsHours);
+  for (const [field, entries] of Object.entries(state)) {
+    if (field === 'started' || field === 'ownOpen') continue;
+    for (const [key, value] of Object.entries(entries)) {
+      const closed = repos.includes(key.split('#')[0]) && !open.has(key) && !state.ownOpen[key];
+      if (closed && (!cursorFields.includes(field) || cursorAt(value) < oldest)) delete entries[key];
+    }
+  }
 }
 
 const isRecent = (pull, nowIso, hours) =>
@@ -756,7 +852,7 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     [...held].map(([key, count]) => ({
       kind: 'bound',
       key,
-      summary: `${count} ${count === 1 ? 'event' : 'events'} held while bound until ${bound[key]}`,
+      summary: `${count} ${count === 1 ? 'event' : 'events'} held while bound until ${bound[anyCase(key)]}`,
     })),
     now,
   );
@@ -791,18 +887,6 @@ export function deliver({ result, store, session, scope, now, waitMs = unreadAft
     store.takeUnread({ except: session, now, sessions, waitMs }),
     store.takeDueBatch(session, { now, waitMs }),
   );
-}
-
-export async function waitForOwn({ store, session, giveUpAt, pause = pauseFor, everyMs = 15000, clock = Date.now }) {
-  while (clock() < giveUpAt) {
-    const share = store.takePending(session);
-    if (share) {
-      return share;
-    }
-    if (schedulePoll(everyMs)) return null;
-    await pause(everyMs);
-  }
-  return null;
 }
 
 export function verifyClaim(gh, me, repo, number) {
@@ -947,7 +1031,8 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   );
   const messageFor = async (share, gh, me) => {
     if (share.toReview.some(entry => entry.decision && entry.queuedAt)) {
-      await refreshReviews(share, { config: found, profile, gh, me, reporter });
+      const keep = entry => store[entry.decision.action === 'queue' ? 'addBatch' : 'addPending'](session, { toReview: [entry] });
+      await refreshReviews(share, { config: found, profile, gh, me, reporter, keep });
     }
     const wake = alertMessage(share, { config, store, session });
     const hint = profile && wake ? muteLine(share) : null;
@@ -960,60 +1045,48 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
   fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
-  if (!claimLock(lock)) {
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  let polling = claimLock(lock);
+  if (!polling) {
     const pending = await messageFor(takeWaiting());
     if (pending) wakeWatcher(pending);
-    const own = path.join(stateDir(), `github-session-${repoKey(session)}.lock`);
-    if (!claimLock(own)) {
-      process.exit(0);
-    }
-    try {
-      const giveUpAt = Date.now() + giveUpAfterMs;
-      while (Date.now() < giveUpAt) {
-        const share = await waitForOwn({ store, session, giveUpAt });
-        if (!share) break;
-        const message = await messageFor(share);
-        if (message) {
-          releaseLock(own);
-          wakeWatcher(message);
-        }
-      }
-    } finally {
-      releaseLock(own);
-    }
-    process.exit(0);
+    polling = await waitForPending('github', session, { lock, giveUpAt, take: () => store.takePending(session), message: share => messageFor(share) });
   }
+  if (!polling) process.exit(0);
   try {
     const diffCache = new Map();
     const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
-    const giveUpAt = Date.now() + giveUpAfterMs;
     let gh, me;
     let initial = true;
     while (Date.now() < giveUpAt) {
       let result, failure;
+      let signedOut = false;
       try {
         gh ??= makeGh(config);
         me ??= gh('user')[0]?.login;
-        if (me) result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
+        if (!me) throw new Error('GitHub did not say who is signed in');
+        result = await check({ config, gh, me, state: readState(), handled: readHandled(), notifyReview, reporter, diffCache });
       } catch (error) {
         failure = error;
+        signedOut = !me && signInFailed(error);
         await reporter.reportOnce(`check:${error.message}`, error, { service: 'github' });
       }
-      recordPoll('github', failure ?? (result ? undefined : new Error('GitHub named no signed-in user')), { target: slug ?? 'all' });
+      recordPoll('github', failure && pollReason(failure), { target: slug ?? 'all' });
       let waiting = initial && config.quiet.digest ? takeWaiting() : emptyShare();
       initial = false;
       if (result) {
         const own = deliver({ result, store, session, scope: config.scope, now: new Date().toISOString(), profile });
         waiting = mergeShares(waiting, own);
       }
-      const notice = pollFailureNotice(path.join(stateDir(), `${stateName}-failing.json`), failure);
+      const failing = path.join(stateDir(), `${stateName}-failing.json`);
+      const notice = signedOut ? signInNotice(failing) : pollFailureNotice(failing, failure);
       const message = [notice, await messageFor(waiting, gh, me)].filter(Boolean).join('\n');
       if (result) writeState(result.state);
       if (message) {
         releaseLock(lock);
         wakeWatcher(message);
       }
-      if (!me) break;
+      if (signedOut) break;
       if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }

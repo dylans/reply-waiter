@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -59,6 +60,160 @@ test('checks that turn green after a failing or pending run are reported once pe
   assert.deepEqual([kinds(red), kinds(green), kinds(again), kinds(newHead), kinds(pending), kinds(passed)], [[], ['green #1'], [], [], [], ['green #1']]);
 });
 
+const checked = async (steps, minute = 1) => {
+  let state = start;
+  const results = [];
+  for (const [index, { conclusion, statuses = [] }] of steps.entries()) {
+    const routes = {
+      'repos/acme/app/pulls?': [pull(1, 'h1')],
+      'repos/acme/app/pulls/1': [{}],
+      'repos/acme/app/commits/h1/status': [{ statuses: statuses.map(([context, state]) => ({ context, state })) }],
+      ...runs('h1', conclusion),
+    };
+    const result = await poll(routes, state, minute + index);
+    state = JSON.parse(JSON.stringify(result.state));
+    results.push({ green: kinds(result).length > 0, reasons: result.attention.flatMap(({ reasons }) => reasons) });
+  }
+  return results;
+};
+
+test('a pending check that ends cancelled, stale or as a startup failure is not reported as passed', async () => {
+  for (const conclusion of ['cancelled', 'stale', 'startup_failure', 'something_new']) {
+    const [, ended, rerun] = await checked([{ conclusion: null }, { conclusion }, { conclusion: 'success' }]);
+    assert.equal(ended.green, false, conclusion);
+    assert.equal(rerun.green, true, conclusion);
+  }
+  for (const conclusion of ['neutral', 'skipped']) {
+    const [, ended] = await checked([{ conclusion: null }, { conclusion }]);
+    assert.equal(ended.green, true, conclusion);
+  }
+  const [, startup] = await checked([{ conclusion: null }, { conclusion: 'startup_failure' }]);
+  assert.deepEqual(startup.reasons, ['failing checks: job0']);
+});
+
+const actions = { id: 1 };
+const superseded = [
+  ['cancelled, then a newer success', [['Unit', 'cancelled', 10, actions], ['Unit', 'success', 11, actions]], true],
+  ['stale, then a newer success', [['Unit', 'stale', 10, actions], ['Unit', 'success', 11, actions]], true],
+  ['cancelled twice, then a newer success', [['Unit', 'success', 12, actions], ['Unit', 'cancelled', 10, actions], ['Unit', 'cancelled', 11, actions]], true],
+  ['cancelled with nothing newer', [['Unit', 'cancelled', 10, actions]], false],
+  ['cancelled after a success', [['Unit', 'success', 10, actions], ['Unit', 'cancelled', 11, actions]], false],
+  ['cancelled, then a newer failure', [['Unit', 'cancelled', 10, actions], ['Unit', 'failure', 11, actions]], false],
+  ['cancelled, then a newer pending run', [['Unit', 'cancelled', 10, actions], ['Unit', null, 11, actions]], false],
+  ['cancelled, then a success from another app', [['Unit', 'cancelled', 10, actions], ['Unit', 'success', 11, { id: 2 }]], false],
+  ['cancelled, then a success of another matrix entry', [['Unit (20)', 'cancelled', 10, actions], ['Unit (22)', 'success', 11, actions]], false],
+  ['cancelled, then a success, with no app named', [['Unit', 'cancelled', 10, null], ['Unit', 'success', 11, null]], false],
+  ['failed, then a newer success', [['Unit', 'failure', 10, actions], ['Unit', 'success', 11, actions]], false],
+  ['failed, then a success from another app', [['Unit', 'failure', 10, actions], ['Unit', 'success', 11, { id: 2 }]], false],
+];
+
+for (const [what, entries, passes] of superseded) {
+  test(`all checks passed: ${what} ${passes ? 'counts' : 'does not count'}`, async () => {
+    const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1': [{}], ...runs('h1', null) };
+    const pending = await poll(routes, start, 1);
+    routes['repos/acme/app/commits/h1/check-runs'] = [{ check_runs: entries.map(([name, conclusion, id, app]) => ({ name, conclusion, id, app })) }];
+    assert.deepEqual(kinds(await poll(routes, pending.state, 2)), passes ? ['green #1'] : []);
+  });
+}
+
+test('commit statuses count toward failing and passing checks on your own pull requests', async () => {
+  const [pending, red, still, green] = await checked([
+    { conclusion: 'success', statuses: [['build', 'pending']] },
+    { conclusion: 'success', statuses: [['build', 'failure'], ['deploy', 'error']] },
+    { conclusion: 'success', statuses: [['build', 'failure'], ['deploy', 'success']] },
+    { conclusion: 'success', statuses: [['build', 'success'], ['deploy', 'success']] },
+  ]);
+  assert.deepEqual([pending, red, still, green], [
+    { green: false, reasons: [] },
+    { green: false, reasons: ['failing checks: build, deploy'] },
+    { green: false, reasons: ['failing checks: build'] },
+    { green: true, reasons: [] },
+  ]);
+});
+
+test('a token that cannot read commit statuses still gets check results', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1': [{}], ...runs('h1', 'failure') };
+  const gh = fakeGh(routes);
+  const refused = url => {
+    if (url.includes('/status?')) throw new Error('gh: Resource not accessible by personal access token (HTTP 403)');
+    return gh(url);
+  };
+  const result = await check({ config, gh: refused, me: 'me', state: start, now: () => '2026-12-08T10:01:00Z' });
+  assert.deepEqual(result.attention.flatMap(({ reasons }) => reasons), ['failing checks: job0']);
+});
+
+test('one pull request that cannot be read leaves the others alone, keeps its place and is reported once', async () => {
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'h1'), pull(2, 'h2'), teammate],
+    'repos/acme/app/issues/1/comments': [comment], 'repos/acme/app/issues/2/comments': [{ ...comment, id: 2 }],
+    ...runs('h1', 'success'), ...runs('h2', 'success'),
+  };
+  const gh = fakeGh(routes);
+  let broken = ['commits/h1/check-runs', 'pulls/3/reviews'];
+  const reported = [];
+  const read = (state, minute) => check({
+    config, me: 'me', state: JSON.parse(JSON.stringify(state)), now: () => `2026-12-08T10:0${minute}:00Z`,
+    reporter: { reportOnce: key => reported.push(key) },
+    gh: url => {
+      if (broken.some(part => url.includes(part))) throw new Error('Command failed: gh api\ngh: Bad gateway (HTTP 502)\n');
+      return gh(url);
+    },
+  });
+  const seen = result => [...result.feedback, ...result.toReview].map(({ pull: { number } }) => number);
+  const first = await read(start, 1);
+  assert.deepEqual(seen(first), [2]);
+  assert.deepEqual(reported, ['poll:acme/app#1', 'poll:acme/app#3']);
+  assert.equal(first.state.feedbackSeen['acme/app#1'], undefined);
+  const second = await read(first.state, 2);
+  assert.deepEqual([seen(second), second.attention], [[], []]);
+  const third = await read(second.state, 3);
+  assert.deepEqual(third.attention.map(({ pull: { number }, reasons }) => [number, reasons[0]]), [1, 3].map(number =>
+    [number, 'could not be read in 3 checks in a row (gh: Bad gateway (HTTP 502)). Its updates are not reaching this session']));
+  assert.deepEqual((await read(third.state, 4)).attention, []);
+  broken = [];
+  const recovered = await read(third.state, 5);
+  assert.deepEqual(seen(recovered), [1, 3]);
+  assert.deepEqual(recovered.state.unread, {});
+});
+
+test('feedback posted just before a merge arrives with the merge notice, once', async () => {
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], ...runs('h1', 'success') };
+  const open = await poll(routes, start, 1);
+  const approval = { id: 3, user: { login: 'sam' }, state: 'APPROVED', body: 'Fix the leak in a follow-up', submitted_at: '2026-12-08T10:01:30Z' };
+  Object.assign(routes, {
+    'repos/acme/app/pulls?': [],
+    'repos/acme/app/pulls/1/reviews': [approval],
+    'repos/acme/app/pulls/1/comments': [],
+    'repos/acme/app/pulls/1': [{ state: 'closed', merged_at: '2026-12-08T10:01:40Z', head: { sha: 'h1' } }],
+  });
+  const merged = await poll(routes, JSON.parse(JSON.stringify(open.state)), 2);
+  assert.deepEqual(merged.feedback.flatMap(({ items }) => items), [approval]);
+  assert.match(wakeMessage(merged), /merged[\s\S]*sam: approved \("Fix the leak in a follow-up"\)/);
+  const later = await poll(routes, merged.state, 3);
+  assert.deepEqual([later.feedback, later.closed], [[], []]);
+});
+
+test('a closed pull request that cannot be read does not stop the others', async () => {
+  const state = { ...start, ownOpen: Object.fromEntries([1, 2].map(number => [`acme/app#${number}`, { repo: 'acme/app', number, title: `PR ${number}`, ref: null }])) };
+  const gh = fakeGh({ 'repos/acme/app/pulls/2': [{ state: 'closed', merged_at: '2026-12-08T10:00:00Z' }] });
+  const read = previous => check({
+    config, me: 'me', state: previous, now: () => '2026-12-08T10:01:00Z',
+    gh: url => {
+      if (url.endsWith('/pulls/1')) throw new Error('HTTP 404');
+      return gh(url);
+    },
+  });
+  let result = await read(state);
+  assert.deepEqual(result.closed.map(({ pull: { number } }) => number), [2]);
+  assert.deepEqual(Object.keys(result.state.ownOpen), ['acme/app#1']);
+  result = await read(result.state);
+  result = await read(result.state);
+  assert.deepEqual(result.attention.map(({ pull: { number } }) => number), [1]);
+  assert.deepEqual([result.state.ownOpen, result.state.unread], [{}, {}]);
+});
+
 test('a title or description changed on the same head is reported, and a new commit is not', async () => {
   const routes = { 'repos/acme/app/pulls?': [pull(2, 'h1')], 'repos/acme/app/pulls/2': [{}], ...runs('h1', 'success') };
   const first = await poll(routes, start, 1);
@@ -74,6 +229,80 @@ test('a title or description changed on the same head is reported, and a new com
   assert.deepEqual(retitled.updates.map(({ text }) => text), ['the title changed without a new commit']);
   assert.deepEqual(rewritten.updates.map(({ text }) => text), ['the description changed without a new commit']);
   assert.deepEqual(kinds(pushed), []);
+});
+
+test('saved state keeps a hash of the description, and still compares a description saved in full', async () => {
+  const described = body => ({ 'repos/acme/app/pulls?': [pull(2, 'h1', { body })], ...runs('h1', 'success') });
+  const saved = { ...start, editsSeen: { 'acme/app#2': { head: 'h1', title: 'PR 2', body: 'Long text' } } };
+  const same = await poll(described('Long text'), saved, 1);
+  assert.deepEqual(same.updates, []);
+  assert.doesNotMatch(JSON.stringify(same.state), /Long text/);
+  const text = result => result.updates.map(update => update.text);
+  assert.deepEqual(text(await poll(described('New text'), saved, 1)), ['the description changed without a new commit']);
+  assert.deepEqual(text(await poll(described('New text'), same.state, 2)), ['the description changed without a new commit']);
+});
+
+test('state for closed pull requests is dropped, while cursors stay for a reopened one', async () => {
+  const key = 'acme/app#1';
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1'), teammate], 'repos/acme/app/issues/1/comments': [comment], ...runs('h1', 'failure') };
+  const open = await poll(routes, { ...start, announcedHeads: { 'other/app#9': 'x9' } }, 1);
+  Object.assign(routes, { 'repos/acme/app/pulls?': [], 'repos/acme/app/pulls/1': [{ state: 'closed', head: { sha: 'h1' } }] });
+  const closed = await poll(routes, JSON.parse(JSON.stringify(open.state)), 2);
+  const holding = name => Object.entries(closed.state).filter(([, entries]) => entries?.[name]).map(([field]) => field);
+  assert.deepEqual([holding(key), holding('acme/app#3'), holding('other/app#9')], [['feedbackSeen'], [], ['announcedHeads']]);
+  routes['repos/acme/app/pulls?'] = [pull(1, 'h1')];
+  assert.deepEqual((await poll(routes, closed.state, 3)).feedback, []);
+  routes['repos/acme/app/pulls?'] = [];
+  const later = await check({ config, gh: fakeGh(routes), me: 'me', state: closed.state, now: () => '2027-03-20T10:00:00Z' });
+  assert.deepEqual(later.state.feedbackSeen, {});
+});
+
+test('a minimal config reads state saved by an older version, or with empty and scalar fields, on every poll', async () => {
+  const minimal = { repos: ['acme/app'], ignoreAuthors: [], ignoreCommenters: [], watchOwnPullRequests: true, watchReviewQueue: true };
+  const fields = ['feedbackSeen', 'announcedHeads', 'announcedAt', 'reviewActions', 'reviewInputs', 'attentionSeen', 'eventsSeen', 'ownOpen',
+    'checksSeen', 'cancellations', 'ciClaims', 'reviewCI', 'waitingCI', 'reviewHolds', 'readiness', 'threadsSeen', 'editsSeen', 'stances', 'unchanged', 'unread'];
+  const filled = value => ({ started: start.started, ...Object.fromEntries(fields.map(field => [field, value])) });
+  const at = '2026-12-08T09:30:00Z';
+  const older = {
+    ...start, feedbackSeen: { 'acme/app#1': at, 'acme/app#8': at, 'acme/app#9': null }, eventsSeen: { 'acme/app#1': at, 'acme/app#8': null },
+    announcedHeads: { 'acme/app#3': 't0' }, attentionSeen: { 'acme/app#1': null },
+    ownOpen: { 'acme/app#8': { repo: 'acme/app', number: 8, title: 'PR 8' } },
+    editsSeen: { 'acme/app#1': { head: 'h1', title: 'PR 1', body: 'What it does' } },
+  };
+  const everything = { reviewRules: [{ name: 'all', when: { authors: ['sam'] }, action: 'review' }], watchReviewCI: true, flagCancelledRuns: true, watchReviewThreads: false };
+  const teammate = pull(3, 't1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const comment = { user: { login: 'sam' }, id: 1, body: 'Look', created_at: '2026-12-08T10:00:30Z' };
+  const routes = {
+    'repos/acme/app/pulls?': [pull(1, 'h1'), pull(2, 'h2'), teammate], 'repos/acme/app/issues/1/comments': [comment],
+    'repos/acme/app/pulls/8': [{ state: 'closed', head: { sha: 'h8' } }], ...runs('h1', 'success'), ...runs('h2', 'success'),
+  };
+  const gh = url => {
+    if (url.includes('commits/h2/check-runs')) throw new Error('HTTP 502');
+    return fakeGh(routes)(url);
+  };
+  const states = [{}, start, older, filled(null), filled(0), filled('old'), filled(true), filled([])];
+  for (const settings of [minimal, { ...minimal, ...everything }]) {
+    for (const saved of states) {
+      const read = (state, minute) => check({ config: settings, gh, me: 'me', state: JSON.parse(JSON.stringify(state)), now: () => `2026-12-08T10:0${minute}:00Z` });
+      const first = await read(saved, 1);
+      assert.deepEqual(first.feedback.map(({ pull: { number } }) => number), [1], JSON.stringify(saved));
+      assert.deepEqual([first.state.unread['acme/app#1'], first.state.unread['acme/app#2'], first.state.unread['acme/app#3']], [undefined, 1, undefined]);
+      const second = await read(first.state, 2);
+      assert.deepEqual([second.feedback, second.state.unread['acme/app#2']], [[], 2]);
+      const fieldsKept = Object.entries(second.state).filter(([field]) => field !== 'started');
+      assert.ok(fieldsKept.every(([, entries]) => entries && typeof entries === 'object'), JSON.stringify(second.state));
+    }
+  }
+});
+
+test('a review you have not submitted does not count as your review of that head', async () => {
+  const teammate = pull(3, 's1', { user: { login: 'sam' }, updated_at: '2026-12-08T10:00:00Z' });
+  const routes = { 'repos/acme/app/pulls?': [teammate], 'repos/acme/app/pulls/3/reviews': [{ user: { login: 'me' }, state: 'PENDING', commit_id: 's1' }] };
+  assert.deepEqual((await poll(routes, start, 1)).toReview.map(({ reason }) => reason), ['new']);
+  routes['repos/acme/app/pulls/3/reviews'][0].state = 'COMMENTED';
+  assert.deepEqual((await poll(routes, start, 1)).toReview, []);
 });
 
 test('review threads are read only when watchReviewThreads is on, and report a resolve or unresolve since the last poll', async () => {
@@ -309,7 +538,49 @@ test('same-second feedback survives restart, missing items, and overlapping comm
   comments.push(newer);
   const advanced = await poll(routes, review.state, 5);
   assert.deepEqual(advanced.feedback[0].items, [newer]);
-  assert.equal(advanced.state.feedbackSeen['acme/app#1'].ids.length, 1);
+  assert.equal(advanced.state.feedbackSeen['acme/app#1'].comments.ids.length, 1);
+});
+
+test('a review that lands after reviews are read but before a newer inline comment is still reported', async () => {
+  const inline = { id: 5, path: 'a.ts', user: { login: 'sam' }, created_at: '2026-12-08T10:00:30Z', body: 'Here' };
+  const late = { id: 6, user: { login: 'ana' }, state: 'CHANGES_REQUESTED', submitted_at: '2026-12-08T10:00:20Z' };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/pulls/1/comments': [inline], 'repos/acme/app/pulls/1/reviews': [] };
+  const first = await poll(routes, start, 1);
+  assert.deepEqual(first.feedback[0].items, [inline]);
+  routes['repos/acme/app/pulls/1/reviews'] = [late];
+  const second = await poll(routes, JSON.parse(JSON.stringify(first.state)), 2);
+  assert.deepEqual(second.feedback.flatMap(({ items }) => items), [late]);
+  assert.deepEqual((await poll(routes, second.state, 3)).feedback, []);
+});
+
+test('a saved cursor shared by every kind of feedback still applies to each kind', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const old = { id: 5, user: { login: 'sam' }, created_at: at, body: 'Seen' };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/issues/1/comments': [old] };
+  const saved = { ...start, feedbackSeen: { 'acme/app#1': { at, ids: ['comment:5'] } } };
+  const first = await poll(routes, saved, 1);
+  assert.deepEqual(first.feedback, []);
+  const review = { id: 6, user: { login: 'ana' }, state: 'APPROVED', submitted_at: at };
+  routes['repos/acme/app/pulls/1/reviews'] = [review];
+  assert.deepEqual((await poll(routes, first.state, 2)).feedback.flatMap(({ items }) => items), [review]);
+});
+
+test('timeline events that share a second are each reported once, also from a saved timestamp', async () => {
+  const at = '2026-12-08T10:00:00Z';
+  const dismissed = { node_id: 'one', event: 'review_dismissed', created_at: at, dismissed_review: { state: 'APPROVED' } };
+  const removed = { node_id: 'two', event: 'removed_from_merge_queue', created_at: at };
+  const routes = { 'repos/acme/app/pulls?': [pull(1, 'h1')], 'repos/acme/app/issues/1/timeline': [dismissed] };
+  const reasons = result => result.attention.flatMap(entry => entry.reasons);
+  const first = await poll(routes, start, 1);
+  assert.deepEqual(reasons(first), ['an approval was dismissed']);
+  const legacy = await poll(routes, { ...start, eventsSeen: { 'acme/app#1': at } }, 1);
+  assert.deepEqual(reasons(legacy), []);
+  routes['repos/acme/app/issues/1/timeline'] = [dismissed, removed];
+  for (const { state } of [first, legacy]) {
+    const next = await poll(routes, JSON.parse(JSON.stringify(state)), 2);
+    assert.deepEqual(reasons(next), ['removed from the merge queue']);
+    assert.deepEqual(reasons(await poll(routes, next.state, 3)), []);
+  }
 });
 
 test('a legacy timestamp silently baselines existing feedback and admits later ids in that second', async () => {

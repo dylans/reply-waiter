@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -136,7 +137,7 @@ const lists = [
   base + '/merge_requests?state=opened&per_page=100&order_by=updated_at&sort=desc&updated_after=2026-12-14T11%3A58%3A00.000Z',
   base + '/issues?state=opened&per_page=100&order_by=created_at&sort=desc&created_after=2026-12-14T11%3A58%3A00.000Z',
 ];
-const notes = requestUrl + '/notes?sort=asc&order_by=created_at&per_page=100';
+const notes = requestUrl + '/notes?sort=desc&order_by=created_at&per_page=100';
 const pipelines = requestUrl + '/pipelines?per_page=100&page=1';
 const jobs = base + '/pipelines/1/jobs?per_page=100&page=1';
 
@@ -240,7 +241,7 @@ test('GitHub readiness follows the GraphQL cursor and records a missing approval
   const result = await poll({});
   const variables = { owner: 'example', name: 'app', number: 1 };
   assert.deepEqual(pages, [variables, { ...variables, after: 'page-two' }]);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
   assert.deepEqual(result.updates, []);
   deliver({ result, store: routingStore(dir), session: 'starter', scope: true, now });
   assert.deepEqual(digestLines(dir, { now }), ['2026-12-14 readiness: example/app#1 (needs: team approval)']);

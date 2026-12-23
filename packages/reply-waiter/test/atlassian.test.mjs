@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';

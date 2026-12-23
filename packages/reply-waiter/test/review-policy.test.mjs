@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -149,6 +150,24 @@ test('queued decisions expire when labels or the head change before delivery', a
   pull.labels = [];
   pull.head.sha = 'next';
   assert.equal((await current()).toReview.length, 0);
+});
+
+test('a queued review that cannot be checked is kept, and one whose pull request is gone is dropped', async () => {
+  const { config, gh, poll, send, store } = fixture([rule({}, 'queue')]);
+  send(await poll());
+  const [entry] = store.takeBatch('s').toReview;
+  const refresh = async message => {
+    const kept = [];
+    const broken = url => {
+      if (message) throw new Error(message);
+      return gh(url);
+    };
+    const share = await refreshReviews({ toReview: [structuredClone(entry)] }, { gh: broken, config, me: 'reader', handled: {}, now, reporter: recordingReporter([]), keep: item => kept.push(item) });
+    return { shown: share.toReview.length, kept };
+  };
+  assert.deepEqual(await refresh('gh: Bad gateway (HTTP 502)'), { shown: 0, kept: [entry] });
+  assert.deepEqual(await refresh('gh: Not Found (HTTP 404)'), { shown: 0, kept: [] });
+  assert.deepEqual(await refresh(), { shown: 1, kept: [] });
 });
 
 test('incomplete file data reports the affected head and preserves both reviews', async () => {

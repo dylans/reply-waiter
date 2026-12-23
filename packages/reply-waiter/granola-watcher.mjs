@@ -235,12 +235,12 @@ if (isMainModule(import.meta.url)) {
     wakeWatcher(wakeWithHint(held, profile));
   }
   const lock = path.join(stateDir(), 'granola-watcher.lock');
-  if (!claimLock(lock)) {
-    await waitForPending('granola', session, store.pending, share => wakeWithHint(share.notes, profile));
-    process.exit(0);
-  }
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  const polling = claimLock(lock) || await waitForPending('granola', session, {
+    lock, giveUpAt, take: () => store.pending.take('pending', session), message: share => wakeWithHint(share.notes, profile),
+  });
+  if (!polling) process.exit(0);
   try {
-    const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const result = await check({ config, key, state: readState() }).catch(error => {
         recordPoll('granola', error);

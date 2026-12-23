@@ -1,11 +1,12 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { check, deliver, verifyClaim, waitForOwn, wakeMessage } from '../github-watcher.mjs';
-import { applyClaim, movedNotice, pullsIn, recordToolUse, routingStore, toolActions, touchSession } from '../github-routing.mjs';
+import { check, deliver, verifyClaim, wakeMessage } from '../github-watcher.mjs';
+import { applyClaim, bindPull, movedNotice, pullsIn, recordToolUse, routingStore, toolActions, touchSession, unbindPull } from '../github-routing.mjs';
 
 const config = { repos: ['acme/app'], ignoreAuthors: [], ignoreCommenters: [], watchOwnPullRequests: true, watchReviewQueue: true };
 
@@ -229,19 +230,39 @@ test('teammate pull requests to review always go to the starting session', async
   assert.equal(store.takePending('c'), null);
 });
 
-test('a session waiter wakes on its own pending events and gives up at its deadline', async () => {
+test('claims, comments and bound pull requests match the configured repository in any letter case', () => {
   const store = fresh();
-  let time = 0;
-  const pause = async ms => {
-    time += ms;
-    if (time === 30000) {
-      store.addPending('b', { feedback: [{ repo: 'acme/app', pull: pull(2, 'me', 'h2', 'feat-b'), items: [review('ana', 'x')] }] });
-    }
+  const at = '2026-12-08T10:00:00Z';
+  store.saveSessions(touchSession(touchSession({}, 'a', { at }), 'b', { at, commented: ['Acme/App#2'] }));
+  fs.writeFileSync(store.claimsFile, JSON.stringify({
+    'Acme/App#1': { session: 'b', branch: 'feat-b', at },
+    'acme/app#1': { session: 'a', branch: 'feat-a', at: '2026-12-08T09:00:00Z' },
+  }));
+  const entry = number => ({ repo: 'acme/App', pull: pull(number, 'me', `h${number}`, 'other'), items: [] });
+  const send = (fields, now = at) => {
+    deliver({ result: { feedback: [], toReview: [], attention: [], closed: [], ...fields }, store, session: 'a', scope: true, now });
+    return store.takePending('b');
   };
-  const share = await waitForOwn({ store, session: 'b', giveUpAt: 100000, pause, everyMs: 15000, clock: () => time });
-  assert.deepEqual(numbers(share.feedback), [2]);
-  const none = await waitForOwn({ store, session: 'b', giveUpAt: time + 20000, pause, everyMs: 15000, clock: () => time });
-  assert.equal(none, null);
+  assert.deepEqual(numbers(send({ feedback: [entry(1), entry(2)] }).feedback), [1, 2]);
+  recordToolUse({ session_id: 'b', tool_input: { command: 'gh pr create' }, tool_response: { stdout: 'https://github.com/ACME/app/pull/3' } }, deps(store, at));
+  assert.deepEqual(numbers(send({ feedback: [entry(3)] }).feedback), [3]);
+  bindPull(store, 'ACME/app#3', '2026-12-08T11:00:00Z');
+  assert.equal(send({ feedback: [entry(3)] }), null);
+  unbindPull(store, 'acme/APP#3');
+  assert.deepEqual(numbers(send({ feedback: [entry(3)] }).feedback), [3]);
+  send({ closed: [entry(1), entry(3)] });
+  assert.deepEqual(store.claims(), {});
+});
+
+test('only a publish script being run claims the pull requests it prints', () => {
+  const actions = command => toolActions({ tool_input: { command }, tool_response: { stdout: 'https://github.com/acme/app/pull/3' } }).map(({ kind }) => kind);
+  for (const command of [
+    'node scripts/publish.mjs', 'cd /work && ./publish.sh --draft', 'npm run publish:docs', 'yarn docs:publish',
+    'DRAFT=1 bash "tools/publish-pr.sh"', 'make publish', '/opt/bin/publish-pr',
+  ]) assert.deepEqual(actions(command), ['claim'], command);
+  for (const command of [
+    'cat docs/publish.md', 'gh pr list --search publish', 'grep -rn publish .', 'git log --grep=publish', 'node build.mjs publish.md', 'ls publish',
+  ]) assert.deepEqual(actions(command), [], command);
 });
 
 const noEvents = () => ({ feedback: [], toReview: [], attention: [], closed: [] });

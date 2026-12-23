@@ -97,16 +97,28 @@ export function approvalNotice(checks) {
   if (waiting.length) return `waiting for maintainer approval: ${waiting.join(', ')}`;
 }
 
+const passedConclusions = ['success', 'neutral', 'skipped'];
+
+const replacedBy = run => other =>
+  other.name === run.name && run.app?.id !== undefined && other.app?.id === run.app.id && other.id > run.id;
+
+export function checkResult(allRuns, statuses) {
+  const runs = allRuns.filter(run => !['cancelled', 'stale'].includes(run.conclusion) || !allRuns.some(replacedBy(run)));
+  const waiting = run => !run.conclusion || needsApproval(run) || (run.status && run.status !== 'completed');
+  const failures = [
+    ...runs.filter(run => !waiting(run) && !passedConclusions.includes(run.conclusion)).map(run => run.name),
+    ...statuses.filter(status => !['success', 'pending'].includes(status.state)).map(status => status.context),
+  ];
+  const pending = runs.length + statuses.length === 0 || runs.some(waiting) || statuses.some(status => status.state === 'pending');
+  return { failures, pending };
+}
+
 function reviewChecks(host, sha) {
   const runs = host.checks(sha);
   const approval = approvalNotice(runs);
   if (approval) return { pending: true, approval };
-  const statuses = host.statuses(sha);
-  if ((!runs.length && !statuses.length) || runs.some(run => run.status !== 'completed' || !run.conclusion) ||
-      statuses.some(status => status.state === 'pending')) return { pending: true };
-  const failures = runs.filter(run => ['failure', 'cancelled', 'timed_out', 'startup_failure', 'stale'].includes(run.conclusion)).map(run => run.name);
-  failures.push(...statuses.filter(status => status.state !== 'success').map(status => status.context));
-  return { failures };
+  const { failures, pending } = checkResult(runs, host.statuses(sha));
+  return pending ? { pending } : { failures };
 }
 
 export function githubAdapter(client, repo) {

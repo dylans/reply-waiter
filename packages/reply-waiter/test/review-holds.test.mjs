@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { check } from '../github-watcher.mjs';
@@ -175,6 +176,7 @@ test('a held MR absent from the incremental list is checked without replaying ol
     }
     if (url.includes('/notes?')) {
       assert.match(url, /sort=desc/);
+      if (url.endsWith('&page=2')) return routes['merge_requests/1/notes'];
       return Array.from({ length: 100 }, (_, index) => ({ id: 101 - index, system: true, body: 'updated' }));
     }
     return lookup(url);

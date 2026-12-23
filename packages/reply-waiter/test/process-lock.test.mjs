@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -120,6 +121,35 @@ test('a claimant that saw a dead holder never clobbers a lock that changed hands
     const owners = Object.entries(claims).filter(([, owns]) => owns).map(([name]) => name);
     assert.equal(owners.length, 1, `owners: ${owners.join(', ')}`);
     assert.equal(Number(fs.readFileSync(file, 'utf8')), { first, second, third }[owners[0]]);
+  }));
+
+test('a lock released during a claim is never removed from its next owner', () =>
+  withLockFile(file => {
+    fs.writeFileSync(file, String(deadPid()));
+    const { readFileSync, rmSync } = fs;
+    let released = false;
+    let taken = false;
+    fs.readFileSync = (target, ...rest) => {
+      if (target === file && !released) {
+        released = true;
+        rmSync(file);
+      }
+      return readFileSync(target, ...rest);
+    };
+    fs.rmSync = (target, ...rest) => {
+      if (target === file && !taken) {
+        taken = true;
+        fs.writeFileSync(file, String(process.ppid));
+      }
+      return rmSync(target, ...rest);
+    };
+    let claimed;
+    try {
+      claimed = claimLock(file);
+    } finally {
+      Object.assign(fs, { readFileSync, rmSync });
+    }
+    assert.deepEqual({ claimed, taken }, { claimed: true, taken: false });
   }));
 
 test('release leaves a lock another process now holds', () =>

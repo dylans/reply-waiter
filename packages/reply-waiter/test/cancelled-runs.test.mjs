@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -278,6 +279,21 @@ test('GitHub skips a queue ref even if the event says push, and matches the whol
   await github({}, settings);
   assert.equal(posts.length, 0);
   pull.head.ref = run.head_branch = 'feature';
+  await github({}, settings);
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('a cancelled job is retried only after a success from this repository\'s own runs on the current head', async t => {
+  const { github, routes, addJob, posts } = retryFixture(t);
+  const settings = { autoRerun: { cancelledDuplicates: true } };
+  addJob(11, 'Unit Tests', 'cancelled');
+  addJob(12, 'Unit Tests', 'success');
+  const success = routes['commits/' + sha + '/check-runs'].find(run => run.conclusion === 'success');
+  const { app } = success;
+  success.app = { slug: 'another-app' };
+  await github({}, settings);
+  assert.deepEqual(posts, []);
+  success.app = app;
   await github({}, settings);
   assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
 });

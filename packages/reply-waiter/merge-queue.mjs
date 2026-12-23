@@ -110,9 +110,16 @@ export function removalDetails(gh, repo, pull, event) {
 
 export const timeline = { requires: ['timeline'], poll };
 
-async function poll({ host, pull, key, reporter, evidence: { since, headlineOf } }) {
+const eventId = event => event.node_id ?? event.id ?? `${event.event}:${event.actor?.login}`;
+
+const idsAt = (events, at) => events.filter(event => event.created_at === at).map(eventId);
+
+async function poll({ host, pull, key, reporter, evidence: { seen, start, headlineOf } }) {
+  const since = seen ?? start;
   const events = [];
-  const fresh = host.timeline(pull.number).filter(event => (event.created_at ?? '') > since);
+  const from = typeof since === 'string' ? { at: since } : since;
+  const listed = host.timeline(pull.number);
+  const fresh = listed.filter(event => event.created_at > from.at || (event.created_at === from.at && from.ids && !from.ids.includes(eventId(event))));
   for (const event of fresh.sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     const at = event.created_at;
     if (event.event === 'review_dismissed') {
@@ -130,6 +137,10 @@ async function poll({ host, pull, key, reporter, evidence: { since, headlineOf }
       events.push({ at, reason, removal: event });
     }
   }
-  if (!events.length) return { events };
-  return { events, state: { eventsSeen: events.at(-1).at }, notices: events.map(entry => entry.reason) };
+  if (!events.length) {
+    const legacy = typeof seen === 'string' && { state: { eventsSeen: { at: seen, ids: idsAt(listed, seen) } } };
+    return { events, ...legacy };
+  }
+  const at = events.at(-1).at;
+  return { events, state: { eventsSeen: { at, ids: idsAt(listed, at) } }, notices: events.map(entry => entry.reason) };
 }

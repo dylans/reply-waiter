@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -20,7 +20,7 @@ import { gitlabAdapter, projectKey, projectOrigin, usernamesOf, after } from './
 import { gitlabCredential, gitlabFetch, glabToken } from './gitlab-fetch.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import {
-  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, touchSession,
+  claimLock, exitWhenCodeChanges, isMainModule, readHookInput, readJsonFile, releaseLock, safeName, touchSession,
   unreadAfterMs,
 } from './wake-engine/index.mjs';
 
@@ -91,6 +91,23 @@ const requestRef = (project, request) => ({
   url: request.web_url ?? null,
 });
 
+async function readNotes(source, before, since) {
+  const seen = new Set(before?.notes ?? []);
+  const known = Boolean(before?.newestFirst);
+  const enough = page => page.length < 100 || !since || page.some(note => seen.has(note.id)) || (!known && !after(page.at(-1).created_at, since));
+  const page = (await source.comments('desc')) ?? [];
+  const found = new Map(page.map(note => [note.id, note]));
+  for (let number = 2, last = page; !enough(last); number += 1) {
+    const next = await source.comments('desc', number);
+    if (next[0]?.id === last[0].id) throw new Error('GitLab notes page did not advance');
+    for (const note of next) found.set(note.id, note);
+    last = next;
+  }
+  const notes = [...found.values()].reverse();
+  const fresh = notes.filter(note => !seen.has(note.id) && (known || after(note.created_at, since)));
+  return { page, notes, fresh, ids: [...new Set([...seen, ...notes.map(note => note.id)])].slice(-keptNotes) };
+}
+
 export async function projectEvents({ project, get, me, state, events, now, ignoreAuthors = [], ignoreReviewers = [], rules = [], onError = () => {}, ...settings }) {
   const ignored = person => ignoreAuthors.includes(String(person?.username ?? '').toLowerCase());
   const host = gitlabAdapter(get, project);
@@ -101,11 +118,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
   const issues = await features.issues({ host, project, updatedAfter, state, me, ignored, enabled: events.issue });
 
   const known = { ...state?.requests };
-  if (features.readiness || features.reviewCI || features.cancellations || features.holds) {
-    await host.tracked(requests, known, saved =>
-      (features.readiness && saved.readiness?.summary) || (features.holds && saved.reviewHold) ||
-      (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
-  }
+  await host.tracked(requests, known, saved =>
+    saved.unread || (features.readiness && saved.readiness?.summary) || (features.holds && saved.reviewHold) ||
+    (features.reviewCI && saved.waitingCI) || (features.cancellations && saved.trackRuns), onError);
   const nextRequests = { ...known };
   const found = [];
   const holds = [];
@@ -116,7 +131,9 @@ export async function projectEvents({ project, get, me, state, events, now, igno
 
   for (const request of requests) {
     const id = String(request.iid);
-    const before = known[id];
+    const saved = known[id];
+    const before = saved?.unread && !saved.notes ? undefined : saved;
+    const lastRead = saved?.unread?.since ?? since;
     if (project.mineOnly && !isMine(request, me)) continue;
     const ref = requestRef(project, request);
     if (settings.trackOwners && request.source_branch && request.source_project_id === request.target_project_id) ref.branch = request.source_branch;
@@ -127,13 +144,23 @@ export async function projectEvents({ project, get, me, state, events, now, igno
     const candidate = request.sha && reviewable;
     const trackComment = features.commits && events.review && candidate;
     const source = host.ref(id);
-    const descending = Boolean(features.holds || trackComment);
-    const page = (await source.comments(descending ? 'desc' : 'asc')) ?? [];
-    const notes = descending ? [...page].reverse() : page;
-    const seenNotes = new Set(before?.notes ?? []);
-    const latest = authoredByMe ? (await source.recentPipelines())?.[0] : null;
+    let latest, read;
+    try {
+      read = await readNotes(source, before, lastRead);
+      latest = authoredByMe ? (await source.recentPipelines())?.[0] : null;
+    } catch (error) {
+      const count = (saved?.unread?.count ?? 0) + 1;
+      nextRequests[id] = { ...before, unread: { count, since: lastRead } };
+      await onError(error, project, `request:${id}`);
+      if (count === failedPollsBeforeNotice) {
+        found.push({ kind: 'pipeline', ...ref, detail: `could not be read in ${count} checks in a row (${lastLine(error)}). Its updates are not reaching this session` });
+      }
+      continue;
+    }
+    const { page, notes, fresh, ids } = read;
     const record = {
-      notes: [...seenNotes, ...notes.map(note => note.id)].slice(-keptNotes),
+      notes: ids,
+      newestFirst: true,
       failedPipeline: before?.failedPipeline ?? null,
     };
     const checkCI = features.reviewCI && events.review && candidate;
@@ -174,13 +201,11 @@ export async function projectEvents({ project, get, me, state, events, now, igno
         else if (!ignoredAuthor) candidates.push({ kind, ...ref, detail });
       };
       if (hold?.notice) incoming('review', hold.notice);
-      if (!before && after(request.created_at, since) && reviewable) {
+      if (!before && after(request.created_at, lastRead) && reviewable) {
         incoming('opened', `opened by ${request.author?.username ?? 'someone'}`);
       }
-      for (const note of notes) {
-        if (seenNotes.has(note.id) || note.author?.username === me || ignored(note.author) || (!before && !after(note.created_at, since))) {
-          continue;
-        }
+      for (const note of fresh) {
+        if (note.author?.username === me || ignored(note.author)) continue;
         const who = note.author?.username ?? 'someone';
         const body = String(note.body ?? '').trim();
         if (!note.system) {
@@ -247,14 +272,13 @@ export async function check({ config, state = {}, now = new Date().toISOString()
   const readinessDigest = [];
   const nextState = { ...state };
   const logins = new Map();
+  const failures = new Map();
   rules ??= await configuredRules(config, onError);
   for (const project of config.projects) {
-    const token = tokenFor(project.host);
-    if (!token) {
-      continue;
-    }
-    const get = gitlabReader(token, fetchImpl);
     try {
+      const token = tokenFor(project.host);
+      if (!token) throw new Error(`no GitLab token for ${project.host}`);
+      const get = gitlabReader(token, fetchImpl);
       if (!logins.has(project.host)) {
         logins.set(project.host, (await get(`${projectOrigin(project)}/api/v4/user`))?.username ?? null);
       }
@@ -268,12 +292,18 @@ export async function check({ config, state = {}, now = new Date().toISOString()
       nextState[key] = result.state;
       onPoll(project);
     } catch (error) {
+      failures.set(projectKey(project), error);
       onPoll(project, error);
       onError(error, project);
     }
   }
-  return { events: all, state: nextState, holds, readinessDigest };
+  return { events: all, state: nextState, holds, readinessDigest, failures };
 }
+
+const failureNotices = (dir, projects, failures, now) =>
+  projects.map(projectKey).map(key =>
+    failureNotice(path.join(dir, `gitlab-failing-${safeName(key)}.json`), failures.get(key), now, (since, reason) =>
+      `GitLab: every check of ${key} since ${since} has failed (${reason}). Its updates are not reaching this session. Read them on GitLab until the watcher recovers.`)).filter(Boolean);
 
 const kindFor = event => {
   if (event.kind === 'mergeReady') return 'green';
@@ -292,7 +322,8 @@ const label = { mergeReady: 'merge readiness', opened: 'new merge request', read
 
 const describe = event => {
   const title = event.kind === 'pipeline' && event.detail.startsWith('requested rerun') ? 'job retry' :
-    event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' : label[event.kind];
+    event.kind === 'pipeline' && event.detail.startsWith('cancelled') ? 'cancelled jobs' :
+    event.kind === 'pipeline' && event.detail.startsWith('could not be read') ? 'unavailable' : label[event.kind];
   const summary = `- ${event.project} ${event.ref} ${event.title} (${title}: ${event.detail})${event.url ? ` ${event.url}` : ''}`;
   if (!event.decision) return summary;
   const { action, rule, sha } = event.decision;
@@ -417,14 +448,14 @@ if (isMainModule(import.meta.url)) {
     wakeWatcher(wakeWithHint(waiting, profile));
   }
   const lock = path.join(stateDir(), 'gitlab-watcher.lock');
-  if (!claimLock(lock)) {
-    await waitForPending('gitlab', session, store.box, share => wakeWithHint(share.events, profile));
-    process.exit(0);
-  }
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  const polling = claimLock(lock) || await waitForPending('gitlab', session, {
+    lock, giveUpAt, take: () => store.box.take('pending', session), message: share => wakeWithHint(share.events, profile),
+  });
+  if (!polling) process.exit(0);
   try {
     const onError = (error, project, key) => reporter.reportOnce(`${projectKey(project)}:${key ?? error.message}`, error, { service: 'gitlab' });
     const rules = await configuredRules(config, onError);
-    const giveUpAt = Date.now() + giveUpAfterMs;
     while (Date.now() < giveUpAt) {
       const now = new Date().toISOString();
       const result = await check({
@@ -439,7 +470,10 @@ if (isMainModule(import.meta.url)) {
         recordOff(store.dir, result.holds, now);
         recordOff(store.dir, result.readinessDigest, now);
         store.saveState(result.state);
-        const message = wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile);
+        const message = [
+          ...failureNotices(store.dir, config.projects, result.failures, now),
+          wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile),
+        ].filter(Boolean).join('\n');
         if (message) {
           releaseLock(lock);
           wakeWatcher(message);

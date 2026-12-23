@@ -1,3 +1,4 @@
+import '../scripts/isolate-credentials.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -38,7 +39,12 @@ const api = ({ requests = [], issues = [], notes = {}, pipelines = {} }) => {
     if (pathOnly === `${base}/merge_requests`) return requests;
     if (pathOnly === `${base}/issues`) return issues;
     const notesMatch = /merge_requests\/(\d+)\/notes$/.exec(pathOnly);
-    if (notesMatch) return notes[notesMatch[1]] ?? [];
+    if (notesMatch) {
+      const query = new URL(url).searchParams;
+      const first = (Number(query.get('page') ?? 1) - 1) * 100;
+      const all = notes[notesMatch[1]] ?? [];
+      return (query.get('sort') === 'desc' ? all.toReversed() : all).slice(first, first + 100);
+    }
     const pipesMatch = /merge_requests\/(\d+)\/pipelines$/.exec(pathOnly);
     if (pipesMatch) return pipelines[pipesMatch[1]] ?? [];
     throw new Error(`unexpected ${url}`);
@@ -46,7 +52,7 @@ const api = ({ requests = [], issues = [], notes = {}, pipelines = {} }) => {
   return { get, calls };
 };
 
-const run = (data, state, overrides = {}) => projectEvents({ project, get: api(data).get, me: 'me', state, events: allOn, now, ...overrides });
+const run = (data, state, overrides = {}) => projectEvents({ project, get: data && api(data).get, me: 'me', state, events: allOn, now, ...overrides });
 
 const kinds = result => result.events.map(event => `${event.kind} ${event.ref}`);
 
@@ -118,6 +124,59 @@ test('comments and reviews from others wake once; system noise and my own notes 
   assert.deepEqual(kinds(result), ['comment !6', 'review !6', 'review !6']);
   assert.match(result.events[0].detail, /^sam: Can this handle an empty list\?$/);
   assert.deepEqual(kinds(await run(data, result.state)), []);
+});
+
+const many = (count, first, created_at) => Array.from({ length: count }, (_, index) => note(first + index, { created_at, body: `Note ${first + index}` }));
+
+test('new comments on a merge request with more than 100 notes are raised once, across pages', async () => {
+  const old = many(110, 1, before);
+  const first = await run({ requests: [request(6)], notes: { 6: old } }, undefined);
+  const added = many(150, 1000, fresh);
+  const data = { requests: [request(6)], notes: { 6: [...old, ...added] } };
+  const second = await run(data, first.state);
+  assert.deepEqual(second.events.map(event => event.detail), added.map(({ body }) => `sam: ${body}`));
+  assert.deepEqual(kinds(await run(data, JSON.parse(JSON.stringify(second.state)))), []);
+});
+
+test('state saved from the oldest 100 notes raises only what is newer than the last look', async () => {
+  const old = many(260, 1, before);
+  const saved = { since, requests: { 6: { notes: old.slice(0, 100).map(({ id }) => id), failedPipeline: null } }, issues: [] };
+  const source = api({ requests: [request(6)], notes: { 6: [...old, note(999)] } });
+  const result = await run(null, saved, { get: source.get });
+  assert.deepEqual(result.events.map(event => event.detail), ['sam: Looks good']);
+  assert.equal(source.calls.filter(url => url.includes('/notes?')).length, 1);
+});
+
+test('one merge request that cannot be read leaves the others alone and catches up later', async () => {
+  const errors = [];
+  const saved = (await run({ requests: [request(6), request(7)], notes: { 6: [note(60, { created_at: before })], 7: [] } }, undefined)).state;
+  const data = { requests: [request(6), request(7)], notes: { 6: [note(60, { created_at: before }), note(61, { body: 'Missed' })], 7: [note(70)] } };
+  const broken = api(data);
+  const poll = (get, state, at) => run(null, JSON.parse(JSON.stringify(state)), { get, now: at, onError: (error, _, key) => errors.push([key, error.message]) });
+  const refused = url => (url.includes('/6/notes') ? Promise.reject(new Error('GitLab answered 500')) : broken.get(url));
+  const first = await poll(refused, saved, '2026-12-14T10:05:00Z');
+  assert.deepEqual(kinds(first), ['comment !7']);
+  assert.deepEqual(errors, [['request:6', 'GitLab answered 500']]);
+  const second = await poll(refused, first.state, '2026-12-14T10:10:00Z');
+  assert.deepEqual(kinds(second), []);
+  const third = await poll(refused, second.state, '2026-12-14T10:15:00Z');
+  assert.deepEqual(kinds(third), ['pipeline !6']);
+  assert.match(wakeMessage(third.events), /unavailable: could not be read in 3 checks in a row \(GitLab answered 500\)/);
+  assert.deepEqual(kinds(await poll(refused, third.state, '2026-12-14T10:20:00Z')), []);
+  const recovered = await poll(async url => {
+    if (url.includes('/merge_requests?')) return [];
+    if (/merge_requests\/6$/.test(url)) return { ...request(6), state: 'opened' };
+    return broken.get(url);
+  }, third.state, '2026-12-14T10:25:00Z');
+  assert.deepEqual(recovered.events.map(event => event.detail), ['sam: Missed']);
+  assert.equal(recovered.state.requests[6].unread, undefined);
+});
+
+test('a new merge request that could not be read at first is still announced', async () => {
+  const data = { requests: [request(9, { created_at: fresh })], notes: { 9: [note(90)] } };
+  const failed = await run(null, { since, requests: {}, issues: [] }, { get: url => (url.includes('/notes') ? Promise.reject(new Error('GitLab answered 502')) : api(data).get(url)) });
+  const next = await run(data, failed.state, { now: '2026-12-14T10:10:00.000Z' });
+  assert.deepEqual(kinds(next), ['opened !9', 'comment !9']);
 });
 
 test('an old merge request newly in view only raises notes written since the last look', async () => {
@@ -224,7 +283,7 @@ test('a profile can batch or switch off a kind', () => {
   assert.deepEqual(deliver({ events: [], config, store, session: 'web', profile, now: later }).map(item => item.kind), ['comment']);
 });
 
-test('check reads each host once for who I am, skips projects with no token and reports failures', async () => {
+test('check reads each host once for who I am, and reports refused projects and missing tokens', async () => {
   const urls = [];
   const fetchImpl = async (url, options) => {
     urls.push(url);
@@ -244,7 +303,7 @@ test('check reads each host once for who I am, skips projects with no token and 
     onError: (error, failed) => errors.push(`${failed.project}: ${error.message}`),
   });
   assert.equal(urls.filter(url => url.endsWith('/user')).length, 1);
-  assert.deepEqual(errors, ['acme/api: GitLab answered 404']);
+  assert.deepEqual(errors, ['acme/api: GitLab answered 404', 'acme/web: no GitLab token for gitlab.example.com']);
   assert.ok(result.state['gitlab.com/acme/web']);
   assert.deepEqual(result.events, []);
   assert.ok(!urls.some(url => url.includes('gitlab.example.com')));
