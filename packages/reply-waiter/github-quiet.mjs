@@ -107,7 +107,7 @@ function identity(field, entry, part) {
     const reason = entry.request ?? (entry.reason === 'change request cleared' ? entry.reason : 'review');
     return [reason, entry.decision?.action, entry.decision?.rule];
   }
-  if (field === 'attention') return part;
+  if (field === 'attention') return entry.failure && part.startsWith('failing checks:') ? [part, entry.failure] : part;
   if (field === 'closed') return entry.merged;
   if (entry.kind === 'edited') return [entry.text, entry.text.startsWith('the title') ? entry.pull.title : entry.pull.body];
   return [entry.kind, entry.text];

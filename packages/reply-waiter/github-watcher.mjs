@@ -219,14 +219,24 @@ export function newCommitsReason(rangeCommits, ownCommits, base) {
 
 const failingConclusions = ['failure', 'timed_out', 'startup_failure'];
 
+const failedRuns = checkRuns => checkRuns.filter(run => failingConclusions.includes(run.conclusion));
+
+const failedStatuses = statuses => statuses.filter(status => ['failure', 'error'].includes(status.state));
+
+function newestFailures(sha, checkRuns, statuses, previous) {
+  const known = previous?.sha === sha ? previous : {};
+  const newest = (items, before = 0) => Math.max(before, ...items.map(item => Number(item.id) || 0));
+  return { sha, run: newest(failedRuns(checkRuns), known.run), status: newest(failedStatuses(statuses), known.status) };
+}
+
 export function attentionFor(detail, checkRuns, statuses = []) {
   const reasons = [];
   if (detail?.mergeable_state === 'dirty') {
     reasons.push('merge conflict with the base branch');
   }
   const failing = [...new Set([
-    ...checkRuns.filter(run => failingConclusions.includes(run.conclusion)).map(run => run.name),
-    ...statuses.filter(status => ['failure', 'error'].includes(status.state)).map(status => status.context),
+    ...failedRuns(checkRuns).map(run => run.name),
+    ...failedStatuses(statuses).map(status => status.context),
   ])];
   if (failing.length > 0) {
     reasons.push(`failing checks: ${failing.join(', ')}`);
@@ -411,6 +421,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
     announcedAt: { ...state.announcedAt },
     ...(config.reviewRules?.length ? { reviewActions: { ...state.reviewActions }, reviewInputs: {} } : {}),
     attentionSeen: { ...state.attentionSeen },
+    failuresSeen: { ...state.failuresSeen },
     eventsSeen: { ...state.eventsSeen },
     ownOpen: { ...state.ownOpen },
     checksSeen: { ...state.checksSeen },
@@ -492,9 +503,12 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
             if (ready) updates.push({ repo, pull, kind: 'green', text: `ready to queue: #${pull.number} ${pull.title}. Notification only. Do not queue or merge.` });
           }
           const reasons = attentionFor(detail, runs, statuses);
-          const signature = `${pull.head.sha} ${reasons.join('; ')}`;
+          const newest = newestFailures(pull.head.sha, runs, statuses, nextState.failuresSeen[key]);
+          nextState.failuresSeen[key] = newest;
+          const failure = newest.run || newest.status ? `${newest.run}:${newest.status}` : undefined;
+          const signature = [pull.head.sha, reasons.join('; '), failure].filter(Boolean).join(' ');
           if (reasons.length > 0 && nextState.attentionSeen[key] !== signature) {
-            attention.push({ repo, pull, reasons });
+            attention.push({ repo, pull, reasons, ...(failure && { failure }) });
           }
           nextState.attentionSeen[key] = reasons.length > 0 ? signature : undefined;
           const green = checksTurnedGreen(runs, statuses, pull.head.sha, nextState.checksSeen[key]);
@@ -522,6 +536,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       const checkHold = features.holds && candidate;
       const evidence = (checkCI || checkRuns || checkHold) && host.reviewEvidence(pull, reviews, me);
       const hold = checkHold && await runFeature('holds', evidence, 'review-hold', { skipQueue });
+      const askedDirectly = pull.requested_reviewers?.some(user => user.login === me);
       if (hold?.digest) holds.set(key, hold.digest);
       if (checkCI) {
         const { notice } = await runFeature('reviewCI', evidence, 'review-ci');
@@ -529,7 +544,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
       }
       if (checkRuns) await runFeature('cancellations', evidence, 'cancelled', { claimChecked: checkCI });
       keepSoFar();
-      if (skipQueue || hold?.held) return;
+      if (skipQueue || (hold?.held && !askedDirectly)) return;
       const released = hold?.released;
       const priorMerge = state.unchanged?.[key];
       let mergeOnly = priorMerge?.head === pull.head.sha && priorMerge.previous === lastReviewed;
@@ -540,6 +555,7 @@ export async function check({ config, gh, me, state, now = () => new Date().toIS
         due: prior?.sha === pull.head.sha && !announcedRecently(key) && lastReviewed !== pull.head.sha,
       });
       if (stance) nextState.stances[key] = stance.state;
+      if (hold?.held && !stance?.renewed && nextState.announcedHeads[key] === pull.head.sha) return;
       if (released) delete nextState.announcedHeads[key];
       const reason = stance?.renewed ? 'review requested again' : released ? hold.notice : needsReview(pull, { me, ignore: config.ignoreAuthors, myLastReviewedHead: lastReviewed });
       if (!reason) return;

@@ -286,3 +286,39 @@ esac
   assert.equal(store.takePending('s'), null);
   assert.equal(store.takeBatch('s'), null);
 });
+
+test('a check that fails again after a rerun is reported, and one that only stays red is not', async t => {
+  for (const quiet of [{}, { digest: false, repeatCap: false }]) {
+    const f = setup(t, quiet);
+    const own = { ...pull(), user: { login: me } };
+    f.routes.pulls = [own];
+    f.routes['pulls/1'] = { ...own, mergeable_state: 'clean' };
+    const run = (id, name, conclusion) => ({ id, name, status: conclusion ? 'completed' : 'in_progress', conclusion });
+    const checks = async (minute, ...runs) => {
+      f.routes['commits/abcdef12/check-runs'] = runs;
+      return f.send(await f.poll(minute), minute);
+    };
+    assert.match(await checks(1, run(1, 'unit', 'failure'), run(2, 'unit', 'failure')), /failing checks: unit/);
+    assert.equal(await checks(2, run(1, 'unit', 'failure'), run(2, 'unit', 'failure')), null);
+    assert.equal(await checks(3, run(1, 'unit', 'failure'), run(3, 'unit', null)), null);
+    assert.match(await checks(4, run(1, 'unit', 'failure'), run(3, 'unit', 'failure')), /failing checks: unit/);
+    assert.doesNotMatch((await checks(5, run(4, 'unit', 'success'))) ?? '', /failing checks/);
+    assert.match(await checks(6, run(5, 'unit', 'failure')), /failing checks: unit/);
+    assert.equal(await checks(7, run(5, 'unit', 'failure')), null);
+  }
+});
+
+test('a commit status that fails again is reported too', async t => {
+  const f = setup(t);
+  const own = { ...pull(), user: { login: me } };
+  f.routes.pulls = [own];
+  f.routes['pulls/1'] = { ...own, mergeable_state: 'clean' };
+  const status = async (minute, id, state) => {
+    f.routes['commits/abcdef12/status'] = [{ id, context: 'build', state }];
+    return f.send(await f.poll(minute), minute);
+  };
+  assert.match(await status(1, 1, 'failure'), /failing checks: build/);
+  assert.equal(await status(2, 1, 'failure'), null);
+  assert.equal(await status(3, 2, 'pending'), null);
+  assert.match(await status(4, 3, 'failure'), /failing checks: build/);
+});

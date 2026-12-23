@@ -281,3 +281,29 @@ test('only unresolved threads from a human reviewer after my comment can hold Gi
   routes['merge_requests/1/discussions'].push(thread('other', now));
   assert.equal((await gitlab()).holds.length, 1);
 });
+
+test('a direct GitHub request passes a hold once, a renewed one passes again, and reminders stay held', async () => {
+  const { pull, routes, github } = fixture();
+  const options = { quiet: { respectStance: true } };
+  routes['pulls/1/reviews'] = [review('other', 'CHANGES_REQUESTED')];
+  pull.requested_teams = [{ slug: 'team' }];
+  Object.assign(pull, { created_at: now, updated_at: now });
+  const held = await github({}, options);
+  assert.deepEqual(held.toReview, []);
+  assert.equal(held.holds[0].summary, 'held: waiting on other change request');
+  pull.requested_reviewers = [{ login: me }];
+  const asked = await github(held.state, options);
+  assert.equal(asked.toReview.length, 1);
+  asked.state.announcedAt[`${repo}#1`] = '2026-12-10T12:00:00Z';
+  const reminder = await github(asked.state, options);
+  assert.deepEqual(reminder.toReview, []);
+  pull.requested_reviewers = [];
+  routes['pulls/1/reviews'].push({ ...review(me, 'COMMENTED'), submitted_at: '2026-12-14T10:00:00Z' });
+  const commented = await github(reminder.state, options);
+  assert.deepEqual(commented.toReview, []);
+  pull.requested_reviewers = [{ login: me }];
+  routes['issues/1/timeline'] = [{ event: 'review_requested', requested_reviewer: { login: me }, created_at: '2026-12-14T11:30:00Z' }];
+  const renewed = await github(commented.state, options);
+  assert.equal(renewed.toReview[0]?.reason, 'review requested again');
+  assert.deepEqual((await github(renewed.state, options)).toReview, []);
+});
