@@ -304,7 +304,7 @@ test('replies are held, the thread is still checked, and no other session gets t
   await until(() => m.held().length === 1, 'the first reply');
   m.write('answer-graphql.json', linearAnswer('Blue, please.', 'Correction: green.'));
   await until(() => m.held().length === 2, 'the second reply');
-  assert.equal(fs.existsSync(m.file('thread-pending-a.json')), false);
+  await until(() => !fs.existsSync(m.file('thread-pending-a.json')), 'the thread to leave the unread list');
   m.write('seen-a.json', String(Date.now() - 2 * hour));
   const other = m.start(['reply-waiter.mjs'], { session_id: 'b', hook_event_name: 'Stop' });
   assert.deepEqual(await other.ended, { code: 0, stderr: '', stdout: '' });
@@ -630,7 +630,7 @@ test('Codex queue mode holds replies, watcher updates and peer messages, then qu
   m.snooze('off');
   await pause(6000);
   assert.deepEqual(m.queued(), []);
-  assert.equal(m.held('c').length, 3);
+  await until(() => m.held('c').length === 3, 'the refused updates to be kept');
   fs.rmSync(m.file('refuse'));
   await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
   await until(() => m.queued().length > 0, 'the queued message');
@@ -683,9 +683,10 @@ test('a Codex message kept from a refused queue is held too once a snooze starts
   await until(() => fs.existsSync(m.file('codex-wakes/c/ready-gitlab.json')), 'the kept message');
   await stopWorkers(m.dir);
   m.snooze('2h');
-  fs.rmSync(m.file('refuse'));
   await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
   await until(() => m.held('c').length === 1, 'the held message');
+  fs.rmSync(m.file('refuse'));
+  await pause(500);
   assert.deepEqual(m.queued(), []);
 });
 

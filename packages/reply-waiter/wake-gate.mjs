@@ -65,7 +65,7 @@ export function admit(alert, { session, source, tool, release = true }) {
   const { passing = [], blocked = [] } = Object.groupBy(entries, entry => (getsThrough(snooze, kindsOf(entry)) ? 'passing' : 'blocked'));
   if (blocked.length > 0) hold(alert, blocked, { session, source, tool });
   const fresh = passing.length > 0 && render(passing);
-  const held = release && !snooze ? takeHeld(session) : [];
+  const held = release ? takeHeld(session) : [];
   const text = [heldMessage(held), fresh].filter(Boolean).join('\n\n');
   if (!text) return null;
   track(session, held);
