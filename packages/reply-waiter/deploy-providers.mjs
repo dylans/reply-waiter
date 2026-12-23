@@ -27,35 +27,70 @@ export const shortSha = sha => (sha ? String(sha).slice(0, 7) : null);
 const pending = { state: 'pending' };
 const succeeded = (fields = {}) => ({ state: 'succeeded', ...fields });
 const failed = (detail, fields = {}) => ({ state: 'failed', detail, ...fields });
+const unresolved = (detail, fields = {}) => ({ state: 'unresolved', detail, ...fields });
+
+const wentLiveThenReplaced = 'went live, then a newer deploy replaced it';
 
 export function githubDeploymentStatus(statuses) {
-  const latest = [...(statuses ?? [])].sort((a, b) => Date.parse(b.created_at ?? 0) - Date.parse(a.created_at ?? 0))[0];
+  const newestFirst = [...(statuses ?? [])].sort((a, b) => Date.parse(b.created_at ?? 0) - Date.parse(a.created_at ?? 0));
+  const retired = newestFirst[0]?.state === 'inactive';
+  const latest = retired ? (newestFirst.find(status => ['success', 'failure', 'error'].includes(status.state)) ?? newestFirst[0]) : newestFirst[0];
   if (!latest) {
     return pending;
   }
   const url = latest.environment_url || latest.log_url || latest.target_url || null;
   if (latest.state === 'success') {
-    return succeeded({ url });
+    return succeeded({ url, ...(retired ? { detail: wentLiveThenReplaced } : {}) });
   }
   if (['failure', 'error'].includes(latest.state)) {
     return failed(latest.description || `deployment ${latest.state}`, { url });
   }
-  return pending;
+  return retired ? unresolved('was replaced or removed before it went live', { url }) : pending;
 }
 
 const failedConclusions = new Set(['failure', 'timed_out', 'cancelled', 'startup_failure']);
 
-export function githubActionsStatus(runs, workflow = null) {
-  const chosen = (runs ?? []).filter(run => !workflow || run.workflowName === workflow || run.name === workflow);
+const deployLike = /deploy|\bcd\b/i;
+const laterWorkflowMs = 5 * 60 * 1000;
+
+const timeOf = value => Date.parse(value ?? '') || 0;
+
+const newerRun = (a, b) => timeOf(b.startedAt ?? b.createdAt) - timeOf(a.startedAt ?? a.createdAt) || (b.databaseId ?? 0) - (a.databaseId ?? 0);
+
+function newestPerWorkflow(runs) {
+  const newest = new Map();
+  for (const run of [...runs].sort(newerRun)) {
+    const workflow = run.workflowDatabaseId ?? run.workflowName ?? run.name;
+    const known = newest.get(workflow);
+    if (!known || (known.conclusion === 'skipped' && run.conclusion !== 'skipped')) {
+      newest.set(workflow, run);
+    }
+  }
+  return [...newest.values()];
+}
+
+const workflowOf = run => run.workflowName || run.name;
+
+export function githubActionsStatus(runs, workflow = null, now = Date.now()) {
+  const latest = newestPerWorkflow((runs ?? []).filter(run => !workflow || run.workflowName === workflow || run.name === workflow));
+  const deploys = workflow ? latest : latest.filter(run => deployLike.test(workflowOf(run)));
+  const chosen = deploys.length > 0 ? deploys : latest;
   if (chosen.length === 0 || chosen.some(run => run.status !== 'completed')) {
     return pending;
   }
   const broken = chosen.find(run => failedConclusions.has(run.conclusion));
   if (broken) {
-    return failed(`${broken.workflowName || broken.name} ${broken.conclusion.replace(/_/g, ' ')}`, { url: broken.url ?? null });
+    return failed(`${workflowOf(broken)} ${broken.conclusion.replace(/_/g, ' ')}`, { url: broken.url ?? null });
   }
-  if (chosen.some(run => run.conclusion === 'action_required')) return pending;
-  return succeeded({ url: chosen[0].url ?? null });
+  if (deploys.length === 0) {
+    const settledAt = Math.max(...chosen.map(run => timeOf(run.updatedAt)));
+    return now - settledAt < laterWorkflowMs ? pending : { ...pending, onlyFinished: chosen.map(workflowOf) };
+  }
+  const ran = chosen.filter(run => run.conclusion !== 'skipped');
+  if (ran.length === 0) {
+    return unresolved('was skipped, so nothing was deployed', { url: chosen[0].url ?? null });
+  }
+  return ran.every(run => ['success', 'neutral'].includes(run.conclusion)) ? succeeded({ url: ran[0].url ?? null }) : pending;
 }
 
 export function gitlabDeploymentStatus(deployments, { sha = null, pipeline = null, environment = null } = {}) {
@@ -78,13 +113,15 @@ export function gitlabDeploymentStatus(deployments, { sha = null, pipeline = nul
   return pending;
 }
 
+const vercelCommit = ({ meta, gitSource }) => meta?.githubCommitSha ?? meta?.gitlabCommitSha ?? meta?.bitbucketCommitSha ?? gitSource?.sha ?? null;
+
 export function vercelStatus(deployment) {
   if (!deployment) {
     return pending;
   }
   const state = deployment.readyState ?? deployment.state;
   const url = deployment.url ? `https://${deployment.url.replace(/^https?:\/\//, '')}` : null;
-  const sha = deployment.meta?.githubCommitSha ?? deployment.meta?.gitlabCommitSha ?? null;
+  const sha = vercelCommit(deployment);
   if (state === 'READY') {
     return succeeded({ url, sha });
   }
@@ -115,39 +152,92 @@ const readyCondition = resource => (resource?.status?.conditions ?? []).find(con
 
 const stillWorking = new Set(['Progressing', 'ProgressingWithRetry', 'DependencyNotReady', 'Reconciling']);
 
+const releasesOf = resource => resource?.status?.history ?? [];
+
 const fluxSnapshot = resource => {
   const ready = readyCondition(resource);
+  const [release] = releasesOf(resource);
   return {
     ready: ready?.status ?? 'Unknown',
     applied: resource?.status?.lastAppliedRevision ?? null,
     attempted: resource?.status?.lastAttemptedRevision ?? null,
+    release: release?.version ?? null,
   };
 };
 
-export function fluxStatus(resource, { sha = null, baseline = null } = {}) {
+const isBehindItsSpec = (resource, ready) =>
+  (ready?.observedGeneration ?? resource?.status?.observedGeneration ?? Infinity) < (resource?.metadata?.generation ?? 0);
+
+function requestHandled(resource, ready, { since, applied }) {
+  const requested = resource?.metadata?.annotations?.['reconcile.fluxcd.io/requestedAt'];
+  if (!applied && !(since && Date.parse(requested) >= startedSince(since))) {
+    return false;
+  }
+  return (!requested || requested === resource.status?.lastHandledReconcileAt) && !isBehindItsSpec(resource, ready);
+}
+
+const commitOf = revision => /(?:^|[:/])([0-9a-f]{40})$/.exec(revision ?? '')?.[1] ?? null;
+
+function kustomizationStatus(resource, { sha, now, broken }) {
+  const names = revision => revision?.includes(sha) ?? false;
+  const origin = resource.status?.lastAppliedOriginRevision;
+  if (now.ready === 'True' && (names(now.applied) || names(origin))) {
+    return succeeded({ ref: now.applied });
+  }
+  if (broken && names(now.attempted)) {
+    return failed(broken, { ref: now.attempted });
+  }
+  const earlier = releasesOf(resource).find(entry => names(entry.metadata?.revision) && entry.lastReconciledStatus === 'ReconciliationSucceeded');
+  if (earlier) {
+    return succeeded({ ref: earlier.metadata.revision, detail: 'went live, then a newer commit replaced it' });
+  }
+  const other = now.ready === 'True' ? (commitOf(now.applied) ?? commitOf(origin)) : broken ? commitOf(now.attempted) : null;
+  if (!other) {
+    return pending;
+  }
+  return {
+    ...pending,
+    overtaken: {
+      commit: other,
+      status: broken ? failed(`newer commit ${shortSha(other)}, which includes it: ${broken}`) : succeeded({ detail: `with newer commit ${shortSha(other)}, which includes it` }),
+    },
+  };
+}
+
+function releaseStatus(resource, { sha, since, now, ready, broken }) {
+  const [release] = releasesOf(resource);
+  const carriesCommit = now.attempted?.includes(sha.slice(0, 12)) ?? false;
+  const sinceThen = at => Boolean(since) && Date.parse(at) >= Date.parse(since);
+  if (isBehindItsSpec(resource, ready)) {
+    return pending;
+  }
+  if (now.ready === 'True' && (carriesCommit || sinceThen(release?.lastDeployed))) {
+    return succeeded({ ref: now.attempted, ...(carriesCommit ? {} : { detail: `chart ${release.chartVersion} was released after this commit` }) });
+  }
+  if (broken && (carriesCommit || sinceThen(ready.lastTransitionTime))) {
+    return failed(broken, { ref: now.attempted });
+  }
+  return pending;
+}
+
+export function fluxStatus(resource, { sha = null, baseline = null, since = null, applied = false, kind = 'kustomization' } = {}) {
   const ready = readyCondition(resource);
   const now = fluxSnapshot(resource);
   const working = !ready || ready.status === 'Unknown' || stillWorking.has(ready.reason);
-  const brokenDetail = ready?.message || ready?.reason || 'not ready';
+  const broken = now.ready === 'False' && !working ? ready.message || ready.reason || 'not ready' : null;
   if (sha) {
-    if (now.ready === 'True' && now.applied?.includes(sha)) {
-      return succeeded({ ref: now.applied });
-    }
-    if (now.ready === 'False' && !working && now.attempted?.includes(sha)) {
-      return failed(brokenDetail, { ref: now.attempted });
-    }
-    return pending;
+    return kind === 'helmrelease' ? releaseStatus(resource, { sha, since, now, ready, broken }) : kustomizationStatus(resource, { sha, now, broken });
   }
-  if (!baseline) {
-    return { state: 'pending', baseline: now };
+  const handled = requestHandled(resource, ready, { since, applied });
+  const ref = now.applied ?? now.attempted;
+  const changed = field => baseline && baseline[field] !== undefined && now[field] !== baseline[field];
+  if (now.ready === 'True' && (handled || changed('applied') || changed('release') || (baseline && baseline.ready !== 'True'))) {
+    return succeeded({ ref });
   }
-  if (now.ready === 'True' && (now.applied !== baseline.applied || baseline.ready !== 'True')) {
-    return succeeded({ ref: now.applied });
+  if (broken && (handled || changed('attempted') || (baseline && baseline.ready !== 'False'))) {
+    return failed(broken, { ref: now.attempted });
   }
-  if (now.ready === 'False' && !working && (now.attempted !== baseline.attempted || baseline.ready !== 'False')) {
-    return failed(brokenDetail, { ref: now.attempted });
-  }
-  return pending;
+  return baseline ? pending : { ...pending, baseline: now };
 }
 
 const promotionCommits = promotion => [
@@ -242,37 +332,69 @@ function githubDeployRead(args) {
   if (args[0] === 'run') {
     const sha = args[args.indexOf('--commit') + 1];
     const runs = gh(`repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`);
-    return runs.flatMap(page => page.workflow_runs.map(run => ({ ...run, workflowName: run.name, url: run.html_url })));
+    return runs.flatMap(page => page.workflow_runs.map(run => ({
+      ...run, databaseId: run.id, workflowDatabaseId: run.workflow_id, workflowName: run.name, url: run.html_url,
+      createdAt: run.created_at, startedAt: run.run_started_at, updatedAt: run.updated_at,
+    })));
   }
   const ref = args[2];
   const pulls = /^\d+$/.test(ref) ? gh(`repos/${repo}/pulls/${ref}`)
     : gh(`repos/${repo}/pulls?state=all&head=${encodeURIComponent(repo.split('/')[0] + ':' + ref)}`);
   const pull = pulls[0];
   if (!pull) throw new Error('Cannot read pull request');
-  return { state: pull.merged_at ? 'MERGED' : pull.state.toUpperCase(), mergeCommit: { oid: pull.merge_commit_sha }, baseRefName: pull.base.ref };
+  return { state: pull.merged_at ? 'MERGED' : pull.state.toUpperCase(), mergedAt: pull.merged_at, mergeCommit: { oid: pull.merge_commit_sha }, baseRefName: pull.base.ref };
 }
 
 export function makeGhJson(run) {
   if (!run && proxyEnabled()) return githubDeployRead;
   run ??= execFileSync;
-  return args =>
-    JSON.parse(
-      run('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30 * 1000 }) || 'null',
-    );
+  return args => {
+    let text;
+    try {
+      text = run('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30 * 1000 });
+    } catch (error) {
+      throw commandProblem('gh', args, error);
+    }
+    return JSON.parse(text || 'null');
+  };
 }
 
 const namespaceArgs = namespace => (namespace ? ['-n', namespace] : ['-A']);
 
 const byName = (list, name) => (list?.items ?? []).find(item => item.metadata?.name === name) ?? null;
 
-async function fluxCheck(watch, { kubectl }) {
+async function includesCommit(watch, newer, { gh, fetchImpl, credentialFor }) {
+  const { repo } = watch.target;
+  const { host } = watch;
+  if (!host) {
+    return false;
+  }
+  if (host === 'github.com') {
+    return ['ahead', 'identical'].includes(gh(['api', `repos/${repo}/compare/${watch.sha}...${newer}?per_page=1`])?.status);
+  }
+  const target = { host: `https://${host}`, repo };
+  const query = new URLSearchParams({ from: newer, to: watch.sha });
+  const { commits } = await jsonFrom(await gitlabFetch(`${gitlabBase(target)}/repository/compare?${query}`, credentialFor('gitlab', target), fetchImpl), 'GitLab');
+  return commits?.length === 0;
+}
+
+async function fluxCheck(watch, tools) {
+  const { kubectl } = tools;
   const { target } = watch;
   const kind = fluxKinds[target.kind] ?? fluxKinds.kustomization;
   const resource = byName(kubectl(target, ['get', kind, ...namespaceArgs(target.namespace)]), target.name);
   if (!resource) {
     throw new KubectlProblem('not-found', `${target.kind ?? 'kustomization'} ${target.name} was not found`);
   }
-  return fluxStatus(resource, { sha: watch.sha, baseline: watch.baseline });
+  const { overtaken, ...status } = fluxStatus(resource, { sha: watch.sha, baseline: watch.baseline, since: watch.startedAt, applied: target.applied, kind: target.kind });
+  if (!overtaken || overtaken.commit === watch.compared) {
+    return status;
+  }
+  try {
+    return (await includesCommit(watch, overtaken.commit, tools)) ? overtaken.status : { ...status, compared: overtaken.commit };
+  } catch {
+    return status;
+  }
 }
 
 async function kargoCheck(watch, { kubectl }) {
@@ -297,10 +419,14 @@ async function githubDeploymentsCheck(watch, { gh }) {
   return { ...status, environment: newest.environment ?? null };
 }
 
-async function githubActionsCheck(watch, { gh }) {
+async function githubActionsCheck(watch, { gh, now }) {
   const { target } = watch;
-  const runs = gh(['run', 'list', '--repo', target.repo, '--commit', watch.sha, '--json', 'databaseId,name,workflowName,status,conclusion,url']);
-  return githubActionsStatus(runs, target.workflow ?? null);
+  const runs = gh(['run', 'list', '--repo', target.repo, '--commit', watch.sha, '--limit', '100', '--json', 'databaseId,workflowDatabaseId,name,workflowName,status,conclusion,createdAt,startedAt,updatedAt,url']);
+  const { onlyFinished, ...status } = githubActionsStatus(runs, target.workflow ?? null, now ? Date.parse(now) : Date.now());
+  if (onlyFinished) {
+    throw new SetupProblem('no-workflow', `only ${onlyFinished.join(', ')} ran for that commit, and no workflow there has a name with deploy in it. Set \`workflow\` on the github-actions target for ${target.repo} in deploy.json`);
+  }
+  return status;
 }
 
 const jsonFrom = async (response, service) => {
@@ -340,9 +466,9 @@ async function vercelCheck(watch, { fetchImpl, credentialFor }) {
     const url = `${vercelApi}/v13/deployments/${encodeURIComponent(target.deployment)}${query.size ? `?${query}` : ''}`;
     return vercelStatus(await jsonFrom(await fetchImpl(url, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Vercel'));
   }
-  const query = new URLSearchParams({ projectId: target.project, 'meta-githubCommitSha': watch.sha, limit: '5', ...vercelTeam(target) });
-  const { deployments = [] } = await jsonFrom(await fetchImpl(`${vercelApi}/v6/deployments?${query}`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Vercel');
-  return vercelStatus(deployments[0]);
+  const query = new URLSearchParams({ projectId: target.project, sha: watch.sha, limit: '5', ...vercelTeam(target) });
+  const { deployments = [] } = await jsonFrom(await fetchImpl(`${vercelApi}/v7/deployments?${query}`, { headers, signal: AbortSignal.timeout(30 * 1000) }), 'Vercel');
+  return vercelStatus(deployments.find(deployment => (vercelCommit(deployment) ?? watch.sha) === watch.sha));
 }
 
 const netlifyApi = 'https://api.netlify.com/api/v1';
@@ -371,6 +497,19 @@ export class SetupProblem extends Error {
 
 const signedOutText = /auth login|wrangler login|not authenticated|not logged in|no access token|unauthorized|CLOUDFLARE_API_TOKEN/i;
 
+const lastLine = text => String(text ?? '').trim().split('\n').at(-1);
+
+function commandProblem(command, args, error) {
+  const name = path.basename(command);
+  if (error?.code === 'ENOENT') {
+    return new SetupProblem('missing', `${name} is not installed or not on PATH`);
+  }
+  if (signedOutText.test(`${error?.stderr ?? ''} ${error?.stdout ?? ''}`)) {
+    return new SetupProblem('signed-out', `${name} is not signed in`);
+  }
+  return new Error(`${name} ${args[0]} failed: ${lastLine(error?.stderr) || lastLine(error?.message)}`);
+}
+
 export function makeCli(run = execFileSync) {
   return (command, args, { cwd, env = {} } = {}) => {
     let text;
@@ -384,13 +523,7 @@ export function makeCli(run = execFileSync) {
         env: { ...process.env, ...env },
       });
     } catch (error) {
-      if (error?.code === 'ENOENT') {
-        throw new SetupProblem('missing', `${path.basename(command)} is not installed or not on PATH`);
-      }
-      if (signedOutText.test(`${error?.stderr ?? ''} ${error?.stdout ?? ''}`)) {
-        throw new SetupProblem('signed-out', `${path.basename(command)} is not signed in`);
-      }
-      throw new Error(`${path.basename(command)} ${args[0]} failed: ${String(error?.stderr ?? error?.message ?? '').trim().split('\n').at(-1)}`);
+      throw commandProblem(command, args, error);
     }
     return JSON.parse(text || 'null');
   };
@@ -525,7 +658,7 @@ export function renderStatus(deploy) {
     return succeeded(fields);
   }
   if (deploy.status === 'deactivated') {
-    return succeeded({ ...fields, detail: 'went live, then a newer deploy replaced it' });
+    return succeeded({ ...fields, detail: wentLiveThenReplaced });
   }
   if (renderFailures[deploy.status]) {
     return failed(renderFailures[deploy.status], fields);
@@ -566,7 +699,7 @@ export function railwayStatus(deployment) {
     return failed('crashed after it started', fields);
   }
   if (['REMOVED', 'REMOVING'].includes(deployment.status)) {
-    return failed('was removed before it went live', fields);
+    return unresolved('was replaced or removed', fields);
   }
   return pending;
 }

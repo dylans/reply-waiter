@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const commandSegments = command =>
@@ -31,15 +32,62 @@ function withoutRedirects(words) {
 const wordsOf = segment =>
   withoutRedirects(segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(word => word.replace(/^(["'])([\s\S]*)\1$/, '$2'));
 
-const launchers = new Set(['npx', 'pnpx', 'bunx', 'sudo', 'env', 'command', 'exec', 'time']);
+const packageRunner = { valueFlags: ['-p', '--package'] };
+const timeLimit = { valueFlags: ['-k', '--kill-after', '-s', '--signal'], operands: 1 };
+
+const launchers = {
+  npx: packageRunner,
+  pnpx: packageRunner,
+  bunx: packageRunner,
+  npm: { needs: ['exec', 'x'], valueFlags: ['-w', '--workspace', '--prefix', '-p', '--package'] },
+  pnpm: { subcommands: ['exec', 'dlx', 'run'], valueFlags: ['-C', '--dir', '-F', '--filter', '--package'] },
+  yarn: { subcommands: ['exec', 'dlx', 'run'], valueFlags: ['--cwd', '-p', '--package'] },
+  bun: { subcommands: ['x', 'run'], valueFlags: ['--cwd'] },
+  sudo: { valueFlags: ['-u', '--user', '-g', '--group'] },
+  env: { valueFlags: ['-u', '--unset', '-C', '--chdir'] },
+  nice: { valueFlags: ['-n', '--adjustment'] },
+  timeout: timeLimit,
+  gtimeout: timeLimit,
+  command: {},
+  exec: { valueFlags: ['-a'] },
+  nohup: {},
+  time: {},
+};
+
+const packagePrograms = { '@railway/cli': 'railway', 'netlify-cli': 'netlify' };
+
+const programName = word => {
+  const unversioned = word.replace(/(?!^)@[^/@]*$/, '');
+  return packagePrograms[unversioned] ?? path.basename(unversioned);
+};
+
+function skipFlags(words, valueFlags = []) {
+  let index = 0;
+  while (words[index]?.startsWith('-')) {
+    index += valueFlags.includes(words[index]) ? 2 : 1;
+  }
+  return words.slice(index);
+}
+
+function launched(words) {
+  const { needs, subcommands = needs ?? [], valueFlags, operands = 0 } = launchers[words[0]];
+  const rest = skipFlags(words.slice(1), valueFlags);
+  if (subcommands.includes(rest[0])) {
+    return skipFlags(rest.slice(1), valueFlags);
+  }
+  return needs ? [] : rest.slice(operands);
+}
 
 const programWords = segment => {
-  const words = wordsOf(segment);
-  while (words.length > 0 && (launchers.has(words[0]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]))) {
-    words.shift();
-  }
-  if (words.length > 0) {
-    words[0] = path.basename(words[0]);
+  let words = wordsOf(segment);
+  while (words.length > 0) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) {
+      words = words.slice(1);
+    } else if (Object.hasOwn(launchers, words[0])) {
+      words = launched(words);
+    } else {
+      return [programName(words[0]), ...words.slice(1)];
+    }
   }
   return words;
 };
@@ -107,14 +155,20 @@ export const gitTools = (run = execFileSync) => ({
   },
 });
 
+const gitGlobalValueFlags = ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env'];
+
+const gitCommandAt = words => words.length - skipFlags(words.slice(1), gitGlobalValueFlags).length;
+
+const pushedNothing = output => /^Everything up-to-date/m.test(output) && !/^To /m.test(output);
+
 const gitValueFlags = ['-o', '--push-option', '--repo', '--receive-pack', '--exec'];
 
 function gitPush(words, { cwd, git, output }) {
-  const pushAt = words.indexOf('push');
+  const pushAt = gitCommandAt(words);
   const directory = flagValue(words.slice(0, pushAt), ['-C']);
   const where = directory ? path.resolve(cwd, directory) : cwd;
   const args = words.slice(pushAt + 1);
-  if (hasFlag(args, ['--delete', '-d', '--tags', '--dry-run', '-n', '--mirror']) || /\[rejected\]|failed to push|^fatal:/m.test(output)) {
+  if (hasFlag(args, ['--delete', '-d', '--tags', '--dry-run', '-n', '--mirror']) || /\[rejected\]|failed to push|^fatal:/m.test(output) || pushedNothing(output)) {
     return [];
   }
   const [remoteName = 'origin', ...refspecs] = positionals(args, gitValueFlags);
@@ -124,23 +178,34 @@ function gitPush(words, { cwd, git, output }) {
   }
   const pushes = refspecs.length > 0 ? refspecs : [git.branch(where)].filter(Boolean);
   return pushes.flatMap(refspec => {
-    const [source, destination = source] = refspec.replace(/^\+/, '').split(':');
+    const [source, target] = refspec.replace(/^\+/, '').split(':');
+    const destination = target ?? (['HEAD', '@'].includes(source) ? (git.branch(where) ?? '') : source);
     const sha = source ? git.revParse(where, source) : null;
     const branch = destination.replace(/^refs\/heads\//, '');
-    return sha && branch && branch !== 'HEAD' ? [{ type: 'push', host: remote.host, repo: remote.path, branch, sha }] : [];
+    return sha && branch ? [{ type: 'push', host: remote.host, repo: remote.path, branch, sha }] : [];
   });
 }
 
 const githubPullUrl = /https?:\/\/[^/\s]+\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
 
-function ghMerge(words, { cwd, git }) {
+const mergeRefused = /^GraphQL:|^gh: |^HTTP \d{3}|^failed to (?!delete)|^no pull requests found|^Could not resolve|^\S+ Cannot use /m;
+
+function ghRefused(output, pull) {
+  const blocked = [...output.matchAll(/#(\d+)\b.* is not mergeable/g)].map(match => match[1]);
+  return blocked.length > 0 ? blocked.includes(pull) || !/^\d+$/.test(pull) : mergeRefused.test(output);
+}
+
+function ghMerge(words, { cwd, git, output }) {
   const args = words.slice(3);
+  if (hasFlag(args, ['--disable-auto'])) {
+    return [];
+  }
   const [selector] = positionals(args, ['-R', '--repo', '-t', '--subject', '-b', '--body', '-F', '--body-file', '-A', '--author-email', '--match-head-commit']);
   const fromUrl = githubPullUrl.exec(selector ?? '');
   const repoFlag = flagValue(args, ['-R', '--repo']);
   const repo = fromUrl?.[1] ?? (repoFlag ? repoFlag.split('/').slice(-2).join('/') : git.remote(cwd)?.path);
   const pull = fromUrl?.[2] ?? selector ?? git.branch(cwd);
-  return repo && pull ? [{ type: 'merge', via: 'github', repo, pull: String(pull) }] : [];
+  return repo && pull && !ghRefused(output, String(pull)) ? [{ type: 'merge', via: 'github', repo, pull: String(pull) }] : [];
 }
 
 const gitlabRepoOf = (value, fallbackHost) => {
@@ -162,6 +227,9 @@ function glabCommand(words, { cwd, git, output }) {
     return [];
   }
   if (words[1] === 'mr' && words[2] === 'merge') {
+    if (/Cannot perform merge action|^\s*ERROR\b/m.test(output)) {
+      return [];
+    }
     const [selector] = positionals(words.slice(3), ['-R', '--repo', '-m', '--message', '--squash-message', '--sha']);
     const request = selector ?? git.branch(cwd);
     return request ? [{ type: 'merge', via: 'gitlab', host: repo.host, repo: repo.path, pull: String(request) }] : [];
@@ -181,10 +249,12 @@ const clusterFlags = words => ({
 
 const fluxKindNames = { kustomization: 'kustomization', ks: 'kustomization', helmrelease: 'helmrelease', hr: 'helmrelease' };
 
-function fluxReconcile(words) {
+const fluxAnswered = output => /applied revision |reconciliation failed|resource is suspended/.test(output) && !/context deadline exceeded|timed out/.test(output);
+
+function fluxReconcile(words, { output }) {
   const kind = fluxKindNames[words[2]];
   const [name] = positionals(words.slice(3), ['-n', '--namespace', '--context', '--kubeconfig', '--timeout']);
-  if (!kind || !name) {
+  if (!kind || !name || fluxAnswered(output)) {
     return [];
   }
   return [{ type: 'flux', kind, name, namespace: flagValue(words, ['-n', '--namespace']), ...clusterFlags(words) }];
@@ -199,7 +269,7 @@ function kubectlApply(words, { output }) {
     if (resource.startsWith('promotion.')) {
       found.push({ type: 'kargo', promotion: name, project: namespace, ...clusterFlags(words) });
     } else {
-      found.push({ type: 'flux', kind: resource.split('.')[0], name, namespace, ...clusterFlags(words) });
+      found.push({ type: 'flux', kind: resource.split('.')[0], name, namespace, applied: true, ...clusterFlags(words) });
     }
   }
   return found;
@@ -440,52 +510,102 @@ function carlosDeploy(segment, words, { output, directory }) {
     }));
 }
 
-export function deployRequests(command, { cwd, git, output = '', readText = readTextFile }) {
-  let directory = cwd;
+function requestsIn(words, context) {
+  const [program, action, verb] = words;
+  if (program === 'git' && words[gitCommandAt(words)] === 'push') {
+    return gitPush(words, context);
+  }
+  if (program === 'gh' && action === 'pr' && verb === 'merge') {
+    return ghMerge(words, context);
+  }
+  if (program === 'glab') {
+    return glabCommand(words, context);
+  }
+  if (program === 'flux' && action === 'reconcile') {
+    return fluxReconcile(words, context);
+  }
+  if (program === 'kubectl' && words.includes('apply')) {
+    return kubectlApply(words, context);
+  }
+  if (program === 'kargo' && action === 'promote') {
+    return kargoPromote(words, context);
+  }
+  if (program === 'vercel') {
+    return vercelDeploy(words, context);
+  }
+  if (program === 'netlify') {
+    return netlifyDeploy(words, context);
+  }
+  if (program === 'fly' || program === 'flyctl') {
+    return flyDeploy(words, context);
+  }
+  if (program === 'render') {
+    return renderDeploy(words, context);
+  }
+  if (program === 'railway') {
+    return railwayUp(words, context);
+  }
+  if (program === 'wrangler') {
+    return wranglerCommand(words, context);
+  }
+  return [];
+}
+
+const homeFolder = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
+
+function followCd(from, words, home) {
+  const target = (words[1] ?? '~').replace(homeFolder, () => home);
+  if (/^[-~]|[$`]/.test(target)) {
+    return from;
+  }
+  return { directory: path.resolve(from.directory, target), exact: from.exact || path.isAbsolute(target) };
+}
+
+function foldersFor({ directory, exact }, { cwd, exists }) {
+  if (exact || directory === cwd) {
+    return [directory];
+  }
+  const onlyWentUp = /^\.\.(?:\/\.\.)*$/.test(path.relative(cwd, directory));
+  return onlyWentUp || (exists(cwd) && !exists(directory)) ? [cwd, directory] : [directory, cwd];
+}
+
+const countOf = (text, character) => text.split(character).length - 1;
+
+function subshell(segment, depth) {
+  const opened = /^(?:\(\s*)*/.exec(segment)[0];
+  const opens = countOf(opened, '(');
+  let text = segment.slice(opened.length).replace(/^\{\s+/, '');
+  let closes = 0;
+  while (closes < depth + opens && text.endsWith(')') && countOf(text, ')') > countOf(text, '(')) {
+    text = text.slice(0, -1).trimEnd();
+    closes += 1;
+  }
+  return { text, opens, closes };
+}
+
+export function deployRequests(command, { cwd, git, output = '', readText = readTextFile, home = os.homedir(), exists = fs.existsSync }) {
+  let here = { directory: cwd, exact: false };
+  const outer = [];
   return commandSegments(command).flatMap(segment => {
-    const words = programWords(segment);
-    if (words[0] === 'cd' && /^[^-~$]/.test(words[1] ?? '')) {
-      directory = path.resolve(directory, words[1]);
+    const { text, opens, closes } = subshell(segment, outer.length);
+    outer.push(...Array(opens).fill(here));
+    const words = programWords(text);
+    if (words[0] === 'cd') {
+      here = followCd(here, words, home);
     }
-    const context = { cwd, git, output, readText };
-    if (words[0] === 'git' && words.includes('push')) {
-      return gitPush(words, context);
-    }
-    if (words[0] === 'gh' && words[1] === 'pr' && words[2] === 'merge') {
-      return ghMerge(words, context);
-    }
-    if (words[0] === 'glab') {
-      return glabCommand(words, context);
-    }
-    if (words[0] === 'flux' && words[1] === 'reconcile') {
-      return fluxReconcile(words);
-    }
-    if (words[0] === 'kubectl' && words.includes('apply')) {
-      return kubectlApply(words, context);
-    }
-    if (words[0] === 'kargo' && words[1] === 'promote') {
-      return kargoPromote(words, context);
-    }
-    if (words[0] === 'vercel') {
-      return vercelDeploy(words, context);
-    }
-    if (words[0] === 'netlify') {
-      return netlifyDeploy(words, context);
-    }
-    if (words[0] === 'fly' || words[0] === 'flyctl') {
-      return flyDeploy(words, context);
-    }
-    if (words[0] === 'render') {
-      return renderDeploy(words, context);
-    }
-    if (words[0] === 'railway') {
-      return railwayUp(words, context);
-    }
-    if (words[0] === 'wrangler') {
-      return wranglerCommand(words, context);
+    const { directory } = here;
+    const folders = foldersFor(here, { cwd, exists });
+    if (closes > 0) {
+      here = outer.splice(-closes)[0];
     }
     if (words[0] === 'carlos') {
-      return carlosDeploy(segment, words, { output, directory });
+      return carlosDeploy(text, words, { output, directory });
+    }
+    for (const folder of folders) {
+      const requests = requestsIn(words, { cwd: folder, git, output, readText });
+      if (requests.length > 0) {
+        return requests;
+      }
     }
     return [];
   });

@@ -327,12 +327,15 @@ const railwayDeployment = (status, fields = {}) => ({
   ...fields,
 });
 
-test('Railway deployments end SUCCESS, or FAILED, CRASHED or REMOVED', () => {
+test('Railway deployments end SUCCESS, FAILED or CRASHED, and a removed one is not a failure', () => {
   assert.deepEqual(railwayStatus(railwayDeployment('SUCCESS')), { state: 'succeeded', sha, url: 'https://acme-web-production.up.railway.app' });
   assert.equal(railwayStatus(railwayDeployment('SLEEPING')).state, 'succeeded');
   assert.equal(railwayStatus(railwayDeployment('FAILED')).detail, 'build or deploy failed');
   assert.equal(railwayStatus(railwayDeployment('CRASHED')).detail, 'crashed after it started');
-  assert.equal(railwayStatus(railwayDeployment('REMOVED')).state, 'failed');
+  for (const status of ['REMOVED', 'REMOVING']) {
+    const { state, detail } = railwayStatus(railwayDeployment(status));
+    assert.deepEqual([state, detail], ['unresolved', 'was replaced or removed']);
+  }
   for (const status of ['QUEUED', 'WAITING', 'INITIALIZING', 'BUILDING', 'DEPLOYING', 'NEEDS_APPROVAL']) {
     assert.equal(railwayStatus(railwayDeployment(status)).state, 'pending');
   }
