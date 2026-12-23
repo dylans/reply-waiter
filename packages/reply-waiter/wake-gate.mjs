@@ -18,6 +18,8 @@ const startedBy = process.ppid;
 export const textAlert = (text, kinds, { personal = false } = {}) =>
   ({ entries: text ? [text] : [], kindsOf: () => kinds, render: texts => texts.join('\n'), personal });
 
+const nothing = textAlert(null, []);
+
 export const eventAlert = ({ source, notices = [], events, kindsOf, render }) => ({
   entries: [...notices.map(notice => ({ notice })), ...events.map(event => ({ event }))],
   kindsOf: ({ notice, event }) => (notice ? kindsFrom(source) : kindsOf(event)),
@@ -59,11 +61,12 @@ const track = (session, records) =>
 
 export function admit(alert, { session, source, tool, release = true }) {
   const snooze = activeSnooze();
-  const { entries = [], kindsOf, render } = alert ?? {};
+  const { entries, kindsOf, render } = alert ?? nothing;
   const { passing = [], blocked = [] } = Object.groupBy(entries, entry => (getsThrough(snooze, kindsOf(entry)) ? 'passing' : 'blocked'));
   if (blocked.length > 0) hold(alert, blocked, { session, source, tool });
+  const fresh = passing.length > 0 && render(passing);
   const held = release && !snooze ? takeHeld(session) : [];
-  const text = [heldMessage(held), passing.length > 0 && render(passing)].filter(Boolean).join('\n\n');
+  const text = [heldMessage(held), fresh].filter(Boolean).join('\n\n');
   if (!text) return null;
   track(session, held);
   return { text, kinds: [...new Set(passing.flatMap(kindsOf))], undo: () => holdWakes(session, held) };
