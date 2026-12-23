@@ -1160,7 +1160,7 @@ export async function runThreadHook({
   const lists = sharedLists();
   const amadanOptions = ({ hub, repo, branch }) => ({
     cli: lists.cli({ hub }),
-    sharedList: activeWatches.filter(({ thread: other }) => branch && other.branch && other.hub === hub && other.repo === repo).length > 1,
+    sharedList: Boolean(branch) && activeWatches.some(({ thread: other }) => other.branch && other.branch !== branch && other.hub === hub && other.repo === repo),
   });
   const poll = async watch => {
     if (abandoned()) return { stopped: true };

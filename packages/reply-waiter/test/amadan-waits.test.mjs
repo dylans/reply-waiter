@@ -257,6 +257,23 @@ test('branches in one repo share one list call per poll; other reads stay one pe
   ]);
 });
 
+test('one process holding two waits on the same branch reads that branch once and delivers its replies once', async t => {
+  const f = standIn(t);
+  withEnv(t, { PATH: f.env.PATH });
+  const opened = JSON.stringify([{ id: 9, title: 'Please rename it', state: 'open', author: 'Sam', created: start / 1000 + 60 }]);
+  const script = fs.readFileSync(f.file('amadan'), 'utf8');
+  fs.writeFileSync(f.file('amadan'), script.replace(`"discuss list"*) echo "[]"`, `"discuss list"*"-branch fix"*) echo '${opened}'`), { mode: 0o700 });
+  for (const session of ['a', 'b']) startWatch(f.store, { session, thread: branch('fix'), now: start, pid: 2 ** 30 });
+  let rounds = 0;
+  const run = () => runThreadHook({
+    session: 'a', store: f.store, now: () => start + dayMs, credentialFor: () => 'amadan-cli', agentCommentIds: () => [],
+    pause: async () => { if (++rounds > 1) throw new Error('still waiting'); },
+  });
+  assert.match((await run()).message, /Please rename it/);
+  assert.deepEqual(f.calls().filter(call => call.startsWith('discuss list')), ['discuss list acme/widgets -branch fix -state all -json']);
+  assert.doesNotMatch((await run().catch(() => null))?.message ?? '', /Please rename it/);
+});
+
 test('a shared list still gives each branch only its own discussions', async () => {
   const items = ['one', 'two'].map((name, id) => ({ id: id + 1, title: `About ${name}`, state: 'open', author: 'Sam', branch: name, created: start / 1000 + 60 }));
   const cli = async args => (args[1] === 'list' ? { code: 0, stdout: JSON.stringify(items), stderr: '' } : { code: 0, stdout: 'acme/widgets @ 3f2a9c1 (branch x): CI passed\n', stderr: '' });
