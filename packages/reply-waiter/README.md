@@ -38,7 +38,7 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - The combined reply text has a 3,600-byte budget. Long replies share the available space and end in … when shortened. If an oversized batch exceeds 150 replies, the wake keeps the first and most recent replies and flags the omitted ones. Open the thread for the full text.
 - After a reply, the hook keeps the thread and remembers what it delivered. A second reply sent while the agent works arrives at its next hook run, even if the agent has commented again since.
 - Reply text arrives quoted, with `> ` before each line and hidden control characters removed, so it can't be mistaken for a notice from the hook.
-- It gives up after 24 hours, or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
+- It gives up after 24 hours (14 days on Amadan), or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
 - If checks keep failing for another reason, such as an outage or an expired sign-in, it says so at most once a day per service in each session, and keeps trying.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
@@ -47,9 +47,10 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 
 This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Discord, Gmail, Google Calendar, Google Docs, Sheets and Slides, GitLab, Amadan, Jira and Confluence.
 
-- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only within its 24 hours.
+- Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only while it lasts.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
-- A reply no session picked up within a day goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
+- If a session ends while it waits, its waiter stops and keeps the thread. When you resume that session, replies that came in the meantime arrive at the end of its first turn, unless another session has taken them over.
+- A reply no session picked up within a day (14 days on Amadan) goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
 - A wait that runs through a Wake server is taken over only by a session on a machine with that service's token.
 
 ## Install for Claude Code
@@ -235,11 +236,15 @@ These options are off until set in the hook environment. The first poll establis
 
 Without a profile, these events wake the session. Presets and overrides can mute or batch them. A reply ends the watch. Verdicts, handoffs, dependency updates and CI leave it active.
 
-Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Without the CLI or a sign-in (`amadan auth whoami` fails), the hook says so once and does nothing else.
+Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Each check of a discussion is one `discuss show`. A branch takes one list, one CI read and one `discuss show` per discussion with new activity, up to ten. When different branches in one repo are watched together, they share one `discuss list -state all` per check.
+
+**Long waits.** Discussions and branches are watched for 14 days from the agent's latest post. The inbox and every other service keep 24 hours. Claude Code ends a waiting hook after its `timeout` (24 hours in the example settings), and the next hook run in the session picks the wait up again. A session left open and idle for longer than that hears nothing until its next turn ends or another session takes the wait over.
+
+**When it can't check.** If `amadan` isn't on the hook's PATH, or it is installed but not signed in, the hook says which, how to fix it, and saves the thread so it is watched once that works. It says each once per session. Signing out never ends a wait, and neither does a hub that can't be reached.
 
 **Self-hosted hubs.** When the watch starts, the hook asks `amadan hub` which hub the checkout means, which honors `AMADAN_HUB`, `amadan hub <url>` and the checkout's own setting. Every later read sets `AMADAN_HUB` to that hub, so a watch keeps reading the right server even when another session picks it up. Links in the wake point at the same hub.
 
-**Not covered.** Encrypted (`private_e2ee`) repos: the hub cannot read their discussions or CI, and the CLI has no read path for them yet, so their watches end on the first refusal. Releases: the CLI can create, edit, undo and withdraw a release, but has no documented way to list or read one, so nothing wakes on them. Amadan has no deploy concept, so there is no deploy provider.
+**Not covered.** Encrypted (`private_e2ee`) repos: the hub cannot read their discussions or CI, and the CLI has no read path for them yet, so their watches end after five refusals. Releases: the CLI can create, edit, undo and withdraw a release, but has no documented way to list or read one, so nothing wakes on them. Amadan has no deploy concept, so there is no deploy provider.
 
 `security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
 

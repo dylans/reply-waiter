@@ -248,6 +248,17 @@ test('locks of dead processes are counted without removing them', t => {
   assert.ok(fs.existsSync(path.join(state, 'wait-s1-linear-1.lock')));
 });
 
+test('Amadan says whether the CLI is missing, signed out or cannot reach its hub', t => {
+  const { command, text, config } = fixture(t, { args: ['--only', 'amadan'] });
+  config('amadan', {});
+  assert.match(text(), /amadan isn't on the PATH this hook runs with[\s\S]*add its folder to the PATH/);
+  command('amadan', 'echo "amadan: not logged in" >&2; exit 1');
+  assert.doesNotMatch(text(), /isn't on the PATH/);
+  assert.match(text({}, '--online'), /amadan is installed but not signed in[\s\S]*amadan agent connect/);
+  command('amadan', 'echo "amadan: could not reach the hub" >&2; exit 1');
+  assert.match(text({}, '--online'), /could not reach the Amadan hub/);
+});
+
 test('a lock whose process id now belongs to a newer process counts as left behind, as the watchers treat it', t => {
   const { run, save, state, bin } = fixture(t, { args: ['--only', 'linear'] });
   fs.symlinkSync('/bin/ps', path.join(bin, 'ps'));

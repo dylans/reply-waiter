@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { amadanActivity, amadanCredential, amadanEvents, amadanPost, runAmadan } from '../amadan-source.mjs';
 import { digestLines } from '../presets.mjs';
-import { firstReply, missingKeyNotice, postedComment, runThreadHook, serviceCredential } from '../reply-waiter.mjs';
+import { firstReply, postedComment, runThreadHook, serviceCredential } from '../reply-waiter.mjs';
 import { markSeen, threadStore } from '../thread-routing.mjs';
 
 const hookPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../reply-waiter.mjs');
@@ -303,7 +303,7 @@ test('presets decide: engineer wakes on a verdict and red CI with a mute line, p
   assert.deepEqual(batched.store.box.peek('thread-batch', 'a').events.map(entry => entry.reply.body), ['CI passed on 3f2a9c1 after a failing or pending run']);
 });
 
-test('the sign-in check is amadan auth whoami, and the notice says how to install, connect and point at a self-hosted hub', () => {
+test('the sign-in check is amadan auth whoami on the chosen hub', () => {
   const asked = [];
   const signedIn = (command, args, options) => {
     asked.push([command, ...args, options.env.AMADAN_HUB]);
@@ -316,11 +316,6 @@ test('the sign-in check is amadan auth whoami, and the notice says how to instal
   assert.deepEqual(asked, [['amadan', 'auth', 'whoami', 'https://git.example.com']]);
   assert.equal(amadanCredential({}, signedOut), undefined);
   assert.equal(typeof serviceCredential('amadan', { PATH: '' }), 'undefined');
-  const notice = missingKeyNotice('amadan');
-  assert.match(notice, /replies to your Amadan comments won't wake this session/);
-  assert.match(notice, /go install amadan\.net\/amadan\/amadan\/cmd\/amadan@latest/);
-  assert.match(notice, /amadan agent connect/);
-  assert.match(notice, /AMADAN_HUB/);
 });
 
 test('every CLI read goes to the watch\'s own hub, and the exit code comes back with the output', async () => {
@@ -349,13 +344,13 @@ const runHook = (input, { stateDir, pathDirs = [], env = {} }) =>
     child.stdin.end(JSON.stringify(input));
   });
 
-test('without the amadan CLI or a sign-in the hook says so once, then exits quietly', async () => {
+test('without the amadan CLI the hook says so once, then exits quietly', async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-amadan-hook-'));
   const post = bash('amadan discuss reply acme/widgets 7 -body "Done"', 'Replied to discussion 7.\n', 's1');
   const first = await runHook(post, { stateDir });
   assert.equal(first.code, 2);
   assert.match(first.stderr, /Amadan/);
-  assert.match(first.stderr, /amadan agent connect/);
+  assert.match(first.stderr, /amadan isn't on the PATH this hook runs with/);
   const second = await runHook(post, { stateDir });
   assert.equal(second.code, 0);
   assert.equal(second.stderr, '');

@@ -343,7 +343,7 @@ for (const name of ['github', 'gitlab', 'sentry', 'granola', 'amadan', 'slack'])
   });
 }
 
-test('independent Claude and Codex watches of one Amadan branch claim each reply once', async t => {
+for (const [first, claudeAfter, codexAfter] of [['neither', 0, 0], ['Claude', 0, 400], ['Codex', 400, 0]]) test(`independent Claude and Codex watches of one Amadan branch claim each reply once when ${first} starts first`, async t => {
   const f = fixture(t);
   const store = threadStore(f.home);
   const thread = { service: 'amadan', hub: 'https://git.example', repo, branch: 'topic', threadId: repo + '@topic', postedAt: previous, where: repo, discussion: '8' };
@@ -362,8 +362,8 @@ test('independent Claude and Codex watches of one Amadan branch claim each reply
     'esac',
   ].join('\n'));
   const [claude, codex] = await Promise.all([
-    f.run(['reply-waiter.mjs'], { session_id: 'a', hook_event_name: 'Stop' }, {}, 1800),
-    f.stop({ REPLY_WAITER_CODEX_WAIT_SECONDS: '1.2' }),
+    pause(claudeAfter).then(() => f.run(['reply-waiter.mjs'], { session_id: 'a', hook_event_name: 'Stop' }, {}, 1800)),
+    pause(codexAfter).then(() => f.stop({ REPLY_WAITER_CODEX_WAIT_SECONDS: '1.2' })),
   ]);
   for (const { title, id } of discussions) {
     assert.equal([claude.stderr, codex.stdout].filter(text => text.includes(title)).length, 1, JSON.stringify({ claude, codex }));
