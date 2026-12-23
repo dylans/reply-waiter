@@ -69,6 +69,7 @@ import { syncBuiltinESMExports } from 'node:module';
 const pause = timers.setTimeout;
 timers.setTimeout = ms => pause(Math.min(ms, 40));
 syncBuiltinESMExports();
+fs.appendFileSync(${JSON.stringify(file('started'))}, process.argv.slice(1, 3).join(' ') + '\\n');
 const realNow = Date.now;
 Date.now = () => realNow() + (fs.existsSync(${JSON.stringify(file('ahead'))}) ? Number(fs.readFileSync(${JSON.stringify(file('ahead'))}, 'utf8')) : 0);
 globalThis.fetch = async url => {
@@ -109,11 +110,18 @@ fs.appendFileSync(${JSON.stringify(file('queued'))}, JSON.stringify(process.argv
   const snooze = (...args) => execFileSync(process.execPath, [cli, 'snooze', ...args], { env, encoding: 'utf8' }).trim();
   const held = (session = 'a') => heldFor(session, dir);
   const queued = () => (fs.existsSync(file('queued')) ? fs.readFileSync(file('queued'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
+  const started = pattern => fs.readFileSync(file('started'), 'utf8').split('\n').filter(line => pattern.test(line)).length;
+  const holdFor = (session, record) => {
+    holdWakes(session, [record], dir);
+    const saved = read(`snooze-held-${session}.json`);
+    const queuedAt = new Date(Date.now() - 3 * hour).toISOString();
+    write(`snooze-held-${session}.json`, { ...saved, items: saved.items.map(item => ({ ...item, queuedAt })) });
+  };
   const peer = (session, body, options = {}) => peerStore(dir).add(session, { id: 'pm-00000001', from: { session: 'z', tool: 'codex', folder: '/z' }, body, ack: false, sentAt: new Date().toISOString(), ...options });
   const ended = ago => write('snooze.json', { since: new Date(Date.now() - ago - hour).toISOString(), until: new Date(Date.now() - ago).toISOString(), except: [] });
   const gitlab = () => configure('gitlab', { projects: [{ host: 'gitlab.example', project: 'acme/app', folder: dir }] });
   const pending = (events, session = 'a') => write(`gitlab-pending-${session}.json`, { events, session });
-  return { dir, env, file, write, read, start, configure, snooze, held, queued, peer, ended, gitlab, pending };
+  return { dir, env, file, write, read, start, configure, snooze, held, queued, started, holdFor, peer, ended, gitlab, pending };
 }
 
 const event = (kind, title) => ({ kind, project, ref: '!4', title, detail: 'new', queuedAt: new Date().toISOString() });
@@ -455,9 +463,7 @@ test('held updates of a session that ended go to one other session, half an hour
   const wakes = async (setUp, extra, hook = 'gitlab-watcher.mjs') => {
     const m = machine(t);
     m.gitlab();
-    holdWakes('a', [heldRecord('Change color', extra)], m.dir);
-    const saved = m.read('snooze-held-a.json');
-    m.write('snooze-held-a.json', { ...saved, items: saved.items.map(item => ({ ...item, queuedAt: new Date(Date.now() - 3 * hour).toISOString() })) });
+    m.holdFor('a', heldRecord('Change color', extra));
     setUp(m);
     const other = m.start([hook], { session_id: 'b' });
     const result = await Promise.race([other.ended, pause(900)]);
@@ -477,6 +483,65 @@ test('held updates of a session that ended go to one other session, half an hour
     const { woke, left } = await wakes(setUp, extra, hook);
     assert.deepEqual([woke, left], [false, 1], why);
   }
+});
+
+test('held replies go only to a hook that follows their service, and stay unread until its session is seen', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  const thread = { service: 'linear', threadId: 'c1', commentId: 'c1', postedAt: new Date(Date.now() - 3 * hour).toISOString() };
+  const entry = { id: 'linear:c1:r1:a', thread, reply: { id: 'r1', author: 'Sam', body: 'Blue, please.' }, owner: 'a', queuedAt: new Date().toISOString() };
+  m.holdFor('a', heldRecord('Blue, please.', { source: 'replies', kinds: ['reply'], threads: [entry] }));
+  m.ended(31 * minute);
+  const elsewhere = { service: 'linear', threadId: 'c2', commentId: 'c2', postedAt: new Date().toISOString() };
+  const gitlabThread = { service: 'gitlab', host: 'gitlab.example', project: 'acme/app', threadId: 'g1', noteId: '1', postedAt: new Date().toISOString() };
+  for (const session of ['b', 'd']) m.write(`watch-${session}-w.json`, { id: `${session}-w`, session, thread: session === 'b' ? gitlabThread : elsewhere, giveUpAt: Date.now() + hour });
+  const stop = (session, services) => m.start(['reply-waiter.mjs', '--only', services], { session_id: session, hook_event_name: 'Stop' });
+  stop('b', 'gitlab');
+  await pause(900);
+  assert.equal(m.held().length, 1);
+  const { code, stderr } = await stop('d', 'linear').ended;
+  assert.equal(code, 2);
+  assert.match(stderr, /has ended or gone quiet[\s\S]*Blue, please/);
+  assert.equal(m.read('thread-pending-d.json').replies.length, 1);
+});
+
+test('two finished hooks of one session leave only one waiting for the snooze to end', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.snooze('2h');
+  m.write('deploy-pending-a.json', { session: 'a', deploys: [{ outcome: 'succeeded', ref: 'abc', provider: 'github' }] });
+  const first = m.start(['deploy-watcher.mjs']);
+  await until(() => fs.existsSync(m.file('snooze-wait-a.lock')), 'the first hook to wait');
+  const second = m.start(['deploy-watcher.mjs']);
+  await until(() => !first.running() || !second.running(), 'one hook to leave');
+  await pause(300);
+  assert.equal([first, second].filter(hook => hook.running()).length, 1);
+  assert.equal(m.held().length, 1);
+});
+
+test('a Codex check leaves held updates to the process that started it', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.gitlab();
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  await m.start(['gitlab-watcher.mjs', 'codex-poll', 'c', 'gitlab'], { session_id: 'c' }).ended;
+  assert.equal(m.held('c').length, 1);
+  assert.equal(fs.existsSync(m.file('codex-wakes/c/ready-gitlab.json')), false);
+});
+
+test('a peer message held for an idle Codex session is released by one background worker', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  const store = peerStore(m.dir);
+  registerPeerSession({ session: 'c', cwd: m.dir, tool: 'codex', mode: 'queue', store });
+  registerPeerSession({ session: 'z', cwd: '/z', tool: 'claude', store });
+  const send = body => execFileSync(process.execPath, [cli, 'send', '--to', 'c', '--from-session', 'z', body], { env: m.env, encoding: 'utf8' });
+  m.snooze('2h');
+  send('The schema moved.');
+  await until(() => m.started(/wake-gate\.mjs release/) === 1, 'the worker');
+  await pause(300);
+  send('The build is green.');
+  await pause(500);
+  assert.equal(m.started(/wake-gate\.mjs release/), 1);
+  m.snooze('off');
+  await until(() => m.queued().length === 1, 'the queued message');
+  assert.match(m.queued()[0][4], /held 2 updates[\s\S]*The schema moved[\s\S]*The build is green/);
 });
 
 test('a hook whose session is gone leaves held updates alone', { timeout: 30000 }, async t => {

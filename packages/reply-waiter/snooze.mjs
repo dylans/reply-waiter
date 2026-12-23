@@ -68,7 +68,7 @@ export function takeHeld(session, dir = stateDir()) {
 }
 
 export function takeAbandoned(session, accepts, dir = stateDir(), now = Date.now()) {
-  if (activeSnooze(dir, now) || now - (savedSnooze(dir, now)?.until ?? 0) <= unreadAfterMs) return [];
+  if (now - (savedSnooze(dir, now)?.until ?? 0) <= unreadAfterMs) return [];
   return heldBox(dir).takeUnread({ kinds: ['held'], except: session, now, accepts }).items;
 }
 
