@@ -17,6 +17,7 @@
     "hook-input.mjs",
     "outside-text.mjs",
     "poll-failures.mjs",
+    "keychain-save.mjs",
     "watcher-runtime.mjs",
     "usage-routing.mjs",
     "usage-actions.mjs",

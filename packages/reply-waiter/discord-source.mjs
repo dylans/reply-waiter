@@ -1,4 +1,7 @@
+import fs from 'node:fs';
 import { answerError } from './poll-failures.mjs';
+import { stateDir } from './watcher-runtime.mjs';
+import { stateFiles } from './wake-engine/index.mjs';
 
 const discordApi = 'https://discord.com/api/v10';
 const discordEpochMs = 1420070400000n;
@@ -6,6 +9,7 @@ const threadChannelTypes = new Set([10, 11, 12]);
 const pageSize = 100;
 const maxPagesPerPoll = 20;
 const maxRateLimitRetries = 5;
+const oldPositionMs = 2 * 24 * 60 * 60 * 1000;
 const snowflake = /^\d{17,20}$/;
 
 export const discordPostTool = /^mcp__.*discord.*__(?=.*(send|post|reply))(?!.*(schedul|draft|search|read|list|get|fetch|react|delete|edit))/i;
@@ -76,7 +80,6 @@ async function discordGet(url, token, { fetchImpl = fetch, pause = pauseFor } = 
 
 const botIds = new Map();
 const channelKinds = new Map();
-const scanned = new Map();
 
 const remembered = async (cache, key, load) => {
   if (!cache.has(key)) {
@@ -88,7 +91,6 @@ const remembered = async (cache, key, load) => {
 export function forgetDiscordCaches() {
   botIds.clear();
   channelKinds.clear();
-  scanned.clear();
 }
 
 const authorName = author => author?.global_name ?? author?.username ?? 'Someone';
@@ -115,6 +117,14 @@ const asReply = (message, action) => ({
   action,
 });
 
+const positions = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
+
+function forgetOldPositions(files) {
+  for (const file of files.filesOf('discord-position')) {
+    if (Date.now() - (fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()) > oldPositionMs) fs.rmSync(file, { force: true });
+  }
+}
+
 export async function discordReplies(thread, token, fetchImpl = fetch, pause = pauseFor) {
   const get = url => discordGet(url, token, { fetchImpl, pause });
   const botId = await remembered(botIds, token, () => get(`${discordApi}/users/@me`).then(user => user.id ?? null));
@@ -124,8 +134,12 @@ export async function discordReplies(thread, token, fetchImpl = fetch, pause = p
     selfIds: new Set([botId, thread.authorId].filter(Boolean)),
     inThreadChannel: threadChannelTypes.has(channelType),
   };
-  const cursorKey = `${thread.channel}:${thread.commentId}`;
-  const found = scanned.get(cursorKey) ?? { after: thread.commentId, replies: [] };
+  const files = positions();
+  const id = `${thread.channel}-${thread.commentId}`;
+  const saved = files.readJson('discord-position', id);
+  if (!saved) forgetOldPositions(files);
+  const found = saved ?? { after: thread.commentId, replies: [] };
+  found.replies = found.replies.filter(reply => !thread.delivered?.includes(reply.id));
   for (let page = 0; page < maxPagesPerPoll; page += 1) {
     const messages = await get(`${discordApi}/channels/${thread.channel}/messages?after=${found.after}&limit=${pageSize}`);
     const oldestFirst = [...messages].sort((a, b) => (laterThan(a.id, b.id) ? 1 : -1));
@@ -137,11 +151,11 @@ export async function discordReplies(thread, token, fetchImpl = fetch, pause = p
     }
     if (oldestFirst.length > 0) {
       found.after = oldestFirst.at(-1).id;
+      files.writeJson('discord-position', id, found);
     }
     if (oldestFirst.length < pageSize) {
       break;
     }
   }
-  scanned.set(cursorKey, found);
-  return [...found.replies];
+  return found.replies;
 }

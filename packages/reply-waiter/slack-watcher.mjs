@@ -8,7 +8,8 @@ import { registerSession, usageRouter } from './usage-routing.mjs';
 import { agent, wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { recordPoll } from './watcher-health.mjs';
+import { signInRefused } from './poll-failures.mjs';
+import { dailyNotice, recordPoll } from './watcher-health.mjs';
 import {
   claimDecision, exitWhenCodeChanges, isMainModule, isRunning, readHookInput, readJsonFile, sessionFor,
   stateFiles,
@@ -261,7 +262,7 @@ if (isMainModule(import.meta.url)) {
   const input = readHookInput();
   const session = input.session_id ?? String(process.pid);
   const files = slackStore(stateDir());
-  const request = slackApi(token, files);
+  let request = slackApi(token, files);
   let called = false;
   let failure;
   const api = (...args) => {
@@ -274,7 +275,7 @@ if (isMainModule(import.meta.url)) {
       return reporter.reportOnce(key, error, tags);
     },
   };
-  const identity = {};
+  let identity = {};
   const end = Date.now() + 86400000;
   registerSession('slack', session, agent, { cwd: path.resolve(input.cwd ?? process.cwd()) });
   files.writeJson('session', session, {
@@ -289,9 +290,17 @@ if (isMainModule(import.meta.url)) {
       failure = undefined;
       const message = await poll({ config, files, session, api, reporter: noted, identity });
       if (called) recordPoll('slack', failure);
-      if (message) {
+      const notice = called && !message && dailyNotice({
+        service: 'slack', key: `slack-${session}`, name: 'Slack requests', missing: 'Your Slack messages', session, error: failure,
+        renew: 'set SLACK_TOKEN or save a new user token in Keychain as reply-waiter-slack',
+      });
+      if (message || notice) {
         if (files.readJson('session', session)?.pid === process.pid) files.remove('session', session);
-        wakeWatcher(message);
+        wakeWatcher(message || notice);
+      }
+      if (signInRefused(failure)) {
+        request = slackApi(slackToken() ?? token, files);
+        identity = {};
       }
       if (schedulePoll(config.pollSeconds * 1000)) break;
       await pause(config.pollSeconds * 1000);

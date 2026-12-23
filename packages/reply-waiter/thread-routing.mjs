@@ -39,6 +39,7 @@ export const carryPosition = (earlier, thread) => ({
   ...thread,
   since: earlier.since ?? earlier.postedAt,
   ...(earlier.delivered ? { delivered: earlier.delivered } : {}),
+  ...(earlier.read ? { read: earlier.read } : {}),
 });
 
 export const withDelivered = (thread, ids) => ({ ...thread, delivered: [...new Set([...(thread.delivered ?? []), ...ids])] });

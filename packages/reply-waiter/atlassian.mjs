@@ -1,6 +1,6 @@
 import { providerFetch } from './proxy-client.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
-import { answerError } from './poll-failures.mjs';
+import { answerError, lostAccess } from './poll-failures.mjs';
 
 const atlassianKeychainItem = 'reply-waiter-atlassian';
 
@@ -222,7 +222,30 @@ export async function jiraReplies(thread, credential, fetchImpl = fetch) {
 
 const knownPeople = new Map();
 
-export const forgetConfluencePeople = () => knownPeople.clear();
+const firstVersions = new Map();
+
+export const forgetConfluencePeople = () => {
+  knownPeople.clear();
+  firstVersions.clear();
+};
+
+const nullWhenRefused = error => {
+  if (lostAccess(error)) return null;
+  throw error;
+};
+
+const firstVersion = async (thread, child, credential, fetchImpl) => {
+  const since = Date.parse(thread.since ?? thread.postedAt);
+  const editedSince = child.version?.number > 1 && Date.parse(child.version.createdAt) > since;
+  if (!editedSince || thread.delivered?.includes(String(child.id))) return child.version;
+  const url = `${thread.site}/wiki/api/v2/${thread.kind}-comments/${encodeURIComponent(child.id)}/versions/1`;
+  if (!firstVersions.has(url)) {
+    const version = await atlassianRequest(url, credential, fetchImpl, 'Confluence').catch(nullWhenRefused);
+    if (!version) return child.version;
+    firstVersions.set(url, version);
+  }
+  return firstVersions.get(url);
+};
 
 const confluencePeople = async (site, accountIds, credential, fetchImpl) => {
   const unknown = [...new Set(accountIds)].filter(id => !knownPeople.has(`${site} ${id}`));
@@ -231,7 +254,8 @@ const confluencePeople = async (site, accountIds, credential, fetchImpl) => {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ accountIds: unknown }),
-    }).catch(() => ({ results: [] }));
+    }).catch(nullWhenRefused);
+    if (!found) return id => knownPeople.get(`${site} ${id}`) ?? null;
     const byId = new Map((found.results ?? []).map(person => [person.accountId, person]));
     unknown.forEach(id => knownPeople.set(`${site} ${id}`, byId.get(id) ?? null));
   }
@@ -257,12 +281,13 @@ export async function confluenceReplies(thread, credential, fetchImpl = fetch) {
     children.push(...(page.results ?? []));
     cursor = cursorOf(page._links?.next);
   } while (cursor);
-  const person = await confluencePeople(thread.site, children.map(child => child.version?.authorId).filter(Boolean), credential, fetchImpl);
-  return children.map(child => ({
+  const written = await Promise.all(children.map(child => firstVersion(thread, child, credential, fetchImpl)));
+  const person = await confluencePeople(thread.site, written.map(version => version?.authorId).filter(Boolean), credential, fetchImpl);
+  return children.map((child, index) => ({
     id: String(child.id),
     body: storageText(child.body?.storage?.value),
-    createdAt: child.version?.createdAt,
-    author: person(child.version?.authorId)?.displayName ?? 'Someone',
-    byApp: person(child.version?.authorId)?.accountType === 'app',
+    createdAt: written[index]?.createdAt,
+    author: person(written[index]?.authorId)?.displayName ?? 'Someone',
+    byApp: person(written[index]?.authorId)?.accountType === 'app',
   }));
 }

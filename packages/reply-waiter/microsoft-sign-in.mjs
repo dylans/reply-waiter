@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { saveKeychainItem } from './keychain-save.mjs';
 import { isMainModule } from './wake-engine/index.mjs';
 import { defaultTenant, graphUrl, loginUrl, microsoftKeychainItem, microsoftScopes, sharepointScope } from './microsoft-graph.mjs';
 
@@ -115,10 +115,10 @@ if (isMainModule(import.meta.url)) {
       process.stdout.write(`Now allow SharePoint on ${sharepointHost}. ${sharepointDevice.message ?? `Visit ${sharepointDevice.verification_uri} and enter ${sharepointDevice.user_code}.`}\n`);
       signIn = await waitForSignIn(client, sharepointDevice);
     }
-    execFileSync('security', [
-      'add-generic-password', '-U', '-a', process.env.USER, '-s', microsoftKeychainItem,
-      '-l', 'Microsoft (reply waiter)', '-w', JSON.stringify({ ...client, refresh_token: signIn.refresh_token }),
-    ]);
+    saveKeychainItem({
+      service: microsoftKeychainItem, label: 'Microsoft (reply waiter)', account: process.env.USER,
+      secret: JSON.stringify({ ...client, refresh_token: signIn.refresh_token }),
+    });
     process.stdout.write(`Signed in as ${account}. Saved to Keychain as ${microsoftKeychainItem}.\n`);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
