@@ -78,6 +78,8 @@ const openedReply = thread => discussion => ({
   inThread: false,
 });
 
+const replyMark = ({ last_reply, replies }) => `${last_reply}:${replies ?? ''}`;
+
 const reviewOf = discussion =>
   discussion.review
     ? { id: String(discussion.id), review: discussion.review, reviewer: discussion.claimed_by || null, at: discussion.review_at ?? 0 }
@@ -156,11 +158,15 @@ export async function amadanActivity(
   const { scoped, listed, items } = await host.branchDiscussions(dependencies || sharedList);
   const handoff = await features.handoff?.({ host, thread, previous, onError });
   const opened = listed.filter(discussion => !discussion.status && after(discussion.created)).map(openedReply(thread));
-  const answered = listed.filter(discussion => after(discussion.last_reply ?? 0)).slice(0, maxThreadReads);
+  const answered = listed.filter(discussion => after(discussion.last_reply ?? 0));
+  const unread = answered.filter(discussion => thread.read?.[discussion.id] !== replyMark(discussion));
+  const reading = unread.sort((a, b) => a.last_reply - b.last_reply).slice(0, maxThreadReads);
   const threads = await Promise.all(
-    answered.map(discussion => host.comments(String(discussion.id))),
+    reading.map(discussion => host.comments(String(discussion.id))),
   );
   const replies = threads.flatMap(({ discussion, posts = [] }) => posts.map(postReply(thread, String(discussion.id))));
+  const kept = answered.filter(({ id }) => thread.read?.[id]).map(({ id }) => [id, thread.read[id]]);
+  const read = Object.fromEntries([...kept, ...reading.map(discussion => [discussion.id, replyMark(discussion)])]);
   const ci = await host.checks();
   if (!ci && !branch && !gitFailed) {
     const visible = scoped ? await host.discussions() : items;
@@ -172,24 +178,26 @@ export async function amadanActivity(
     ...extras,
     terminal: Boolean(branch?.outcome),
     replies: [...opened, ...replies],
+    read,
     discussions: listed.map(reviewOf).filter(Boolean),
     ci,
   };
 }
 
-export function amadanEvents({ activity, seenDiscussions, ciSeen }) {
+export function amadanEvents({ activity, seenDiscussions, ciSeen, since }) {
   const events = [...(activity.events ?? [])];
   const reviews = activity.discussions ?? [];
-  if (seenDiscussions) {
-    for (const review of reviews) {
-      if (review.id in seenDiscussions && seenDiscussions[review.id] !== review.review && verdictWords[review.review]) {
-        const by = review.reviewer ? ` by ${review.reviewer}` : '';
-        events.push({
-          kind: 'feedback',
-          id: `review:${review.id}:${review.review}:${review.at}`,
-          text: `review #${review.id} ${verdictWords[review.review]}${by}`,
-        });
-      }
+  const decidedSince = review => review.at * 1000 > Date.parse(since) + ownPostSlackMs;
+  for (const review of reviews) {
+    const seen = seenDiscussions?.[review.id];
+    const changed = seen ? seen !== review.review : decidedSince(review);
+    if (changed && verdictWords[review.review]) {
+      const by = review.reviewer ? ` by ${review.reviewer}` : '';
+      events.push({
+        kind: 'feedback',
+        id: `review:${review.id}:${review.review}:${review.at}`,
+        text: `review #${review.id} ${verdictWords[review.review]}${by}`,
+      });
     }
   }
   let ci = ciSeen ?? null;

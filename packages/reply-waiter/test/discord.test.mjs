@@ -71,7 +71,10 @@ const fakeDiscord = ({ channelType = 0, pages = [[]], calls = [] } = {}) => {
 
 const noPause = async () => {};
 
-beforeEach(() => forgetDiscordCaches());
+beforeEach(() => {
+  forgetDiscordCaches();
+  process.env.REPLY_WAITER_STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-waiter-discord-state-'));
+});
 
 test('a Discord message sent through an MCP tool starts a watch on its channel', () => {
   const thread = postedComment(mcpPost);

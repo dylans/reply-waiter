@@ -14,6 +14,7 @@ import { keyHelp, serviceCredential } from './reply-waiter.mjs';
 import { instanceToken, issuesUrl, readConfig as sentryConfig, tokenEnvName } from './sentry-watcher.mjs';
 import { readConfig as slackConfig, slackToken } from './slack-watcher.mjs';
 import { configPath, hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
+import { signInRefused } from './poll-failures.mjs';
 import { pollRecords } from './watcher-health.mjs';
 import { amadanProblem, amadanSignInProblem } from './amadan-source.mjs';
 import { ageOf, readHolder, readJsonFile, scrub, stillHolds } from './wake-engine/index.mjs';
@@ -21,7 +22,6 @@ import { ageOf, readHolder, readJsonFile, scrub, stillHolds } from './wake-engin
 const dayMs = 24 * 60 * 60 * 1000;
 const keptMs = 7 * dayMs;
 const failuresBeforeBroken = 3;
-const signInRefused = /\b401\b|sign-in answered 400|gh auth token|\b(invalid_auth|not_authed|token_expired|token_revoked|account_inactive|invalid_grant)\b/;
 const agentNames = { claude: 'Claude Code', codex: 'Codex' };
 const samples = {
   gitlab: ['Bash'], amadan: ['Bash'],
@@ -357,9 +357,9 @@ function pollHealth({ provider, records, config, running, now }) {
   const lastAt = [lastSuccessAt, result.lastErrorAt].filter(Boolean).sort().at(-1);
   if (failing.length) {
     const worst = failing.sort((a, b) => b.failures - a.failures)[0];
-    const broken = failing.find(record => record.failures >= failuresBeforeBroken || signInRefused.test(record.error));
-    const { target, failures, error } = failing.find(record => signInRefused.test(record.error)) ?? worst;
-    return { ...result, state: signInRefused.test(error) ? 'sign-in refused' : 'failing', broken: Boolean(broken), error, failures, ...(!['all', 'threads'].includes(target) && { target }) };
+    const broken = failing.find(record => record.failures >= failuresBeforeBroken || signInRefused(record.error));
+    const { target, failures, error } = failing.find(record => signInRefused(record.error)) ?? worst;
+    return { ...result, state: signInRefused(error) ? 'sign-in refused' : 'failing', broken: Boolean(broken), error, failures, ...(!['all', 'threads'].includes(target) && { target }) };
   }
   if (!lastAt) return result;
   result.state = 'ok';

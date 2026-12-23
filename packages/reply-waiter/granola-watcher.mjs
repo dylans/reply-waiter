@@ -9,7 +9,8 @@ import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, co
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
-import { recordPoll } from './watcher-health.mjs';
+import { signInRefused } from './poll-failures.mjs';
+import { dailyNotice, recordPoll } from './watcher-health.mjs';
 import {
   claimLock, exitWhenCodeChanges, isMainModule, mailbox, readHookInput, readJsonFile, releaseLock,
   insideFolder, sessionFor, stateFiles, touchSession, unreadAfterMs, writeJsonFile,
@@ -17,6 +18,7 @@ import {
 
 const apiUrl = 'https://public-api.granola.ai/v1';
 const defaultPollSeconds = 300;
+const retryNoteMs = 24 * 60 * 60 * 1000;
 
 const lowered = list => (Array.isArray(list) ? list.map(item => String(item).toLowerCase()).filter(Boolean) : []);
 
@@ -85,7 +87,30 @@ const granolaGet = async (url, key, fetchImpl) => {
   return response.json();
 };
 
-async function newNotes({ key, since, seen, fetchImpl = fetch }) {
+async function readNotes({ ids, retry, key, now, fetchImpl, onError }) {
+  const notes = [];
+  const again = [];
+  let rateLimited = false;
+  for (const id of ids) {
+    const since = retry.find(entry => entry.id === id)?.since ?? now;
+    if (rateLimited) {
+      again.push({ id, since });
+      continue;
+    }
+    try {
+      notes.push(await granolaGet(`${apiUrl}/notes/${id}`, key, fetchImpl));
+    } catch (error) {
+      if (signInRefused(error)) throw error;
+      if (/ 404$/.test(error.message)) continue;
+      rateLimited = / 429$/.test(error.message);
+      onError(error);
+      if (Date.parse(now) - Date.parse(since) < retryNoteMs) again.push({ id, since });
+    }
+  }
+  return { notes, retry: again };
+}
+
+async function updatedNotes({ key, since, fetchImpl }) {
   const summaries = [];
   let cursor = null;
   do {
@@ -97,12 +122,7 @@ async function newNotes({ key, since, seen, fetchImpl = fetch }) {
     summaries.push(...(page.notes ?? []));
     cursor = page.hasMore ? page.cursor : null;
   } while (cursor);
-  const fresh = summaries.filter(note => !note.deleted_at && !seen.includes(note.id));
-  const notes = [];
-  for (const summary of fresh) {
-    notes.push(await granolaGet(`${apiUrl}/notes/${summary.id}`, key, fetchImpl));
-  }
-  return notes;
+  return summaries;
 }
 
 export function wakeMessage(matches) {
@@ -122,15 +142,19 @@ const readState = () => readJsonFile(stateFile(), {});
 
 const writeState = state => writeJsonFile(stateFile(), state);
 
-export async function check({ config, key, state, now = () => new Date().toISOString(), fetchImpl = fetch }) {
+export async function check({ config, key, state, now = () => new Date().toISOString(), fetchImpl = fetch, onError = () => {} }) {
   const startedAt = now();
   const since = state.since ?? new Date(Date.parse(startedAt) - 60 * 60 * 1000).toISOString();
   const seen = state.seen ?? [];
-  const notes = await newNotes({ key, since, seen, fetchImpl });
+  const updated = await updatedNotes({ key, since, fetchImpl });
+  const deleted = new Set(updated.filter(note => note.deleted_at).map(note => note.id));
+  const waiting = [...(state.retry ?? []), ...updated].map(note => note.id);
+  const ids = [...new Set(waiting)].filter(id => !deleted.has(id) && !seen.includes(id));
+  const { notes, retry } = await readNotes({ ids, retry: state.retry ?? [], key, now: startedAt, fetchImpl, onError });
   const matches = notes.map(note => noteMatch(note, config)).filter(Boolean);
   return {
     matches,
-    state: { since: startedAt, seen: [...seen, ...notes.map(note => note.id)].slice(-500) },
+    state: { since: startedAt, seen: [...seen, ...matches.map(({ note }) => note.id)].slice(-500), retry },
   };
 }
 
@@ -220,7 +244,7 @@ if (isMainModule(import.meta.url)) {
   reportUncaught(reporter);
   exitWhenCodeChanges(import.meta.url, { lockDir: stateDir() });
   const config = readConfig();
-  const key = granolaKey();
+  let key = granolaKey();
   if (!config || !key) {
     process.exit(0);
   }
@@ -242,19 +266,27 @@ if (isMainModule(import.meta.url)) {
   if (!polling) process.exit(0);
   try {
     while (Date.now() < giveUpAt) {
-      const result = await check({ config, key, state: readState() }).catch(error => {
+      let failure = null;
+      const onError = error => reporter.reportOnce(`note:${error.message}`, error, { service: 'granola' });
+      const result = await check({ config, key, state: readState(), onError }).catch(error => {
+        failure = error;
         recordPoll('granola', error);
         return reporter.reportOnce(`check:${error.message}`, error, { service: 'granola' }).then(() => null);
+      });
+      const notice = dailyNotice({
+        service: 'granola', name: 'Granola', missing: 'Matching meeting notes', session, error: failure,
+        renew: 'set GRANOLA_API_KEY or save a new key in Keychain as reply-waiter-granola',
       });
       if (result) {
         recordPoll('granola');
         writeState(result.state);
-        const message = wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile);
-        if (message) {
-          releaseLock(lock);
-          wakeWatcher(message);
-        }
       }
+      const message = notice ?? (result && wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile));
+      if (message) {
+        releaseLock(lock);
+        wakeWatcher(message);
+      }
+      if (signInRefused(failure)) key = granolaKey() ?? key;
       if (schedulePoll(config.pollSeconds * 1000)) break;
       await pauseFor(config.pollSeconds * 1000);
     }

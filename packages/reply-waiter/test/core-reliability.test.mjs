@@ -104,6 +104,7 @@ test('a Teams chat is read back to the last position, not just to the latest com
   ];
   const fetchImpl = async url => {
     if (String(url).includes('login.microsoftonline.com')) return Response.json({ access_token: 'x', expires_in: 3600 });
+    if (String(url).includes('/me?')) return Response.json({ id: 'u-me' });
     requested.push(String(url));
     return Response.json(pages.shift());
   };
@@ -480,10 +481,12 @@ test('the sign-in command proves to Google that it started the sign-in', async t
     `require('node:fs').writeFileSync(${JSON.stringify(at('link'))}, process.argv[2]);`,
     `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(visit)}, process.argv[2]], { detached: true, stdio: 'ignore' }).unref();`,
   ].join('\n'), { mode: 0o700 });
-  fs.writeFileSync(at('security'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  fs.writeFileSync(at('security'), `#!/bin/sh\necho "$@" > "${at('arguments')}"\ncat > "${at('saved')}"\n`, { mode: 0o700 });
   const env = { HOME: home, USER: 'fixture', PATH: `${home}:/bin:/usr/bin`, NODE_OPTIONS: `--import=${JSON.stringify(at('fetch.mjs'))}` };
   const result = await runScript(['google-sign-in.mjs', at('client.json')], { env });
   assert.equal(result.code, 0, result.stderr);
+  assert.equal(fs.readFileSync(at('arguments'), 'utf8'), '-i\n');
+  assert.match(fs.readFileSync(at('saved'), 'utf8'), /^add-generic-password .*refresh_token.*fixture/);
   const sent = new URLSearchParams(fs.readFileSync(at('exchange'), 'utf8'));
   assert.equal(sent.get('code'), 'mine');
   const challenge = new URL(fs.readFileSync(at('link'), 'utf8')).searchParams.get('code_challenge');

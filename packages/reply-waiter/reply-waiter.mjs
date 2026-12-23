@@ -14,7 +14,7 @@ import {
 } from './thread-routing.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { oneLine, outsideNote, plainLines, quoted } from './outside-text.mjs';
-import { answerError, countFailure, tellOnceADay } from './poll-failures.mjs';
+import { answerError, countFailure, signInRefused, tellOnceADay } from './poll-failures.mjs';
 import { gitlabCredential, gitlabFetch, glabToken, trustsGitlab } from './gitlab-fetch.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { recordThreadPoll } from './watcher-health.mjs';
@@ -959,6 +959,8 @@ export function missingKeyNotice(service) {
   ].join('\n');
 }
 
+const renewal = service => (keyHelp[service] ?? '').split(': ').slice(1).join(': ').split('. ')[0].replace('register an Entra app, then ', '');
+
 const amadanFailure = error => amadanProblem(/ 401$/.test(error.message) ? 'signed-out' : 'missing');
 
 export function failingNotice(service, error) {
@@ -967,7 +969,7 @@ export function failingNotice(service, error) {
     `reply-waiter: checks for ${serviceName[service]} replies keep failing (${oneLine(error.message)}).`,
     ...(service === 'amadan' && / 401$| ENOENT$/.test(error.message)
       ? [`${amadanFailure(error).text}. ${amadanFailure(error).fix}`]
-      : / 401$/.test(error.message) ? ['The saved sign-in was refused, so it needs renewing.'] : []),
+      : signInRefused(error) ? [`The saved sign-in was refused, so it needs renewing: ${renewal(service)}.`] : []),
     ...(proxied ? [`The credential proxy answers 503 when it has no saved ${serviceName[service]} credential.`] : []),
     "It keeps trying, but replies there won't wake this session until a check works.",
     'Tell the person this once, then carry on.',
@@ -1025,13 +1027,16 @@ export function readAgentComments(sessionId) {
 
 const remembered = credentialFor => {
   const known = new Map();
-  return (service, thread) => {
-    const key = `${service} ${thread.host ?? thread.hub ?? ''}`;
-    if (!known.has(key)) {
-      known.set(key, credentialFor(service, thread));
+  const refused = new Set();
+  const keyOf = (service, thread) => `${service} ${thread.host ?? thread.hub ?? ''}`;
+  const read = (service, thread) => {
+    const key = keyOf(service, thread);
+    if (!known.has(key) || refused.delete(key)) {
+      known.set(key, credentialFor(service, thread) ?? known.get(key));
     }
     return known.get(key);
   };
+  return Object.assign(read, { readAgain: (service, thread) => refused.add(keyOf(service, thread)) });
 };
 
 const defaultEventMode = kind => (kind === 'thread' ? 'batch' : 'wake');
@@ -1129,7 +1134,8 @@ export async function runThreadHook({
   const followEvents = (watch, activity) => {
     const { service } = watch.thread;
     const key = eventSources[service].key(watch.thread);
-    const found = eventSources[service].find({ activity, seenDiscussions: watch.discussions, ciSeen: store.json.readJson(`${service}-ci`, key, null) });
+    const since = watch.thread.since ?? watch.thread.postedAt;
+    const found = eventSources[service].find({ activity, since, seenDiscussions: watch.discussions, ciSeen: store.json.readJson(`${service}-ci`, key, null) });
     if (JSON.stringify(found.discussions) !== JSON.stringify(watch.discussions ?? null)) {
       watch.discussions = found.discussions;
       store.json.writeJson('watch', watch.id, watch);
@@ -1186,8 +1192,17 @@ export async function runThreadHook({
       });
       const reply = joinReplies(incoming);
       const delivering = incoming.map(item => item.id);
-      if (reply && !activity.events?.length) return { reply, delivering };
+      const readOn = () => {
+        if (activity.read) watch.thread = { ...watch.thread, read: activity.read };
+      };
+      if (reply && !activity.events?.length) {
+        readOn();
+        return { reply, delivering };
+      }
       const outcome = watch.thread.service in eventSources ? followEvents(watch, activity) : null;
+      const readBefore = JSON.stringify(watch.thread.read);
+      readOn();
+      if (!reply && JSON.stringify(watch.thread.read) !== readBefore) store.json.writeJson('watch', watch.id, watch);
       if (key && activity.snapshot && JSON.stringify(activity.snapshot) !== JSON.stringify(previous)) {
         store.json.writeJson('amadan-snapshot', key, activity.snapshot);
       }
@@ -1197,6 +1212,7 @@ export async function runThreadHook({
     } catch (error) {
       const { lost, tell, ...failures } = countFailure(watch.failures, error);
       onPoll(watch.thread.service, error);
+      if (failures.refused === 'sign-in') credential.readAgain(watch.thread.service, watch.thread);
       if (failures.refusals === 0) onPollError(error, watch.thread.service);
       if (lost) return { notice: stoppedNotice(watch.thread, error), terminal: true };
       watch.failures = failures;

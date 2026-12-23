@@ -39,7 +39,8 @@ Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. 
 - After a reply, the hook keeps the thread and remembers what it delivered. A second reply sent while the agent works arrives at its next hook run, even if the agent has commented again since.
 - Reply text arrives quoted, with `> ` before each line and hidden control characters removed, so it can't be mistaken for a notice from the hook.
 - It gives up after 24 hours (14 days on Amadan), or when the service refuses five checks in a row with a 403 or 404, and says so. A rate limit doesn't count as a refusal.
-- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so at most once a day per service in each session, and keeps trying.
+- If checks keep failing for another reason, such as an outage or an expired sign-in, it says so at most once a day per service in each session, and keeps trying. An expired sign-in never ends a wait early. Once you renew it in Keychain or the service's CLI, the wait carries on by itself. A new environment variable needs a new session.
+- The Slack requests, GlitchTip or Sentry, and Granola watchers follow the same once-a-day rule after three failed checks in a row. Each GlitchTip or Sentry instance counts as its own service.
 - One wait per thread per session.
 - A reply on a thread whose session has ended goes to the next live session, or to the digest. See [Nothing goes unread](#nothing-goes-unread).
 
@@ -237,7 +238,7 @@ These options are off until set in the hook environment. The first poll establis
 
 Without a profile, these events wake the session. Presets and overrides can mute or batch them. A reply ends the watch. Verdicts, handoffs, dependency updates and CI leave it active.
 
-Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Each check of a discussion is one `discuss show`. A branch takes one list, one CI read and one `discuss show` per discussion with new activity, up to ten. When different branches in one repo are watched together, they share one `discuss list -state all` per check.
+Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Each check of a discussion is one `discuss show`. A branch takes one list, one CI read and one `discuss show` per discussion with new replies, up to ten. When more are waiting, the oldest replies come first and the rest follow at the next checks. When different branches in one repo are watched together, they share one `discuss list -state all` per check.
 
 **Long waits.** Discussions and branches are watched for 14 days from the agent's latest post. The inbox and every other service keep 24 hours. Claude Code ends a waiting hook after its `timeout` (24 hours in the example settings), and the next hook run in the session picks the wait up again. A session left open and idle for longer than that hears nothing until its next turn ends or another session takes the wait over.
 
@@ -247,7 +248,7 @@ Reads go through the CLI's documented commands: `amadan discuss show -json` for 
 
 **Not covered.** Encrypted (`private_e2ee`) repos: the hub cannot read their discussions or CI, and the CLI has no read path for them yet, so their watches end after five refusals. Releases: the CLI can create, edit, undo and withdraw a release, but has no documented way to list or read one, so nothing wakes on them. Amadan has no deploy concept, so there is no deploy provider.
 
-`security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing.
+`security add-generic-password … -w` with no value prompts for the token, but that prompt needs a real terminal; it gets no input from Claude Code's `!` prefix and saves nothing. The Google and Microsoft sign-in scripts save through `security -i`, which reads the token from standard input, so it never appears in the process list.
 
 Check a token without printing it:
 
@@ -288,7 +289,7 @@ Only text authored by the configured owner can wake a session. Bot and app messa
 The agent comments through an Atlassian MCP tool that adds, creates or replies to a comment (such as `addCommentToJiraIssue`, `addOrEditJiraIssueComment`, `createConfluenceFooterComment` or `jira_add_comment`; edits and reads are skipped), or with `curl` or `fetch` posting to `/rest/api/3/issue/<KEY>/comment` or `/wiki/api/v2/footer-comments` (or `inline-comments`). The site comes from the posted comment's `self` link, its `_links.base`, the request URL, or the tool's `cloudId` (a site URL, or a cloud id read through `api.atlassian.com/ex/…`). It must be an Atlassian Cloud address: `https://<site>.atlassian.net` or `https://api.atlassian.com`.
 
 - **Jira:** comments aren't threaded, so the hook reads the issue's comments newest first (`GET /rest/api/3/issue/<KEY>/comment?orderBy=-created`) and includes newer comments from people other than the agent. It skips app accounts.
-- **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and includes replies from other people. Names come from one `users-bulk` lookup per person. A new top-level comment on the page, instead of a reply, doesn't wake it.
+- **Confluence:** the hook reads the replies under the agent's comment, or under the comment it replied to (`GET /wiki/api/v2/footer-comments/<id>/children`, or `inline-comments`), and includes replies from other people. Names come from one `users-bulk` lookup per person. An edit to an older reply doesn't count as a new one. A new top-level comment on the page, instead of a reply, doesn't wake it.
 
 Jira and Confluence always poll; they don't go through a Wake server. Replies are the `reply` kind, so they wake under every preset.
 
@@ -302,7 +303,7 @@ What wakes the session, from anyone but the agent and never from a bot:
 - a message that mentions the agent's bot or the user that posted the message;
 - in a thread channel, any message after the agent's.
 
-Other messages in a regular channel never wake it, so a busy channel stays quiet until someone answers the agent. A thread someone starts on the agent's message is a new channel the hook does not read; a reply or mention in the parent channel still wakes it. The hook asks Discord once per waiter who the bot is and what kind of channel it posted in. On a 429 it waits for Discord's `retry_after` and tries again. A 401, 403 or 404 ends the wait. Discord always polls.
+Other messages in a regular channel never wake it, so a busy channel stays quiet until someone answers the agent. A thread someone starts on the agent's message is a new channel the hook does not read; a reply or mention in the parent channel still wakes it. The hook asks Discord once per waiter who the bot is and what kind of channel it posted in. On a 429 it waits for Discord's `retry_after` and tries again. Five answers in a row of 403 or 404 end the wait. Its place in the channel is saved, so a new process carries on where the last one stopped. Discord always polls.
 
 The bot needs View Channels and Read Message History in the channel, and the Message Content intent turned on in the developer portal; without the intent, Discord sends an empty text for any message that doesn't mention the bot, so the wake names who answered but not what they said.
 
@@ -332,8 +333,8 @@ The agent posts a Teams channel message, replies in a channel thread, posts in a
 
 | The agent called | The hook reads | It wakes on |
 |---|---|---|
-| `POST /teams/{team}/channels/{channel}/messages`, or `…/messages/{id}/replies` | `GET /teams/{team}/channels/{channel}/messages/{root}/replies` | new replies in that thread from people other than the agent |
-| `POST /chats/{chat}/messages` | `GET /chats/{chat}/messages`, newest first, until it reaches the agent's message | new chat messages after the agent's |
+| `POST /teams/{team}/channels/{channel}/messages`, or `…/messages/{id}/replies` | `GET /teams/{team}/channels/{channel}/messages/{root}/replies` | new replies in that thread from anyone but you |
+| `POST /chats/{chat}/messages` | `GET /chats/{chat}/messages`, newest first, until it reaches the agent's message | new chat messages after the agent's from anyone but you |
 | `POST /me/sendMail` | Sent Items for that subject, to find the conversation, then `GET /me/messages?$filter=conversationId eq '…'` | new emails in the conversation from anyone but you |
 | `POST /me/messages/{id}/reply`, `replyAll` or `forward` | that email's conversation, as above | the same |
 
@@ -742,7 +743,7 @@ Queued policy decisions stay in the local mailbox. Before delivery the watcher c
 - `people`: a name or email of an attendee, invitee or the organizer;
 - `keywords`: words in the title or the summary.
 
-Matching ignores case. With no filters, or no key, it does nothing. Each note wakes a session once.
+Matching ignores case. With no filters, or no key, it does nothing. Each note wakes a session once. A note that didn't match is looked at again when it is updated, so renaming it can still wake a session. A note Granola can't return is skipped if it is gone, and otherwise tried again for a day.
 
 Which session: filters at the top of the file match for any session, as before. To keep meetings with one team out of sessions working on something else, put filters under `filters`, each with a `folder`. A note that matches only folder filters wakes the newest live session working in that folder or below it, and goes to the digest when no such session is running. A note that also matches a top-level filter wakes whichever session is watching.
 
@@ -827,7 +828,7 @@ Codex uses polling even when Claude Code waits for a Wake server signal.
 What wakes a session, each on by default and switched off with `false` under `events`:
 
 - `new`: an issue first seen after the watcher started. The first look only remembers what is already open, so an existing backlog never wakes anyone.
-- `regression`: an issue that left the unresolved list and came back, or one Sentry marks regressed.
+- `regression`: an issue that left the unresolved list and came back, or one Sentry marks regressed. The watcher reads up to 1,000 open issues per project. Past that, only Sentry's own mark counts.
 - `spike`: an open issue that gained `events` events within `minutes` minutes (100 in 60 by default), once per window.
 - `assigned`: an issue newly assigned to you; `me` lists the email, user name or id GlitchTip or Sentry uses for you.
 
