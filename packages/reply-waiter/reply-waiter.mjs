@@ -1401,6 +1401,10 @@ if (isMainModule(import.meta.url)) {
       return 'unavailable';
     });
     for (let reply = await nextReply(); reply !== 'unavailable'; reply = await nextReply()) {
+      if (reply?.id && watch.thread.delivered?.includes(reply.id)) {
+        await gate.pause(wakeRetryMs);
+        continue;
+      }
       if (reply) {
         const entry = queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
         if (reply.id) markDelivered(store, watch, [reply.id]);

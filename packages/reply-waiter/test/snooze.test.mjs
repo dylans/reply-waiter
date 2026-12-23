@@ -69,6 +69,8 @@ import { syncBuiltinESMExports } from 'node:module';
 const pause = timers.setTimeout;
 timers.setTimeout = ms => pause(Math.min(ms, 40));
 syncBuiltinESMExports();
+const realNow = Date.now;
+Date.now = () => realNow() + (fs.existsSync(${JSON.stringify(file('ahead'))}) ? Number(fs.readFileSync(${JSON.stringify(file('ahead'))}, 'utf8')) : 0);
 globalThis.fetch = async url => {
   const { pathname } = new URL(url);
   fs.appendFileSync(${JSON.stringify(file('calls'))}, pathname + '\\n');
@@ -318,6 +320,43 @@ test('replies are held, the thread is still checked, and no other session gets t
   assert.equal(fs.existsSync(m.file('thread-pending-a.json')), false);
 });
 
+test('a reply that comes through a Wake server is held once, and the wait goes on', { timeout: 30000 }, async t => {
+  const m = machine(t, { WAKE_URL: 'https://wake.example' });
+  fs.writeFileSync(m.file('cloudflared'), '#!/bin/sh\necho token\n', { mode: 0o700 });
+  const fired = (item, summary) => m.write('answer-w1.json', { body: { status: 'fired', change: { item, summary } } });
+  m.write('answer-waits.json', { body: { wait_id: 'w1' } });
+  fired('r1', 'Blue, please.');
+  m.snooze('2h');
+  const hook = m.start(['reply-waiter.mjs'], linearPost);
+  await until(() => m.held().length === 1, 'the first reply');
+  await pause(400);
+  assert.equal(m.held().length, 1);
+  assert.equal(fs.existsSync(m.file('thread-pending-a.json')), false);
+  fired('r2', 'Correction: green.');
+  await until(() => m.held().length === 2, 'the second reply');
+  m.snooze('off');
+  const { code, stderr } = await hook.ended;
+  assert.equal(code, 2);
+  assert.match(stderr, /held 2 updates[\s\S]*Blue, please[\s\S]*Correction: green/);
+});
+
+test('a change from a Wake watch is held as a reply', { timeout: 30000 }, async t => {
+  const input = { hook_event_name: 'PostToolUse', tool_name: 'mcp__wake__watch', tool_input: {}, tool_response: { wait_id: 'w1', targets: ['github:acme/app'] } };
+  const wake = (m, ...args) => {
+    fs.writeFileSync(m.file('cloudflared'), '#!/bin/sh\necho token\n', { mode: 0o700 });
+    m.write('answer-w1.json', { body: { status: 'fired', change: { source: 'github', kind: 'merged', keys: ['acme/app#4'] } } });
+    m.snooze('2h', ...args);
+    return m.start(['reply-waiter.mjs'], input);
+  };
+  const m = machine(t, { WAKE_URL: 'https://wake.example' });
+  const hook = wake(m);
+  await until(() => m.held().length === 1, 'the change');
+  m.snooze('off');
+  assert.match((await hook.ended).stderr, /snooze held[\s\S]*merged on acme\/app#4/);
+  const { stderr } = await wake(machine(t, { WAKE_URL: 'https://wake.example' }), '--except', 'reply').ended;
+  assert.match(stderr, /^GitHub: merged/);
+});
+
 test('an excepted reply wakes as usual', { timeout: 30000 }, async t => {
   const m = machine(t);
   m.snooze('2h', '--except', 'reply');
@@ -533,6 +572,40 @@ test('a snoozed session still counts as open after a day without a turn', { time
   assert.equal(m.read('sentry-sessions.json').b.seenAt, seenAt);
   assert.ok(hook.running());
 });
+
+const waiting = {
+  github: { hook: 'github-watcher.mjs', config: dir => ({ repos: ['acme/app'], folders: { [dir]: 'acme/app' } }) },
+  gitlab: { hook: 'gitlab-watcher.mjs', config: dir => ({ projects: [{ host: 'gitlab.example', project: 'acme/app', folder: dir }] }) },
+  sentry: { hook: 'sentry-watcher.mjs', config: dir => ({ instances: { main: { url: 'https://errors.example', org: 'org' } }, projects: [{ instance: 'main', project: 'app', folder: dir }] }) },
+  granola: { hook: 'granola-watcher.mjs', config: () => ({ titles: ['planning'] }) },
+  slack: { hook: 'slack-watcher.mjs', config: dir => ({ ownerUserId: 'U1', channels: ['C1'], folder: dir }), prepare: m => {
+    m.write('answer-auth.test.json', { body: { ok: true, user_id: 'U1', team_id: 'T1' } });
+    m.write('answer-conversations.history.json', { body: { ok: true, messages: [] } });
+  } },
+  peers: { hook: 'peer-messages.mjs' },
+  deploy: { hook: 'deploy-watcher.mjs', prepare: m => m.write('deploy-watch-w.json', { id: 'w', session: 'a', provider: 'github', target: {}, merge: { via: 'github', repo: 'acme/app', pull: '4' }, startedAt: new Date().toISOString(), giveUpAt: new Date(Date.now() + 9 * day).toISOString() }) },
+  'a second session': { hook: 'gitlab-watcher.mjs', config: dir => ({ projects: [{ host: 'gitlab.example', project: 'acme/app', folder: dir }] }), prepare: m => m.write('gitlab-watcher.lock', String(process.pid)) },
+  'the Codex worker': { hook: 'codex-watchers.mjs', args: dir => ['c', dir], config: dir => ({ projects: [{ host: 'gitlab.example', project: 'acme/app', folder: dir }], agents: ['codex'] }), name: 'gitlab' },
+};
+
+for (const [name, { hook, config, prepare, args, name: configName = hook.split('-')[0] }] of Object.entries(waiting)) {
+  test(`${name}: waiting goes on past a day while snoozed, and ends without a snooze`, { timeout: 30000 }, async t => {
+    const endsAfterADay = async snoozed => {
+      const m = machine(t);
+      fs.writeFileSync(m.file('gh'), '#!/bin/sh\ncase "$*" in *user*) echo \'[{"login":"reader"}]\' ;; *) echo "[]" ;; esac\n', { mode: 0o700 });
+      if (config) m.configure(configName, config(m.dir));
+      prepare?.(m);
+      if (snoozed) m.snooze('2d');
+      const wait = m.start([hook, ...(args?.(m.dir) ?? [])]);
+      await pause(500);
+      assert.ok(wait.running());
+      m.write('ahead', String(25 * hour));
+      const ended = await Promise.race([wait.ended, pause(1200)]);
+      return Boolean(ended);
+    };
+    assert.deepEqual([await endsAfterADay(true), await endsAfterADay(false)], [false, true]);
+  });
+}
 
 const codexPost = { ...linearPost, session_id: 'c' };
 
