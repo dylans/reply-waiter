@@ -1,5 +1,11 @@
 # @dylans/agent-wake-engine
 
+## 0.6.3
+
+### Patch Changes
+
+- fb3019f: A lock released while another process is claiming it can no longer end up with two owners.
+
 ## 0.6.2
 
 ### Patch Changes
