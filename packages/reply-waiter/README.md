@@ -788,7 +788,7 @@ node ~/.claude/hooks/cli.mjs snooze off
 - **Notices**, such as an expired sign-in, are held too. If you excepted a kind that service reports, its notices get through, because you'd otherwise wait for something that can't arrive.
 - **Held updates.** Checks go on as usual, and each update is saved for the session it belongs to. When the snooze ends or you switch it off, the session gets them all in one wake that says they were held. Text over 64 KB arrives in parts.
 - **Waits.** A wait that would run out during a snooze lasts until ten minutes after it.
-- **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, notices and updates held for a Codex session stay with their session.
+- **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, sign-in notices and updates held for a Codex session stay with their session.
 - **Codex.** In queue mode a background worker queues the held updates when the snooze ends. In Stop mode they arrive during the wait at the end of a turn, or at the end of the next turn.
 
 An expired or unreadable snooze file holds nothing. [`doctor`](#doctor-find-out-why-nothing-wakes-you) shows a running snooze first.
