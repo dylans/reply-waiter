@@ -8,7 +8,7 @@
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/reply-waiter.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           }
         ]
       },
@@ -35,49 +35,49 @@
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/reply-waiter.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/github-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/granola-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/slack-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/sentry-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/gitlab-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/deploy-watcher.mjs\"",
             "asyncRewake": true,
-            "timeout": 7500
+            "timeout": 691200
           },
           {
             "type": "command",
             "command": "node \"$HOME/.claude/hooks/peer-messages.mjs\"",
             "asyncRewake": true,
-            "timeout": 86400
+            "timeout": 691200
           }
         ]
       }

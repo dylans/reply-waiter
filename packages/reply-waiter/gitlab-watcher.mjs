@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { configuredOrigin, proxyEnabled } from './proxy-client.mjs';
-import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
+import { agent, updateSessions, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, projectStore, routeProjects, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
+import { eventAlert, waitForPending, wakeGate } from './wake-gate.mjs';
+import { afterSnooze } from './snooze.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { gitlabDefaults as defaults, gitlabProjectDefaults } from './watcher-defaults.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -444,19 +445,21 @@ if (isMainModule(import.meta.url)) {
   fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
   const waiting = [...heldProjects('gitlab', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.events ?? []), ...(store.box.take('batch', session)?.events ?? [])];
-  if (waiting.length > 0) {
-    wakeWatcher(wakeWithHint(waiting, profile));
-  }
+  const gate = wakeGate({ session, source: 'gitlab' });
+  const alert = (events, notices) => eventAlert({
+    source: 'gitlab', notices, events, kindsOf: event => [kindFor(event)], render: share => wakeWithHint(share, profile),
+  });
+  gate.wake(alert(waiting));
   const lock = path.join(stateDir(), 'gitlab-watcher.lock');
   const giveUpAt = Date.now() + giveUpAfterMs;
   const polling = claimLock(lock) || await waitForPending('gitlab', session, {
-    lock, giveUpAt, take: () => store.box.take('pending', session), message: share => wakeWithHint(share.events, profile),
+    gate, lock, giveUpAt, take: () => store.box.take('pending', session), alert: share => alert(share.events),
   });
   if (!polling) process.exit(0);
   try {
     const onError = (error, project, key) => reporter.reportOnce(`${projectKey(project)}:${key ?? error.message}`, error, { service: 'gitlab' });
     const rules = await configuredRules(config, onError);
-    while (Date.now() < giveUpAt) {
+    while (Date.now() < afterSnooze(giveUpAt)) {
       const now = new Date().toISOString();
       const result = await check({
         config,
@@ -470,17 +473,11 @@ if (isMainModule(import.meta.url)) {
         recordOff(store.dir, result.holds, now);
         recordOff(store.dir, result.readinessDigest, now);
         store.saveState(result.state);
-        const message = [
-          ...failureNotices(store.dir, config.projects, result.failures, now),
-          wakeWithHint(deliver({ events: result.events, config, store, session, profile, now }), profile),
-        ].filter(Boolean).join('\n');
-        if (message) {
-          releaseLock(lock);
-          wakeWatcher(message);
-        }
+        const notices = failureNotices(store.dir, config.projects, result.failures, now);
+        gate.wake(alert(deliver({ events: result.events, config, store, session, profile, now }), notices));
       }
       if (schedulePoll(config.pollSeconds * 1000)) break;
-      await pauseFor(config.pollSeconds * 1000);
+      await gate.pause(config.pollSeconds * 1000);
     }
   } finally {
     releaseLock(lock);

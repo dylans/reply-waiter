@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import { proxyEnabled, proxyGithub } from './proxy-client.mjs';
-import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, waitForPending, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
+import { agent, updateSessions, watches, schedulePoll, stateDir, configPath, giveUpAfterMs, failedPollsBeforeNotice, failureNotice, lastLine } from './watcher-runtime.mjs';
+import { eventAlert, waitForPending, wakeGate } from './wake-gate.mjs';
+import { afterSnooze } from './snooze.mjs';
 import { watcherOwner } from './watcher-ownership.mjs';
 import { commandOf, parsed, shellTools } from './hook-input.mjs';
 import { githubDefaults as defaults } from './watcher-defaults.mjs';
@@ -854,6 +855,12 @@ function githubRoutes(store, session, sessions, now) {
   return { unowned, hold, take };
 }
 
+const shareEntries = share => Object.entries(share).flatMap(([field, entries]) => entries.map(entry => ({ field, entry })));
+
+const shareOf = entries => entries.reduce((share, { field, entry }) => ({ ...share, [field]: [...share[field], entry] }), emptyShare());
+
+const kindsIn = ({ field, entry }) => (field === 'notices' ? [] : [kindOf(field, entry)]);
+
 export function deliver({ result, store, session, scope, now, waitMs = unreadAfterMs, profile = null }) {
   const claims = store.claims();
   const sessions = store.sessions();
@@ -1045,28 +1052,28 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     store.takeBatch(session) ?? emptyShare(),
     store.takePending(session) ?? emptyShare(),
   );
-  const messageFor = async (share, gh, me) => {
-    if (share.toReview.some(entry => entry.decision && entry.queuedAt)) {
-      const keep = entry => store[entry.decision.action === 'queue' ? 'addBatch' : 'addPending'](session, { toReview: [entry] });
-      await refreshReviews(share, { config: found, profile, gh, me, reporter, keep });
-    }
+  const gate = wakeGate({ session, source: 'github' });
+  const messageFor = share => {
     const wake = alertMessage(share, { config, store, session });
     const hint = profile && wake ? muteLine(share) : null;
     return wake && hint ? `${wake}\n${hint}` : wake;
   };
-  if (!config.quiet.digest) {
-    const message = await messageFor(takeWaiting());
-    if (message) wakeWatcher(message);
-  }
+  const alertFor = async (share, { gh, me, notices } = {}) => {
+    if (share.toReview.some(entry => entry.decision && entry.queuedAt)) {
+      const keep = entry => store[entry.decision.action === 'queue' ? 'addBatch' : 'addPending'](session, { toReview: [entry] });
+      await refreshReviews(share, { config: found, profile, gh, me, reporter, keep });
+    }
+    return eventAlert({ source: 'github', notices, events: shareEntries(share), kindsOf: kindsIn, render: entries => messageFor(shareOf(entries)) });
+  };
+  if (!config.quiet.digest) gate.wake(await alertFor(takeWaiting()));
   stateName = `github-watcher-${repoKey(slug)}`;
   const lock = path.join(stateDir(), `${stateName}.lock`);
   fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   const giveUpAt = Date.now() + giveUpAfterMs;
   let polling = claimLock(lock);
   if (!polling) {
-    const pending = await messageFor(takeWaiting());
-    if (pending) wakeWatcher(pending);
-    polling = await waitForPending('github', session, { lock, giveUpAt, take: () => store.takePending(session), message: share => messageFor(share) });
+    gate.wake(await alertFor(takeWaiting()));
+    polling = await waitForPending('github', session, { gate, lock, giveUpAt, take: () => store.takePending(session), alert: share => alertFor(share) });
   }
   if (!polling) process.exit(0);
   try {
@@ -1074,7 +1081,7 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
     const notifyReview = reviewTabNotifier({ config, store, profile, reporter });
     let gh, me;
     let initial = true;
-    while (Date.now() < giveUpAt) {
+    while (Date.now() < afterSnooze(giveUpAt)) {
       let result, failure;
       let signedOut = false;
       try {
@@ -1096,17 +1103,15 @@ if (runsAsScript && !['post', 'claim', 'handled', 'setup', 'mute', 'digest', 'bi
       }
       const failing = path.join(stateDir(), `${stateName}-failing.json`);
       const notice = signedOut ? signInNotice(failing) : pollFailureNotice(failing, failure);
-      const message = [notice, await messageFor(waiting, gh, me)].filter(Boolean).join('\n');
+      const ready = gate.admit(await alertFor(waiting, { gh, me, notices: notice ? [notice] : [] }));
       if (result) writeState(result.state);
-      if (message) {
-        releaseLock(lock);
-        wakeWatcher(message);
-      }
+      if (ready) gate.deliver(ready);
       if (signedOut) break;
       if (schedulePoll(config.pollSeconds * 1000)) break;
-      await pauseFor(config.pollSeconds * 1000);
+      await gate.pause(config.pollSeconds * 1000);
     }
   } finally {
     releaseLock(lock);
   }
+  await gate.settle();
 }

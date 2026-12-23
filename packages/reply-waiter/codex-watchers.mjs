@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { readProfile } from './presets.mjs';
 import { commandOf } from './hook-input.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
-import { queueArgs, runCodexQueue } from './peer-messages.mjs';
+import { admit, queueWake, startRelease, textAlert } from './wake-gate.mjs';
+import { afterSnooze } from './snooze.mjs';
 import { exitWhenCodeChanges, isMainModule, readJsonFile, releaseOwnLocks, stateFiles } from './wake-engine/index.mjs';
 import { configPath, giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
 
@@ -59,7 +60,7 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false,
   const active = new Map();
   const known = new Set();
   const refresh = () => {
-    const extended = Date.now() >= ordinaryUntil;
+    const extended = Date.now() >= afterSnooze(ordinaryUntil);
     const sources = enabled(names).filter(name => !extended || (name === 'amadan' && longestWait(session) > Date.now()));
     for (const name of known) {
       if (sources.includes(name)) continue;
@@ -99,13 +100,15 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false,
         if (Number(output) > 0) interval = Number(output);
       }
       active.set(name, Date.now() + interval);
-      const message = ready();
-      if (!message) return;
-      if (queue && runCodexQueue(queueArgs(session, message)).status !== 0) return;
-      if (!queue) messages.push(message);
+      const waiting = ready();
+      if (!waiting) return;
+      const alert = textAlert(waiting.text ?? waiting, waiting.kinds ?? []);
+      if (queue && queueWake(alert, { session, source: name }).status === 'failed') return;
+      if (!queue) messages.push(admit(alert, { session, source: name, tool: 'codex' })?.text);
       files.remove('ready', name);
     }));
-    return messages.join('\n\n');
+    if (queue) startRelease(session);
+    return messages.filter(Boolean).join('\n\n');
   };
   return {
     poll,
@@ -130,7 +133,7 @@ if (isMainModule(import.meta.url)) {
   const workers = watcherPolls({ session_id, cwd }, names, true, ordinaryUntil);
   if (workers?.claim()) {
     try {
-      const deadline = () => Math.max(ordinaryUntil, longestWait(session_id));
+      const deadline = () => Math.max(afterSnooze(ordinaryUntil), longestWait(session_id));
       while (workers.active() && Date.now() < deadline()) {
         await workers.poll(deadline());
         if (workers.active()) await pause(Math.min(workers.delay(), Math.max(0, deadline() - Date.now())));

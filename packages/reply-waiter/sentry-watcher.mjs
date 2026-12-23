@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { proxyCredential, providerFetch, proxyEnabled } from './proxy-client.mjs';
-import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { heldProjects, usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { agent, updateSessions, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, projectStore, routeProjects } from './watcher-runtime.mjs';
+import { eventAlert, waitForPending, wakeGate } from './wake-gate.mjs';
+import { activeSnooze, afterSnooze } from './snooze.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { signInRefused } from './poll-failures.mjs';
 import { dailyNotice, recordPoll } from './watcher-health.mjs';
@@ -369,19 +370,21 @@ if (isMainModule(import.meta.url)) {
   const folders = Object.fromEntries(config.projects.filter(project => project.folder && project.repo).map(project => [project.folder, project.repo]));
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), ...sessionPlace(input.cwd ?? process.cwd(), folders) }));
   const waiting = [...heldProjects('sentry', store, config.projects, projectKey, session), ...(store.box.take('pending', session)?.issues ?? []), ...(store.box.take('batch', session)?.issues ?? [])];
-  if (waiting.length > 0) {
-    wakeWatcher(wakeWithHint(waiting, profile));
-  }
+  const gate = wakeGate({ session, source: 'sentry' });
+  const alert = (events, notices) => eventAlert({
+    source: 'sentry', notices, events, kindsOf: () => ['issue'], render: share => wakeWithHint(share, profile),
+  });
+  gate.wake(alert(waiting));
   const lock = path.join(stateDir(), 'sentry-watcher.lock');
   const giveUpAt = Date.now() + giveUpAfterMs;
   const polling = claimLock(lock) || await waitForPending('sentry', session, {
-    lock, giveUpAt, take: () => store.box.take('pending', session), message: share => wakeWithHint(share.issues, profile),
+    gate, lock, giveUpAt, take: () => store.box.take('pending', session), alert: share => alert(share.issues),
   });
   if (!polling) process.exit(0);
   const wakeUrl = process.env.WAKE_URL?.replace(/\/+$/, '');
   const useWake = !proxyEnabled() && config.source === 'wake' && wakeUrl;
   try {
-    while (Date.now() < giveUpAt) {
+    while (Date.now() < afterSnooze(giveUpAt)) {
       const now = new Date().toISOString();
       const result = await check({
         config,
@@ -394,23 +397,19 @@ if (isMainModule(import.meta.url)) {
         store.saveState(result.state);
         const own = deliver({ events: result.events, config, store, session, profile, now });
         const notices = failingInstances({ config, failures: result.failures, session, dir: store.dir, now });
-        const message = [...notices, wakeWithHint(own, profile)].filter(Boolean).join('\n');
-        if (message) {
-          releaseLock(lock);
-          wakeWatcher(message);
-        }
+        gate.wake(alert(own, notices));
       }
       if (schedulePoll(config.pollSeconds * 1000)) break;
-      if (useWake) {
+      if (useWake && !activeSnooze()) {
         const token = accessToken(wakeUrl);
         const signal = token
           ? await waitForSignal({ wakeUrl, token, targets: wakeTargets(config), until: Math.min(giveUpAt, Date.now() + wakeFallbackMs) }).catch(() => null)
           : null;
         if (!signal) {
-          await pauseFor(config.pollSeconds * 1000);
+          await gate.pause(config.pollSeconds * 1000);
         }
       } else {
-        await pauseFor(config.pollSeconds * 1000);
+        await gate.pause(config.pollSeconds * 1000);
       }
     }
   } finally {

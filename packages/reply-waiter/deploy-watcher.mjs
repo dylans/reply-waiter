@@ -7,7 +7,9 @@ import path from 'node:path';
 import { proxyEnabled } from './proxy-client.mjs';
 import { rememberPush } from './watcher-ownership.mjs';
 import { registerSession } from './usage-routing.mjs';
-import { agent, codexPoll, wakeWatcher, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { agent, codexPoll, watches as enabledFor, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { eventAlert, wakeGate } from './wake-gate.mjs';
+import { afterSnooze } from './snooze.mjs';
 import { commandOf, shellTools } from './hook-input.mjs';
 import { oneLine } from './outside-text.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -530,10 +532,10 @@ const ownsDeploys = (store, session) =>
 
 export async function runWatcher({ session, store, profile = null, tools, pollMs = defaultPollSeconds * 1000, pid = process.pid, clock = Date.now, pause = pauseFor, waitEveryMs = waiterEveryMs }) {
   const at = () => new Date(clock()).toISOString();
-  const message = events => wakeMessage(events, profile);
+  const found = events => ({ events, message: wakeMessage(events, profile) });
   const held = [...(store.box.take('pending', session)?.deploys ?? []), ...(store.box.take('batch', session)?.deploys ?? []), ...takeStrays(store, session, at())];
   if (held.length > 0) {
-    return { message: message(held), role: 'held' };
+    return { ...found(held), role: 'held' };
   }
   const ownWatches = () => store.watches().some(watch => watch.session === session);
   if (store.watches().length === 0) {
@@ -552,14 +554,14 @@ export async function runWatcher({ session, store, profile = null, tools, pollMs
   }
   const stopAt = clock() + giveUpAfterMs + pollMs;
   try {
-    while (clock() < stopAt) {
+    while (clock() < afterSnooze(stopAt, store.dir, clock())) {
       polling ||= claimLock(store.sharedLock, pid);
       if (polling) {
         const { events, finished } = await pollWatches({ store, tools, now: at() });
         const mine = [...deliver({ events, store, session, profile, now: at() }), ...takeStrays(store, session, at())];
         finished.forEach(id => store.removeWatch(id));
         if (mine.length > 0) {
-          return { message: message(mine), role: 'poller' };
+          return { ...found(mine), role: 'poller' };
         }
         if (store.watches().length === 0) {
           return { message: null, role: 'poller' };
@@ -569,11 +571,11 @@ export async function runWatcher({ session, store, profile = null, tools, pollMs
       } else {
         const mine = takeOwn(store, session, at());
         if (mine.length > 0) {
-          return { message: message(mine), role: 'waiter' };
+          return { ...found(mine), role: 'waiter' };
         }
         if (!ownWatches()) {
           const late = takeOwn(store, session, at());
-          return { message: late.length > 0 ? message(late) : null, role: 'waiter' };
+          return { ...found(late), role: 'waiter' };
         }
         if (schedulePoll(waitEveryMs)) break;
         await pause(waitEveryMs);
@@ -623,10 +625,14 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
   const config = readConfig();
   fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   registerSession('deploy', input.session_id ?? 'session', agent);
-  const outcome = await runWatcher({
-    session: input.session_id ?? 'session',
+  const session = input.session_id ?? 'session';
+  const profile = readProfile();
+  const gate = wakeGate({ session, source: 'deploy' });
+  const watch = () => runWatcher({
+    session,
+    pause: gate.pause,
     store: deployStore(stateDir()),
-    profile: readProfile(),
+    profile,
     pollMs: config.pollSeconds * 1000,
     tools: {
       gh: makeGhJson(),
@@ -639,7 +645,8 @@ if (runsAsScript && !['mute', 'digest', 'post'].includes(process.argv[2])) {
       onError: (error, watch) => reporter.reportOnce(`${watch.provider}:${error.message}`, error, { service: watch.provider }),
     },
   });
-  if (outcome.message) {
-    wakeWatcher(outcome.message);
+  for (let outcome = await watch(); outcome.message; outcome = await watch()) {
+    gate.wake(eventAlert({ source: 'deploy', events: outcome.events, kindsOf: () => ['deploy'], render: events => wakeMessage(events, profile) }));
   }
+  await gate.settle();
 }

@@ -14,11 +14,11 @@ test('a waiting session leaves a live peer lock alone and releases its own locks
   const poll = path.join(dir, 'poll.lock');
   const run = (share, giveUpAt = 'Date.now() + 5000') => spawnSync(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs';
-    import { waitForPending } from './watcher-runtime.mjs';
+    import { textAlert, waitForPending, wakeGate } from './wake-gate.mjs';
     const lock = ${JSON.stringify(poll)};
     const holder = () => (fs.existsSync(lock) ? Number(fs.readFileSync(lock, 'utf8')) : null);
     const take = () => { console.log('taken while polling: ' + (holder() === process.pid)); return ${share}; };
-    const polling = await waitForPending('gitlab', 'test.one', { lock, take, message: async value => value, giveUpAt: ${giveUpAt} });
+    const polling = await waitForPending('gitlab', 'test.one', { gate: wakeGate({ session: 'test.one', source: 'gitlab' }), lock, take, alert: async value => textAlert(value, ['feedback']), giveUpAt: ${giveUpAt} });
     console.log('polling: ' + polling + ' ' + (holder() === process.pid));
   `], {
     cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8', timeout: 5000,
