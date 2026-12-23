@@ -1,5 +1,61 @@
 # @dylans/reply-waiter
 
+## 0.21.1
+
+### Patch Changes
+
+- e3e8e7a: Amadan waits fit teams that answer over days:
+
+  - Discussions and branches are watched for 14 days, in Claude Code and Codex. Other services keep 24 hours.
+  - The hook and `doctor` now say whether `amadan` isn't on the hook's PATH or is installed but not signed in, with the fix for each. The thread is saved and watched once the problem is fixed, for every service with a missing credential.
+  - Signing out, or a hub that can't be reached, no longer ends or skips a wait.
+  - Different watched branches in one repo share one list call per check.
+  - When a session ends, its waiter stops and leaves the reply for the session to hear when it resumes.
+
+- 426f863: The deploy watcher misses fewer deploys and gives fewer wrong results.
+
+  - `git push origin HEAD`, an earlier `cd` in the same command, and tools started with `npx -y`, `wrangler@4`, `pnpm`, `yarn` or `timeout` are now read correctly.
+  - `git stash push`, a push with nothing to send, `gh pr merge --disable-auto` and a refused merge no longer start a watch.
+  - GitHub Actions uses the newest run of each workflow and reports a skipped deploy as skipped. Without `workflow` in `deploy.json`, only a workflow with "deploy" or "CD" in its name counts as the deploy, and the session is told once when there is none.
+  - A replaced GitHub deployment counts as finished. A removed Railway deployment is no longer called a failure.
+  - A deploy command that runs for more than a minute no longer loses its deploy.
+  - Flux HelmReleases report success. A Kustomization that already moved on to a newer commit finishes, and so does one that was ready before the first check.
+  - The 2-hour limit starts again when a merge lands.
+  - A signed-out `gh` is reported. When a provider or cluster can't be read 5 times in a row, the session is told once and the watch keeps trying, so one `kubectl` timeout no longer ends it.
+  - The result for a session that has ended goes to the next Claude Code session after 30 minutes.
+  - Vercel deploys are found for repositories on GitLab and Bitbucket too.
+
+- fb3019f: The GitHub and GitLab watchers miss fewer notices.
+
+  - A command runner passed to `makeGh` or `makeGhJson` is always used, even with the credential proxy on, so the test suite never reaches a live account.
+  - When the session that polls GitHub, GitLab, GlitchTip, Sentry or Granola wakes or ends, one waiting session takes over polling.
+  - A failed first GitHub check is retried instead of ending the watcher. When `gh` is missing or signed out, the watcher says so once and stops.
+  - "All checks passed" on your own GitHub pull requests now needs every check to end as success, neutral or skipped, and every commit status to succeed. A cancelled or stale run stops counting once a newer run of the same check from the same app exists on that commit. Failing commit statuses and startup failures are reported as failing checks.
+  - GitLab reads each merge request's notes from the newest back to the last one it saw, so comments past the first 100 notes arrive.
+  - One pull request or merge request that fails to load no longer hides the others. It keeps its place, catches up when it loads again, and is reported after three failures in a row.
+  - GitHub feedback that lands while a poll is reading reviews and comments is no longer lost.
+  - Feedback posted just before one of your pull requests merges or closes arrives with that notice.
+  - Reading or searching for something named "publish" no longer moves the pull requests it prints to that session.
+  - `review check` leaves out the author's own 👀.
+  - A queued review stays queued when GitHub cannot be read, instead of disappearing.
+  - The GitLab watcher says so once when three checks of a project in a row fail, or when it has no token for it.
+  - Two timeline events on one GitHub pull request in the same second are both reported.
+  - A claim or bound pull request matches the configured repository name in any letter case.
+  - Saved GitHub state drops closed pull requests and stores a hash of each description instead of its text.
+
+- fb3019f: A lock released while another process is claiming it can no longer end up with two owners.
+- a24bf62: Waits on other services lose fewer replies and say when a sign-in has expired.
+
+  - An expired sign-in is named once a day per service in each session, now including Slack, Google, Microsoft, GlitchTip, Sentry and Granola. The wait is kept and carries on once the sign-in is renewed. Only a thread the service refuses ends a wait.
+  - An expired Microsoft sign-in on SharePoint is no longer reported as missing permission, and the credential proxy passes an expired Google or Microsoft sign-in on as such.
+  - GlitchTip and Sentry projects with more than 100 open issues no longer report issues as coming back when only their order changed. A new issue that is already assigned to you is one line instead of two.
+  - One Granola note that can't be read no longer holds back the others, and a note that matches only after it is renamed is reported.
+  - Every Amadan discussion with a new reply is read, still at most ten per check. A review opened and decided between two checks is reported.
+  - A Discord reply in a busy channel is found even when every check runs in a new process.
+  - Teams no longer wakes a session on your own messages.
+  - An edit to an old Confluence reply no longer counts as a new reply, and a failed lookup of people is tried again.
+  - The Google and Microsoft sign-ins are saved to Keychain without putting the token on the command line.
+
 ## 0.21.0
 
 ### Minor Changes
