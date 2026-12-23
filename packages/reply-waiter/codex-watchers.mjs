@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { readProfile } from './presets.mjs';
 import { commandOf } from './hook-input.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
-import { admit, queueWake, startRelease, textAlert } from './wake-gate.mjs';
+import { admit, queueWake, textAlert } from './wake-gate.mjs';
 import { afterSnooze } from './snooze.mjs';
 import { exitWhenCodeChanges, isMainModule, readJsonFile, releaseOwnLocks, stateFiles } from './wake-engine/index.mjs';
 import { configPath, giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
@@ -107,7 +107,6 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false,
       if (!queue) messages.push(admit(alert, { session, source: name, tool: 'codex' })?.text);
       files.remove('ready', name);
     }));
-    if (queue) startRelease(session);
     return messages.filter(Boolean).join('\n\n');
   };
   return {

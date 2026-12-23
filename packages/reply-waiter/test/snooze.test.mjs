@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { liveThreads } from '../codex-reply-waiter.mjs';
 import { eventKinds } from '../presets.mjs';
 import { activeSnooze, afterSnooze, heldFor, holdWakes, kindsFrom, runSnooze, takeHeld } from '../snooze.mjs';
-import { nextThreadEvent, threadStore, trackAgain } from '../thread-routing.mjs';
+import { nextThreadEvent, stopTracking, threadStore, trackAgain } from '../thread-routing.mjs';
 import { registerPeerSession, peerStore, sendPeer } from '../peer-messages.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -67,13 +67,14 @@ function machine(t, extra = {}) {
 import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
 const pause = timers.setTimeout;
-timers.setTimeout = ms => pause(Math.min(ms, 40));
+timers.setTimeout = ms => pause(ms > 5000 && process.env.LONG_PAUSES ? ms : Math.min(ms, 40));
 syncBuiltinESMExports();
 fs.appendFileSync(${JSON.stringify(file('started'))}, process.argv.slice(1, 3).join(' ') + '\\n');
 const realNow = Date.now;
 Date.now = () => realNow() + (fs.existsSync(${JSON.stringify(file('ahead'))}) ? Number(fs.readFileSync(${JSON.stringify(file('ahead'))}, 'utf8')) : 0);
 globalThis.fetch = async url => {
   const { pathname } = new URL(url);
+  if (fs.existsSync(${JSON.stringify(file('hang'))})) return new Promise(() => {});
   fs.appendFileSync(${JSON.stringify(file('calls'))}, pathname + '\\n');
   const name = ${JSON.stringify(dir)} + '/answer-' + pathname.split('/').at(-1) + '.json';
   if (!fs.existsSync(name)) return Response.json([]);
@@ -204,7 +205,7 @@ for (const [what, content] of Object.entries({
   'a snooze with a broken time': () => ({ since: 'x', until: 'tomorrow', except: [] }),
   'a snooze file that is a number': () => '7',
 })) {
-  test(`${what} silences nothing`, async t => {
+  test(`${what} silences nothing`, { timeout: 30000 }, async t => {
     const m = machine(t);
     m.write('snooze.json', content());
     m.peer('a', 'The build is green.');
@@ -215,7 +216,7 @@ for (const [what, content] of Object.entries({
   });
 }
 
-test('a snooze file that is a folder silences nothing', async t => {
+test('a snooze file that is a folder silences nothing', { timeout: 30000 }, async t => {
   const m = machine(t);
   fs.mkdirSync(m.file('snooze.json'));
   m.peer('a', 'The build is green.');
@@ -373,6 +374,14 @@ test('an excepted reply wakes as usual', { timeout: 30000 }, async t => {
   assert.equal(code, 2);
   assert.match(stderr, /^Linear: Sam replied[\s\S]*Blue, please/);
   assert.equal(m.read('thread-pending-a.json').replies.length, 1);
+});
+
+test('holding a reply counts as the session being around, so its work is not handed over early', t => {
+  const store = threadStore(folder(t));
+  const now = Date.now();
+  store.json.writeSince('a', now - 2 * hour, 'seen');
+  stopTracking(store, 'a', [{ id: 'x' }], now);
+  assert.equal(Number(store.json.readSince('a', 0, 'seen')), now);
 });
 
 test('a released reply gets a full day before it can go to the digest', t => {
@@ -542,6 +551,87 @@ test('a peer message held for an idle Codex session is released by one backgroun
   m.snooze('off');
   await until(() => m.queued().length === 1, 'the queued message');
   assert.match(m.queued()[0][4], /held 2 updates[\s\S]*The schema moved[\s\S]*The build is green/);
+});
+
+test('held updates arrive within seconds of the end, even between slow checks, and the watcher frees its lock', { timeout: 30000 }, async t => {
+  const m = machine(t, { LONG_PAUSES: '1' });
+  m.gitlab();
+  m.pending([event('opened', 'Change color')]);
+  m.snooze('2h');
+  const hook = m.start(['gitlab-watcher.mjs']);
+  await until(() => m.held().length === 1 && fs.existsSync(m.file('gitlab-watcher.lock')), 'the held update');
+  await pause(500);
+  m.snooze('off');
+  const result = await Promise.race([hook.ended, pause(8000)]);
+  assert.equal(result?.code, 2);
+  assert.equal(fs.existsSync(m.file('gitlab-watcher.lock')), false);
+});
+
+test('a Wake server that stays silent does not delay held replies', { timeout: 30000 }, async t => {
+  const m = machine(t, { WAKE_URL: 'https://wake.example' });
+  fs.writeFileSync(m.file('cloudflared'), '#!/bin/sh\necho token\n', { mode: 0o700 });
+  m.write('answer-waits.json', { body: { wait_id: 'w1' } });
+  m.write('answer-w1.json', { body: { status: 'fired', change: { item: 'r1', summary: 'Blue, please.' } } });
+  m.snooze('2h');
+  const hook = m.start(['reply-waiter.mjs'], linearPost);
+  await until(() => m.held().length === 1, 'the reply');
+  m.write('hang', '');
+  await pause(300);
+  m.snooze('off');
+  const { code, stderr } = await hook.ended;
+  assert.equal(code, 2);
+  assert.match(stderr, /Blue, please/);
+});
+
+test('Sentry checks by itself while snoozed instead of waiting on a Wake server', { timeout: 30000 }, async t => {
+  const m = machine(t, { WAKE_URL: 'https://wake.example' });
+  fs.writeFileSync(m.file('cloudflared'), '#!/bin/sh\necho token\n', { mode: 0o700 });
+  m.configure('sentry', { source: 'wake', instances: { main: { url: 'https://errors.example', org: 'org' } }, projects: [{ instance: 'main', project: 'app', folder: m.dir }] });
+  m.write('answer-waits.json', { body: { wait_id: 'w1' } });
+  m.write('answer-w1.json', { body: { status: 'pending' } });
+  const calls = () => (fs.existsSync(m.file('calls')) ? fs.readFileSync(m.file('calls'), 'utf8') : '');
+  m.snooze('2h');
+  m.start(['sentry-watcher.mjs']);
+  await until(() => hits(calls(), '/issues/') > 3, 'several checks');
+  assert.doesNotMatch(calls(), /api\/waits/);
+  m.snooze('off');
+  await until(() => calls().includes('api/waits'), 'the Wake server to be used again');
+});
+
+test('GitHub says after the snooze that it is signed out, though its watcher has stopped', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.configure('github', { repos: ['acme/app'], folders: { [m.dir]: 'acme/app' } });
+  fs.writeFileSync(m.file('gh'), '#!/bin/sh\necho "HTTP 401" >&2\nexit 4\n', { mode: 0o700 });
+  m.snooze('2h');
+  const hook = m.start(['github-watcher.mjs']);
+  await until(() => m.held().length === 1, 'the notice');
+  await pause(300);
+  assert.ok(hook.running());
+  m.snooze('off');
+  assert.match((await hook.ended).stderr, /gh is missing or signed out/);
+});
+
+test('batched peer messages held at the end of a turn arrive when the snooze ends', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.configure('profile', { preset: 'engineer', overrides: { peer: 'batch' } });
+  m.peer('a', 'The schema moved.');
+  m.snooze('2h');
+  const hook = m.start(['peer-messages.mjs']);
+  await until(() => m.held().length === 1, 'the message');
+  await pause(300);
+  assert.ok(hook.running());
+  m.snooze('off');
+  assert.match((await hook.ended).stderr, /The schema moved/);
+});
+
+test('the end of a Codex turn starts a release worker again if the first one died', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.snooze('2h');
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
+  await until(() => m.started(/wake-gate\.mjs release/) === 1, 'the worker');
+  m.snooze('off');
+  await until(() => m.queued().length === 1, 'the queued message');
 });
 
 test('a hook whose session is gone leaves held updates alone', { timeout: 30000 }, async t => {
