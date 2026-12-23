@@ -484,7 +484,7 @@ Set any of these switches to `false` under `quiet` in `~/.config/reply-waiter/gi
 | `botComments` | Automated comments, including link previews and coverage summaries. Put reviewer logins in `reviewBots` to keep their findings, questions and approval changes. This includes `readyReviewer` automatically. Explicit ignores still apply. |
 | `respectStance` | Reminders after you comment, approve or leave a holding note such as “Waiting for CI” on the watched head. Include the short commit SHA in a note to identify its head. A new head or a fresh request for your review can wake you again. |
 | `digest` | Separate sections per event type and exact repeats during the same local day. Distinct comments keep their IDs even if the text matches. |
-| `repeatCap` | Another wake for the same reason on a head. On later days a repeat can appear in FYI alongside a fresh notice. |
+| `repeatCap` | Another wake for the same reason on a head. On later days a repeat can appear in FYI alongside a fresh notice. A check that fails again after a rerun still arrives. |
 
 For the previous reminder cadence, set both `digest` and `repeatCap` to `false`. To measure the effect, run `node ~/.claude/hooks/cli.mjs quiet-report --since 24h` or use the CLI in your Codex hooks directory. The report counts sent notices, wake messages, extra notices batched into those messages and suppressions by rule. It covers the last 24 hours by default. Use `m`, `h` or `d` for up to 30 days. The local report stores counts and fingerprints, without comment bodies or shell commands.
 
@@ -667,7 +667,7 @@ Give GitHub Actions write access or use a GitLab token with permission to retry 
 
 #### Hold review reminders while another reviewer requests changes
 
-Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
+Set `holdReviewRequests` to `true` in `github.json` or `gitlab.json` to enable this option. It defaults to off. On GitHub, before you review or after you comment, a human reviewer requesting changes holds the reminder until the head changes or the request clears. A review request sent to you by name still arrives, once per head and again when it is renewed; requests to a team are held. The digest identifies the reviewer. GitLab also checks unresolved, resolvable reviewer discussions opened after your comment. Use `ignoreReviewers` to exclude automated reviewer logins that look like human accounts.
 
 #### Show commit subjects since review
 
