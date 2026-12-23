@@ -47,9 +47,9 @@ test('the deploy watcher reads GitLab deployments with an OAuth token from glab'
 });
 
 test('the deploy watcher finds a merged GitLab merge request with an OAuth token from glab', async () => {
-  const { fetchImpl } = oauthOnly('oauth-merge', () => ({ state: 'merged', merge_commit_sha: 'm1', target_branch: 'main' }));
+  const { fetchImpl } = oauthOnly('oauth-merge', () => ({ state: 'merged', merge_commit_sha: 'm1', target_branch: 'main', merged_at: '2026-12-14T12:00:00Z' }));
   const merge = await resolveGitlabMerge({ via: 'gitlab', host: 'https://gitlab.example.com', repo: 'acme/api', pull: '12' }, { fetchImpl, credentialFor: () => 'oauth-merge' });
-  assert.deepEqual(merge, { state: 'merged', sha: 'm1', branch: 'main' });
+  assert.deepEqual(merge, { state: 'merged', sha: 'm1', branch: 'main', mergedAt: '2026-12-14T12:00:00Z' });
 });
 
 test('the 👀 review claim reads, adds and sends JSON to GitLab with an OAuth token from glab', async () => {

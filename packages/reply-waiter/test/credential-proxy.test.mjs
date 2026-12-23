@@ -154,6 +154,10 @@ test('an installed hook process polls every supported provider without seeing pr
         if (url.pathname === '/graphql') return Response.json({ data: { ok: true } });
         if (url.pathname.endsWith('/rerun')) return new Response(null, { status: 201 });
         if (url.pathname.endsWith('/reactions')) return Response.json([]);
+        if (url.pathname.endsWith('/actions/runs'))
+          return Response.json({ workflow_runs: [{ id: 7, workflow_id: 3, name: 'Deploy', status: 'completed', conclusion: 'success', created_at: 'c', run_started_at: 's', updated_at: 'u', html_url: 'h' }] });
+        if (url.pathname.endsWith('/pulls/9'))
+          return Response.json({ state: 'closed', merged_at: 'm', merge_commit_sha: 'abc', base: { ref: 'main' } });
         if (url.pathname.endsWith('/pulls')) pages.push(url.pathname + url.search);
         if (url.pathname.endsWith('/pulls'))
           return url.searchParams.has('page')
@@ -200,6 +204,9 @@ test('an installed hook process polls every supported provider without seeing pr
  assert.equal(gh.graphql('query { viewer { login } }',{}).data.ok,true);
  gh.retryJob('repos/org/app/actions/jobs/7/rerun');
  assert.equal(makeGhJson()(['api','user']).login,'reviewer');
+ const [run]=makeGhJson()(['run','list','--repo','org/app','--commit','abc']);
+ assert.deepEqual([run.databaseId,run.workflowDatabaseId,run.workflowName,run.createdAt,run.startedAt,run.updatedAt,run.url],[7,3,'Deploy','c','s','u','h']);
+ assert.equal(makeGhJson()(['pr','view','9','--repo','org/app']).mergedAt,'m');
  assert.equal(await runReview(['check','https://github.com/org/app/pull/1'],{fetchImpl:no}),'nobody else is reviewing');
  assert.equal(hostToken('gitlab.com',process.env,no,no).provider,'gitlab');
  assert.equal((await slackApi(slackToken(process.env,no),{},no)('auth.test')).ok,true);

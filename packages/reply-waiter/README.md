@@ -50,6 +50,7 @@ This holds for every thread the hook watches: Linear, Notion, Figma, Slack, Disc
 
 - Each wait is written down (`watch-<session>-<service>-<thread>.json` next to its `wait-….lock`). When the waiter process behind a wait is gone, the session that started it picks the wait up again at its next hook run. Once that session has also been quiet for 30 minutes, which is what happens when it has ended, the next hook run in any live session takes the wait over, polls the thread with that machine's token, and wakes its own session on a reply, saying the thread belonged to a session that ended or went quiet. A wait is taken over by exactly one session, and only while it lasts.
 - A reply that wakes a session is kept until that session runs a hook again, which is how the hook knows it was read. The `Stop` entry for `reply-waiter.mjs` in `settings.example.json` does that at the end of every turn, so keep it. If 30 minutes pass and the session hasn't been seen, the next live session to run the hook gets the reply instead, once.
+- A deploy result is handed over the same way. See [Deploy status](#deploy-status-deploys-a-session-started).
 - If a session ends while it waits, its waiter stops and keeps the thread. When you resume that session, replies that came in the meantime arrive at the end of its first turn, unless another session has taken them over.
 - A reply no session picked up within a day (14 days on Amadan) goes into the digest instead of waking anyone: `node ~/.claude/hooks/reply-waiter.mjs digest` (or `github-watcher.mjs digest`, which reads the same file) prints the last week.
 - A wait that runs through a Wake server is taken over only by a session on a machine with that service's token.
@@ -908,8 +909,8 @@ What starts a watch, read from the command and its output:
 
 | Command | What is watched |
 |---|---|
-| `gh pr merge`, `glab mr merge` | Once merged, every target for that repository whose `branches` include the base branch, on the merge commit. Auto-merge works: the watch waits for the merge. |
-| `git push` to a branch listed in a target's `branches` | Every target for that repository and branch, on the pushed commit. |
+| `gh pr merge`, `glab mr merge` | Once merged, every target for that repository whose `branches` include the base branch, on the merge commit. Auto-merge works: the watch waits up to 2 hours for the merge, then up to 2 hours for the deploy. A refused merge or `--disable-auto` starts nothing. |
+| `git push` to a branch listed in a target's `branches`, `git push origin HEAD` included | Every target for that repository and branch, on the pushed commit. A push that says `Everything up-to-date` starts nothing. |
 | `glab ci run` | The GitLab deployments from that pipeline, for a repository with a `gitlab` target. |
 | `vercel` or `vercel deploy`, `netlify deploy` | The deployment the command printed. |
 | `fly deploy` (or `flyctl`) | The app's newest release since the command, app from `--app` or `fly.toml`. |
@@ -917,30 +918,44 @@ What starts a watch, read from the command and its output:
 | `railway up` | The deployment from `--json` output, else the newest deployment of the service in its logs link. |
 | `wrangler deploy` | The Worker's newest deployment since the command, name from `--name` or the Wrangler config file, with `-<env>` added for `--env`. |
 | `wrangler pages deploy` | The deployment it printed, else the project's deployment of the commit it uploaded. |
-| `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition. |
+| `flux reconcile kustomization\|helmrelease <name>` | That resource's `Ready` condition, when the command ended without printing its result. |
 | `kubectl apply` that creates or changes a Kustomization, HelmRelease or Kargo Promotion | That resource. |
 | `kargo promote` | The promotions it printed, or the newest promotion to `--stage`. |
 | `carlos deploy` | The build it promoted, when the command returned before the rollout ended: with `--no-wait`, in a bake window, waiting for a confirmation, or after its own watch timed out if the agent runs hooks for failed commands. App, channel and build come from its output (`--json` or text). |
+
+An earlier `cd` in the same command decides which repository, `fly.toml` or Wrangler config is read. A `cd` to a folder held in a variable other than `$HOME` can't be followed, so the session's own folder is used. Tools started through `npx`, `pnpm`, `yarn`, `npm exec`, `bun x`, `sudo`, `env`, `nohup`, `nice` or `timeout`, with their flags and versions such as `wrangler@4`, are recognized; package scripts such as `npm run deploy` are not.
+
+"Since the command" means since it began. Claude Code reports how long a command ran. Codex doesn't, so there the search goes back 15 minutes.
 
 When it is done, per provider:
 
 | Provider (`provider`) | Read with | Finished | Failed |
 |---|---|---|---|
-| GitHub Deployments (`github-deployments`) | `gh api repos/O/R/deployments?sha=…` and its `/statuses` | latest status `success` | `failure` or `error`, with its description |
-| GitHub Actions (`github-actions`) | `gh run list --commit SHA`, optionally one `workflow` | every run completed | a run ended `failure`, `timed_out`, `cancelled` or `startup_failure` |
+| GitHub Deployments (`github-deployments`) | `gh api repos/O/R/deployments?sha=…` and its `/statuses` | latest status `success`, or `inactive` after a `success`: it went live, then was replaced | `failure` or `error`, with its description |
+| GitHub Actions (`github-actions`) | `gh run list --commit SHA`, for one `workflow` | the newest run of that workflow succeeded; one that was skipped is reported as skipped | the newest run ended `failure`, `timed_out`, `cancelled` or `startup_failure` |
 | GitLab (`gitlab`) | `GET /projects/:id/deployments`, optionally one `environment` | `success` | `failed` or `canceled`, with the job's failure reason |
-| Vercel (`vercel`) | `GET /v6/deployments?projectId=…&meta-githubCommitSha=…`, or `/v13/deployments/<url>` | `READY` | `ERROR` or `CANCELED` |
+| Vercel (`vercel`) | `GET /v7/deployments?projectId=…&sha=…`, or `/v13/deployments/<url>` | `READY` | `ERROR` or `CANCELED` |
 | Netlify (`netlify`) | `GET /api/v1/sites/<site>/deploys`, or `/deploys/<id>` | `ready` | `error` or `rejected` |
 | Fly.io (`fly`) | `flyctl releases --app <app> --json` | `Status` `complete` | `failed` (with its error) or `interrupted` |
 | Render (`render`) | `GET /v1/services/<service>/deploys`, or `/deploys/<id>` | `live` (or `deactivated`: it went live, then was replaced) | `build_failed`, `update_failed`, `pre_deploy_failed` or `canceled` |
-| Railway (`railway`) | GraphQL `deployment(id)` or `deployments(input: {serviceId, environmentId})` | `SUCCESS` or `SLEEPING` (`SKIPPED` finishes with a note) | `FAILED`, `CRASHED` or `REMOVED` |
+| Railway (`railway`) | GraphQL `deployment(id)` or `deployments(input: {serviceId, environmentId})` | `SUCCESS` or `SLEEPING` (`SKIPPED` finishes with a note); `REMOVED` is reported as replaced or removed, not as a failure | `FAILED` or `CRASHED` |
 | Cloudflare Workers (`cloudflare-workers`) | `wrangler deployments list --name <worker> --json` | a deployment newer than the command | never seen: a failed `wrangler deploy` makes no deployment, so its own output is the only record |
 | Cloudflare Pages (`cloudflare-pages`) | `GET /client/v4/accounts/<account>/pages/projects/<project>/deployments` | `latest_stage` is `deploy` with `success` | any stage `failure` or `canceled` |
-| Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | `Ready` is `True` with the pushed commit in `lastAppliedRevision`; without a commit, a new applied revision | `Ready` is `False` for that revision, with its message |
+| Flux (`flux`) | `kubectl get kustomizations` or `helmreleases` | see **Flux** below | `Ready` is `False` for that change, with its message |
 | Kargo (`kargo`) | `kubectl get promotions.kargo.akuity.io` | `status.phase` `Succeeded` | `Failed`, `Errored` or `Aborted`, with `status.message` |
 | CARLOS (`carlos`) | `carlos rollout status --json --app <app> --channel <channel> <build>` | exit 0, `succeeded` | exit 5, `failed`, with its reason |
 
-Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest; a CARLOS deploy wakes the session instead.
+Which wakes: with a profile (see [Role presets](#role-presets)), the `deploy` kind decides what a finished deploy does: the infra preset wakes, the engineer preset batches it to the end of the turn, product and designer switch it off. A failed deploy always wakes, unless `deploy` is `off`, which sends both to the digest. Without a profile, both wake. Each deploy goes to the session that started it. A deploy with no result after 2 hours is dropped into the digest. One Stop hook runs for about 2 hours, so a deploy that needs longer, such as one whose merge landed late, is picked up again at the end of a later turn. A CARLOS deploy with no result wakes the session.
+
+If the owner has ended, or no hook has seen it for 30 minutes, the next Claude Code session to finish a turn gets the result, once, marked as another session's. After a day it goes to the digest instead.
+
+**GitHub Actions without `workflow`.** Only a workflow with `deploy` or `CD` in its name counts as the deploy. If five minutes after the last run ended there is none, the watch ends and the session is told once to set `workflow`. A failed run is still reported.
+
+**Flux.** What counts as finished depends on how the deploy started:
+
+- **A Kustomization after a push or merge** is finished when `Ready` is `True` with the commit in `lastAppliedRevision`, or in `lastAppliedOriginRevision` for OCI sources. If Flux has already moved on, the commit is looked up in `status.history`, then GitHub or GitLab is asked whether the applied commit includes it.
+- **A HelmRelease after a push or merge** doesn't name the commit in its status, unless its chart comes from Git with the `Revision` reconcile strategy. So the first successful release after the push counts, and the message says so. An unrelated release in that window can be mistaken for it. Prefer the Kustomization that applies the HelmRelease when you have the choice.
+- **After `flux reconcile` or `kubectl apply`**, the resource is finished once it has handled that request or that version of its spec.
 
 **CARLOS.** Hosted consoles such as `https://console.carloku.com` and self-hosted ones work the same way. The watch runs in the deploy's folder and passes on the command's `--console`, `--destination`, `--account`, `--account-id` and `--host`, and `CARLOS_CONSOLE` or `CARLOS_DESTINATION` when they are set in front of it. It ends with one message in every case:
 
@@ -956,7 +971,7 @@ Setup: copy `deploy.example.json` to `~/.config/reply-waiter/deploy.json` (`REPL
 
 - `provider`, and `environment`, the name a wake uses (`dev`, `production`);
 - `repo` (`owner/name`, or a GitLab project path) and `branches` (default `main` and `master`), for merges and pushes;
-- `workflow` (GitHub Actions), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
+- `workflow` (GitHub Actions, the name of the workflow that deploys), `host` (a self-hosted GitLab), `project` and `team` (Vercel project and team id or slug), `site` (Netlify site id);
 - `app` (Fly.io), `app`, `channel` and optional `console` (CARLOS), `service` (Render `srv-…` id, or Railway service id, with `environmentId` for one Railway environment), `worker` and `account` (Cloudflare Workers), `project` and `account` (Cloudflare Pages project name and account id). Pages needs `account`; Workers uses it when your sign-in reaches several accounts;
 - for Flux, `kind` (`kustomization` or `helmrelease`), `name` and `namespace`; for Kargo, `project` and `stage`;
 - for Flux and Kargo, `kubeconfig` and `context`, passed to `kubectl` as `--kubeconfig` and `--context`. Several clusters can sit in one file. With neither set, `kubectl` uses its current context; with no namespace or Kargo project, it looks in every namespace for the resource by name.
@@ -984,7 +999,7 @@ security add-generic-password -U -a "$USER" -s reply-waiter-netlify -l "NETLIFY_
 security add-generic-password -U -a "$USER" -s reply-waiter-render -l "RENDER_API_KEY (reply waiter)" -w "$(pbpaste)" && pbcopy </dev/null && echo saved
 ```
 
-Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl`, `wrangler` or `carlos` is missing or signed out, the watch ends and the session is told once how to sign in. If `kubectl` is missing, the context can't be reached, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once; it never retries.
+Without a credential, the deploy isn't watched and the session is told once how to add one. If `flyctl`, `wrangler` or `carlos` is missing or signed out, the watch ends and the session is told once how to sign in. The same goes for `gh`. If `kubectl` is missing, or Flux or Kargo isn't installed on the cluster, the watch ends and the session is told once. When a provider or a cluster can't be read 5 times in a row, for example because of a wrong Vercel project or a timeout, the session is told once and the watch keeps trying until its time limit.
 
 One watcher per machine polls every watched deploy (every `pollSeconds`, 60 by default) and hands each result to the session that owns the deploy. A second copy waits only for its own session's results, takes over polling if the first one exits, and a third copy for the same session exits at once. `node ~/.claude/hooks/deploy-watcher.mjs mute deploy` switches deploys off; `digest` lists what was switched off.
 

@@ -126,7 +126,7 @@ test('flux, kubectl apply and kargo commands name the resources and the cluster 
     }),
     [
       { type: 'kargo', promotion: 'uat.01abc', project: 'storefront', context: 'example-prod', kubeconfig: null },
-      { type: 'flux', kind: 'helmrelease', name: 'web', namespace: 'storefront', context: 'example-prod', kubeconfig: null },
+      { type: 'flux', kind: 'helmrelease', name: 'web', namespace: 'storefront', applied: true, context: 'example-prod', kubeconfig: null },
     ],
   );
   assert.deepEqual(
@@ -264,11 +264,16 @@ const kustomization = (ready, { applied = `main@sha1:${sha}`, attempted = applie
   status: { lastAppliedRevision: applied, lastAttemptedRevision: attempted, conditions: [{ type: 'Ready', status: ready, reason, message }] },
 });
 
-const helmRelease = (ready, { applied = '1.4.0', attempted = applied, reason = 'UpgradeSucceeded', message = 'Helm upgrade succeeded' } = {}) => ({
+const helmRelease = (ready, { chart = '1.4.0', attempted = chart, version = 7, reason = 'UpgradeSucceeded', message = 'Helm upgrade succeeded' } = {}) => ({
   apiVersion: 'helm.toolkit.fluxcd.io/v2',
   kind: 'HelmRelease',
-  metadata: { name: 'web', namespace: 'web' },
-  status: { lastAppliedRevision: applied, lastAttemptedRevision: attempted, conditions: [{ type: 'Ready', status: ready, reason, message }] },
+  metadata: { name: 'web', namespace: 'web', generation: 3 },
+  status: {
+    observedGeneration: 3,
+    lastAttemptedRevision: attempted,
+    conditions: [{ type: 'Ready', status: ready, reason, message, observedGeneration: 3 }],
+    history: [{ name: 'web', namespace: 'web', version, chartName: 'web', chartVersion: chart, status: 'deployed', lastDeployed: '2026-12-09T06:00:00Z' }],
+  },
 });
 
 test('a Flux Kustomization is done when Ready carries the new revision, and failed when Ready is False for it', () => {
@@ -283,9 +288,9 @@ test('a Flux Kustomization is done when Ready carries the new revision, and fail
 
 test('a Flux HelmRelease without a commit first records a baseline, then reports a new revision or a new failure', () => {
   const first = fluxStatus(helmRelease('True'), {});
-  assert.deepEqual(first, { state: 'pending', baseline: { ready: 'True', applied: '1.4.0', attempted: '1.4.0' } });
+  assert.deepEqual(first, { state: 'pending', baseline: { ready: 'True', applied: null, attempted: '1.4.0', release: 7 } });
   assert.equal(fluxStatus(helmRelease('True'), { baseline: first.baseline }).state, 'pending');
-  assert.deepEqual(fluxStatus(helmRelease('True', { applied: '1.5.0' }), { baseline: first.baseline }), { state: 'succeeded', ref: '1.5.0' });
+  assert.deepEqual(fluxStatus(helmRelease('True', { chart: '1.5.0', version: 8 }), { baseline: first.baseline }), { state: 'succeeded', ref: '1.5.0' });
   assert.deepEqual(fluxStatus(helmRelease('False', { attempted: '1.5.0', reason: 'UpgradeFailed', message: 'Helm upgrade failed: timed out waiting for the condition' }), { baseline: first.baseline }), {
     state: 'failed',
     detail: 'Helm upgrade failed: timed out waiting for the condition',
@@ -376,7 +381,7 @@ const baseWatch = (fields = {}) => ({
 });
 
 const vercelFetch = deployments => async url => {
-  assert.match(url, /^https:\/\/api\.vercel\.com\/v6\/deployments\?projectId=prj_1&meta-githubCommitSha=/);
+  assert.match(url, /^https:\/\/api\.vercel\.com\/v7\/deployments\?projectId=prj_1&sha=/);
   return { ok: true, json: async () => ({ deployments }) };
 };
 
@@ -420,10 +425,10 @@ test('a merge watch waits for the merge, takes its commit, and drops a merge int
   const merged = await pollWatches({ store, now: '2026-12-10T06:11:00Z', tools });
   assert.deepEqual(merged.finished, ['w2']);
   assert.equal(store.watches().find(watch => watch.id === 'w1').sha, sha);
-  assert.deepEqual(ghCalls, ['pr view 42 --repo acme/web --json state,mergeCommit,baseRefName', 'pr view 42 --repo acme/web --json state,mergeCommit,baseRefName']);
+  assert.deepEqual(ghCalls, Array(2).fill('pr view 42 --repo acme/web --json state,mergeCommit,mergedAt,baseRefName'));
 });
 
-test('an unreachable cluster or a missing CRD ends the watch with a one-time notice instead of retrying', async () => {
+test('a missing CRD ends the watch with a one-time notice instead of retrying', async () => {
   const store = storeWith([
     baseWatch({ id: 'k1', provider: 'kargo', sha: null, target: { provider: 'kargo', promotion: 'p1', project: 'storefront', context: 'example-prod' } }),
     baseWatch({ id: 'k2', provider: 'kargo', sha: null, target: { provider: 'kargo', promotion: 'p2', project: 'storefront', context: 'example-prod' } }),
