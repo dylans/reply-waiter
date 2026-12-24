@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { recordUsage, registerSession, usageRouter } from './usage-routing.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
-import { agent, stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, wakeWatcher, schedulePoll } from './watcher-runtime.mjs';
+import { agent, stateDir, giveUpAfterMs, hookFeatures, watches, codexPoll, schedulePoll } from './watcher-runtime.mjs';
+import { textAlert, wakeGate } from './wake-gate.mjs';
+import { afterSnooze, kindsFrom } from './snooze.mjs';
 import { argsOf, commandOf, shellTools, visitAll } from './hook-input.mjs';
 import {
   adoptWatches, branchOwner, endWatch, letGo, markDelivered, markSeen, nextThreadEvent, queueBatch, queueDelivery, startWatch,
@@ -24,7 +26,7 @@ import { discordLink, discordPostTool, discordReplies, discordThread, isDiscordM
 import { microsoftPost, microsoftServices } from './microsoft-graph.mjs';
 import { fingerprint } from './amadan-adapter.mjs';
 import { amadanInbox, amadanActivity, amadanCiKey, amadanEvents, amadanPost, amadanProblem, amadanServices, amadanThreadProblem, sharedLists } from './amadan-source.mjs';
-import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, wakeSession, withFileLock } from './wake-engine/index.mjs';
+import { ageOf, unreadAfterMs, claimDecision, digestSummary, exitWhenCodeChanges, isMainModule, readHookInput, stateFiles, turnedGreen, withFileLock } from './wake-engine/index.mjs';
 
 const pollMs = 30 * 1000;
 const linearUrl = 'https://api.linear.app/graphql';
@@ -1091,15 +1093,19 @@ export async function runThreadHook({
     const hint = profile ? muteLine(entries) : null;
     return hint ? `${message}\n${hint}` : message;
   };
-  const delivered = (entries, handed) => {
+  const render = handed => entries => {
     const replies = entries.filter(entry => !entry.reply.kind);
     const events = entries.filter(entry => entry.reply.kind);
     const parts = [
       ...replies.map(entry => (handed ? handoverMessage(entry) : wakeMessage(entry.thread, entry.reply))),
       ...(events.length > 0 ? [withHint(eventsMessage(events, { handedOver: handed }), events)] : []),
     ];
-    return { message: parts.join('\n\n') };
+    return parts.join('\n\n');
   };
+  const delivered = (entries, handed) => ({
+    message: render(handed)(entries),
+    alert: { entries, kindsOf: entry => [entry.reply.kind ?? 'reply'], render: render(handed), tracked: true },
+  });
   const ownBatch = all => {
     const held = store.box.takeWhere('thread-batch', session, (_, entry) =>
       !accepts(entry) || (!all && ageOf(entry.queuedAt, now()) <= unreadAfterMs),
@@ -1238,6 +1244,7 @@ export async function runThreadHook({
       return handed.length > 0 ? { handed } : null;
     },
     onEnded: watch => endWatch(store, watch, pid),
+    deadlineOf: watch => afterSnooze(watch.giveUpAt, store.dir, now()),
   });
   if (!found) {
     return null;
@@ -1254,7 +1261,7 @@ export async function runThreadHook({
   if (found.notice) {
     if (found.terminal) endWatch(store, found.watch, pid);
     else letGo(store, found.watch, pid);
-    return { message: found.notice };
+    return { message: found.notice, alert: textAlert(found.notice, kindsFrom(found.watch.thread.service), { personal: true }) };
   }
   if (found.due) {
     return delivered(found.due, false);
@@ -1322,12 +1329,36 @@ if (isMainModule(import.meta.url)) {
     };
     if (!Array.isArray(watched.targets) || !watched.targets.length || !watched.targets.every(selected)) process.exit(0);
   }
+  const gate = wakeGate({ session: sessionId, source: 'replies', accepts: ({ threads = [] }) => threads.every(accepts) });
+  const wakeWith = async (text, service) => {
+    gate.wake(textAlert(text, kindsFrom(service), { personal: true }));
+    await gate.settle();
+  };
+  const followThreads = async (first = {}) => {
+    const follow = start => runThreadHook({
+      ...start,
+      session: sessionId,
+      tool: agent,
+      store,
+      pause: gate.pause,
+      profile: readProfile(),
+      accepts,
+      onPoll: recordThreadPoll,
+      abandoned: () => process.ppid !== startedBy,
+      onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
+    });
+    for (let outcome = await follow(first); outcome?.message; outcome = await follow()) {
+      if (codexPoll) markSeen(store, sessionId, Date.now(), accepts);
+      gate.wake(outcome.alert);
+    }
+    await gate.settle();
+  };
   const wakeAt = !proxyEnabled() && process.env.WAKE_URL?.replace(/\/+$/, '');
   if (watched && wakeAt) {
     const token = accessToken(wakeAt);
     if (!token) {
       if (claimNotice(sessionId, 'wake')) {
-        wakeSession(missingWakeSignInNotice(wakeAt));
+        await wakeWith(missingWakeSignInNotice(wakeAt), 'linear');
       }
       process.exit(0);
     }
@@ -1338,7 +1369,8 @@ if (isMainModule(import.meta.url)) {
       giveUpAt: Date.now() + giveUpAfterMs,
     }).catch(reportedNull({ service: 'wake' }));
     if (change) {
-      wakeSession(changeMessage(change));
+      gate.wake(textAlert(changeMessage(change), ['reply']));
+      await gate.settle();
     }
     process.exit(0);
   }
@@ -1349,7 +1381,7 @@ if (isMainModule(import.meta.url)) {
     const token = accessToken(wakeAt);
     if (!token) {
       if (claimNotice(sessionId, 'wake')) {
-        wakeSession(missingWakeSignInNotice(wakeAt));
+        await wakeWith(missingWakeSignInNotice(wakeAt), thread.service);
       }
       process.exit(0);
     }
@@ -1357,24 +1389,32 @@ if (isMainModule(import.meta.url)) {
     if (!watch) {
       process.exit(0);
     }
-    const reply = await waitThroughWake({
-      thread,
-      wakeUrl: wakeAt,
-      token,
-      agentCommentIds: () => readAgentComments(sessionId),
-      giveUpAt: watch.giveUpAt,
-    }).catch(async error => {
+    const waitForReply = async () => {
+      for (let giveUpAt = afterSnooze(watch.giveUpAt); Date.now() < giveUpAt; giveUpAt = afterSnooze(watch.giveUpAt)) {
+        const reply = await waitThroughWake({ thread, wakeUrl: wakeAt, token, agentCommentIds: () => readAgentComments(sessionId), giveUpAt });
+        if (reply) return reply;
+      }
+      return null;
+    };
+    const nextReply = () => waitForReply().catch(async error => {
       await reporter.report(error, { service: 'wake' });
       return 'unavailable';
     });
-    if (reply !== 'unavailable') {
+    const replyKey = ({ id, createdAt, body }) => id ?? `${createdAt} ${body}`;
+    for (let reply = await nextReply(); reply !== 'unavailable'; reply = await nextReply()) {
+      if (reply && watch.thread.delivered?.includes(replyKey(reply))) {
+        await gate.pause(wakeRetryMs);
+        continue;
+      }
       if (reply) {
-        queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
-        if (reply.id) markDelivered(store, watch, [reply.id]);
-        letGo(store, watch);
-        wakeSession(wakeMessage(thread, reply));
+        const entry = queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
+        markDelivered(store, watch, [replyKey(reply)]);
+        gate.wake({ entries: [entry], kindsOf: () => ['reply'], render: () => wakeMessage(thread, reply), tracked: true });
+        gate.settle();
+        continue;
       }
       endWatch(store, watch);
+      await gate.settle();
       process.exit(0);
     }
     letGo(store, watch);
@@ -1384,13 +1424,13 @@ if (isMainModule(import.meta.url)) {
     if (saved) letGo(store, saved);
     const { id, notice } = missingKey(thread);
     if (claimNotice(sessionId, id)) {
-      wakeWatcher(notice);
+      await wakeWith(notice, thread.service);
     }
     process.exit(0);
   }
   if (thread?.service === 'drive' && !driveSignInCurrent(serviceCredential('drive'))) {
     if (claimNotice(sessionId, 'drive-scope')) {
-      wakeSession(driveScopeNotice());
+      await wakeWith(driveScopeNotice(), 'drive');
     }
     process.exit(0);
   }
@@ -1398,24 +1438,9 @@ if (isMainModule(import.meta.url)) {
   const noAccess = accessNotice ? await accessNotice(thread, serviceCredential(thread.service)) : null;
   if (noAccess) {
     if (claimNotice(sessionId, `${thread.service}-${thread.host}`)) {
-      wakeSession(noAccess);
+      await wakeWith(noAccess, thread.service);
     }
     process.exit(0);
   }
-  const outcome = await runThreadHook({
-    session: sessionId,
-    tool: agent,
-    thread,
-    store,
-    profile: readProfile(),
-    accepts,
-    endOfTurn: input.hook_event_name === 'Stop',
-    onPoll: recordThreadPoll,
-    abandoned: () => process.ppid !== startedBy,
-    onPollError: (error, service) => reporter.reportOnce(`${service}:${error.message}`, error, { service }),
-  });
-  if (outcome?.message) {
-    if (codexPoll) markSeen(store, sessionId, Date.now(), accepts);
-    wakeWatcher(outcome.message);
-  }
+  await followThreads({ thread, endOfTurn: input.hook_event_name === 'Stop' });
 }

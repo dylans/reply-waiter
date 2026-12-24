@@ -17,7 +17,9 @@ import {
   failingNotice, joinReplies, missingKey, newReplies, stoppedNotice, repliesFor, postedComment, readAgentComments, rememberAgentComment,
   threadCredential, wakeMessage,
 } from './reply-waiter.mjs';
-import { peerStore, codexPeerStop, queueArgs, registerPeerSession, runCodexQueue } from './peer-messages.mjs';
+import { peerStore, codexPeerStop, registerPeerSession } from './peer-messages.mjs';
+import { admit, queueArgs, queueWake, runCodexQueue, startRelease, textAlert } from './wake-gate.mjs';
+import { afterSnooze, confirmSent, kindsFrom } from './snooze.mjs';
 
 export { queueArgs };
 
@@ -71,7 +73,7 @@ function markAnswered(sessionId, thread, ids) {
 }
 
 export function liveThreads(threads, now = Date.now()) {
-  return threads.filter(thread => now - Date.parse(thread.postedAt) < waitLifetimeMs(thread));
+  return threads.filter(thread => now < afterSnooze(Date.parse(thread.postedAt) + waitLifetimeMs(thread), stateDir(), now));
 }
 
 const fetchRepliesFor = (thread, credential, budget) => {
@@ -163,14 +165,14 @@ export function deliverReply({ sessionId, thread, reply, ids = [reply.id], runQu
     markAnswered(sessionId, thread, ids);
     return 'already-sent';
   }
-  const { status, stderr } = runQueue(queueArgs(sessionId, queueMessage(thread, reply)));
-  if (status !== 0) {
+  const { status, stderr } = queueWake(textAlert(queueMessage(thread, reply), ['reply'], { keptByCaller: true }), { session: sessionId, source: 'replies', runQueue });
+  if (status === 'failed') {
     recordSent({ accepted: false, at: new Date(now()).toISOString(), error: stderr.trim() });
     return 'failed';
   }
   recordSent({ accepted: true, at: new Date(now()).toISOString(), ...(stderr.trim() ? { warning: stderr.trim() } : {}) });
   markAnswered(sessionId, thread, ids);
-  return 'accepted';
+  return status === 'held' ? 'held' : 'accepted';
 }
 
 export const claimWorker = (sessionId, pid = process.pid) => workerFiles().claimLock('codex-worker', sessionId, pid);
@@ -179,9 +181,11 @@ const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', ses
 
 const mayTellIn = sessionId => service => tellOnceADay(jsonFiles(), sessionId, service, Date.now());
 
-function noticeFrom(sessionId, { thread, notice, lost }) {
+const noticeFrom = ({ thread, notice }) => textAlert(notice, kindsFrom(thread.service), { personal: true });
+
+function markHandled(sessionId, { thread, lost, ids }) {
   if (lost) removePending(sessionId, thread);
-  return notice;
+  if (ids) markAnswered(sessionId, thread, ids);
 }
 
 const startWorker = (sessionId, args) => {
@@ -219,7 +223,8 @@ async function watch(sessionId, { peers, follows }) {
         mayTell: mayTellIn(sessionId),
       });
       if (found?.notice) {
-        runCodexQueue(queueArgs(sessionId, noticeFrom(sessionId, found)));
+        queueWake(noticeFrom(found), { session: sessionId, source: 'replies' });
+        markHandled(sessionId, found);
         continue;
       }
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
@@ -254,25 +259,52 @@ async function onPostToolUse(input, sessionId, args) {
   }
 }
 
+const stopText = (sessionId, alert) => admit(alert, { session: sessionId, source: 'replies', tool: 'codex' })?.text;
+
+function textFrom(sessionId, found) {
+  if (found.other) return found.other;
+  const text = stopText(sessionId, found.notice ? noticeFrom(found) : textAlert(wakeMessage(found.thread, found.reply), ['reply']));
+  markHandled(sessionId, found);
+  return text;
+}
+
+function continueTurn(text) {
+  process.stdout.write(continueWith(text));
+  confirmSent();
+}
+
 async function onStop(sessionId, input, args) {
   const { names, peers, follows, restricted } = hookFeatures(args);
-  if (queueMode()) startQueue(input, restricted ? names : undefined);
-  if (peers && queueMode() && peerStore().awaiting(sessionId)) startWorker(sessionId, args);
-  const peer = peers && codexPeerStop({ session: sessionId, queue: queueMode() });
-  if (peer) {
-    process.stdout.write(continueWith(peer));
+  const queue = queueMode();
+  if (queue) {
+    startQueue(input, restricted ? names : undefined);
+    startRelease(sessionId);
+  }
+  if (peers && queue && peerStore().awaiting(sessionId)) startWorker(sessionId, args);
+  const interrupt = polling => () => (peers && codexPeerStop({ session: sessionId, queue, polling })) || (queue ? null : stopText(sessionId, null));
+  const waiting = interrupt(false)();
+  if (waiting) {
+    continueTurn(waiting);
     return;
   }
   const threads = pendingThreads(sessionId, follows);
-  const watchers = queueMode() ? null : watcherPolls(input, restricted ? names : undefined);
+  const watchers = queue ? null : watcherPolls(input, restricted ? names : undefined);
   if (!threads.length && !watchers) return;
-  const missing = new Map(threads.filter(thread => !threadCredential(thread.service, thread)).map(missingKey).map(({ id, notice }) => [id, notice]));
-  const unannounced = [...missing].filter(([id]) => claimNotice(sessionId, id));
+  const missing = new Map(threads.filter(thread => !threadCredential(thread.service, thread)).map(thread => {
+    const { id, notice } = missingKey(thread);
+    return [id, { notice, kinds: kindsFrom(thread.service) }];
+  }));
+  const unannounced = [...missing].filter(([id]) => claimNotice(sessionId, id)).map(([, entry]) => entry);
   if (unannounced.length > 0) {
-    process.stdout.write(continueWith(unannounced.map(([, notice]) => notice).join('\n')));
-    return;
+    const notices = textAlert(unannounced.map(({ notice }) => notice).join('\n'), unannounced.flatMap(({ kinds }) => kinds), { personal: true });
+    const text = stopText(sessionId, notices);
+    if (text) {
+      continueTurn(text);
+      return;
+    }
   }
-  if (queueMode()) {
+  if (queue) {
+    startRelease(sessionId);
     if (threads.some(thread => threadCredential(thread.service, thread))) startWorker(sessionId, args);
     return;
   }
@@ -280,32 +312,31 @@ async function onStop(sessionId, input, args) {
   const seconds = Number(process.env.REPLY_WAITER_CODEX_WAIT_SECONDS);
   const chosenSeconds = Number.isFinite(seconds) && (watchers || seconds) ? seconds : defaultStopWaitSeconds;
   const waitSeconds = once ? Math.min(chosenSeconds, answeredWaitSeconds) : chosenSeconds;
+  const deadline = Date.now() + waitSeconds * 1000;
   if (watchers && !watchers.claim()) return;
-  let found;
+  const failures = new Map();
+  const next = () => nextReply({
+    threads: pendingThreads(sessionId, follows),
+    watchers,
+    credentialFor: threadCredential,
+    agentCommentIds: () => readAgentComments(sessionId),
+    deadline,
+    failures,
+    onFetchError: reportFetchError,
+    onPoll: recordThreadPoll,
+    mayTell: mayTellIn(sessionId),
+    interrupt: interrupt(true),
+    once,
+  });
+  let text;
   try {
-    found = await nextReply({
-      threads,
-      watchers,
-      credentialFor: threadCredential,
-      agentCommentIds: () => readAgentComments(sessionId),
-      deadline: Date.now() + waitSeconds * 1000,
-      onFetchError: reportFetchError,
-      onPoll: recordThreadPoll,
-      mayTell: mayTellIn(sessionId),
-      interrupt: () => peers && codexPeerStop({ session: sessionId, queue: false, polling: true }),
-      once,
-    });
+    for (let found = await next(); found && !text; found = text ? null : await next()) {
+      text = textFrom(sessionId, found);
+    }
   } finally {
     watchers?.release();
   }
-  if (found?.other) {
-    process.stdout.write(continueWith(found.other));
-  } else if (found?.notice) {
-    process.stdout.write(continueWith(noticeFrom(sessionId, found)));
-  } else if (found) {
-    markAnswered(sessionId, found.thread, found.ids);
-    process.stdout.write(continueWith(wakeMessage(found.thread, found.reply)));
-  }
+  if (text) continueTurn(text);
 }
 
 if (isMainModule(import.meta.url)) {

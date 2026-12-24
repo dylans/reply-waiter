@@ -12,11 +12,12 @@ import { isMainModule, readJsonFile, withFileLock } from './wake-engine/index.mj
 import { followPull, pullKey, routingStore } from './github-routing.mjs';
 import { ownMergeRequest } from './watcher-ownership.mjs';
 import { parseTarget, reviewUsage, runReview } from './review-claims.mjs';
+import { runSnooze, snoozeUsage } from './snooze.mjs';
 import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages.mjs';
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['cli.mjs', 'credential-proxy.mjs', 'proxy-client.mjs', 'proxy-providers.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'outside-text.mjs', 'poll-failures.mjs', 'keychain-save.mjs', 'watcher-runtime.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs', 'watcher-health.mjs', 'doctor.mjs'];
+export const hookFiles = ['cli.mjs', 'credential-proxy.mjs', 'proxy-client.mjs', 'proxy-providers.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'outside-text.mjs', 'poll-failures.mjs', 'keychain-save.mjs', 'watcher-runtime.mjs', 'snooze.mjs', 'wake-gate.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs', 'watcher-health.mjs', 'doctor.mjs'];
 const hookExamples = ['settings.example.json', 'codex-hooks.example.json'];
 const codexFiles = ['codex-reply-waiter.mjs', 'codex-watchers.mjs'];
 
@@ -367,6 +368,8 @@ if (isMainModule(import.meta.url)) {
       });
       process.stdout.write((args.includes('--json') ? JSON.stringify(report, null, 2) : doctorText(report)) + '\n');
       if (!report.ok) process.exitCode = 1;
+    } else if (command === 'snooze') {
+      process.stdout.write(runSnooze(args) + '\n');
     } else if (command === 'follow') {
       process.stdout.write(follow(args) + '\n');
     } else if (command === 'review' && args[0] === 'explain') {
@@ -388,7 +391,7 @@ if (isMainModule(import.meta.url)) {
       process.stdout.write(installReport(install(options)) + '\n');
       if (options.proxyLogin) process.stdout.write(loginItem(os.homedir(), options.dir, options.dryRun) + '\n');
     } else {
-      throw new Error(`${usage}\n${followUsage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}`);
+      throw new Error(`${usage}\n${followUsage}\n${reviewUsage}\nusage: reply-waiter review explain <GitHub PR URL>\n${sendUsage}\n${snoozeUsage}`);
     }
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

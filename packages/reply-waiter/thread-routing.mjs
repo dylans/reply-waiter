@@ -121,6 +121,17 @@ export function queueBatch(store, { session, thread, reply, owner, now }) {
   return entry;
 }
 
+export function stopTracking(store, session, entries, now) {
+  const ids = new Set(entries.map(entry => entry.id));
+  store.box.takeWhere('thread-pending', session, (_, entry) => !ids.has(entry.id));
+  store.json.writeSince(session, now, 'seen');
+}
+
+export function trackAgain(store, session, entries, now) {
+  const replies = entries.map(entry => ({ ...entry, queuedAt: isoAt(now), ...(entry.firstQueuedAt && { firstQueuedAt: isoAt(now) }) }));
+  store.box.add('thread-pending', session, { replies });
+}
+
 const snippet = text => {
   const line = String(text ?? '').replace(/\s+/g, ' ').trim();
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
@@ -158,7 +169,7 @@ export function takeOverdue(store, { session, now, accepts, waitMs = unreadAfter
   return { handed, stale };
 }
 
-export async function nextThreadEvent({ watches, poll, pause, pollMs, clock = Date.now, between = async () => null, onEnded = () => {} }) {
+export async function nextThreadEvent({ watches, poll, pause, pollMs, clock = Date.now, between = async () => null, onEnded = () => {}, deadlineOf = watch => watch.giveUpAt }) {
   let active = [...watches];
   const drop = watch => {
     active = active.filter(other => other !== watch);
@@ -166,7 +177,7 @@ export async function nextThreadEvent({ watches, poll, pause, pollMs, clock = Da
   };
   while (active.length > 0) {
     for (const watch of [...active]) {
-      if (clock() >= watch.giveUpAt) {
+      if (clock() >= deadlineOf(watch)) {
         drop(watch);
         continue;
       }

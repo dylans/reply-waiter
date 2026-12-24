@@ -9,6 +9,8 @@ Both tools use [the same rules](#watcher-routing) to route watcher updates to on
 - [GlitchTip and Sentry issues](#glitchtip-and-sentry-errors-in-projects-you-work-on) and [deploy status](#deploy-status-deploys-a-session-started)
 - [Granola meeting notes](#granola-meeting-notes-that-match-your-filters)
 
+To hold wakes for a while, [snooze them](#snooze-dont-wake-me-for-a-while).
+
 With a GlitchTip or Sentry DSN set, the hooks also send their own crashes there; see [The hooks' own errors](#the-hooks-own-errors-glitchtip-or-sentry).
 
 An agent asks something in a Linear issue or on a Notion page, then ends its turn. Without this, it never hears the reply until you tell it to look. With it, a hook waits in the background. When a person replies in that thread, the agent gets a new turn with the reply in it. The session has to stay open.
@@ -240,7 +242,7 @@ Without a profile, these events wake the session. Presets and overrides can mute
 
 Reads go through the CLI's documented commands: `amadan discuss show -json` for a discussion, `amadan discuss list -branch <branch> -state all -json` for a branch, and `amadan ci status -branch <branch>` for CI, whose exit code is the verdict. There is nothing to save in Keychain. Each check of a discussion is one `discuss show`. A branch takes one list, one CI read and one `discuss show` per discussion with new replies, up to ten. When more are waiting, the oldest replies come first and the rest follow at the next checks. When different branches in one repo are watched together, they share one `discuss list -state all` per check.
 
-**Long waits.** Discussions and branches are watched for 14 days from the agent's latest post. The inbox and every other service keep 24 hours. Claude Code ends a waiting hook after its `timeout` (24 hours in the example settings), and the next hook run in the session picks the wait up again. A session left open and idle for longer than that hears nothing until its next turn ends or another session takes the wait over.
+**Long waits.** Discussions and branches are watched for 14 days from the agent's latest post. The inbox and every other service keep 24 hours. Claude Code ends a waiting hook after its `timeout` (8 days in the example settings), and the next hook run in the session picks the wait up again. A session left open and idle for longer than that hears nothing until its next turn ends or another session takes the wait over.
 
 **When it can't check.** If `amadan` isn't on the hook's PATH, or it is installed but not signed in, the hook says which, how to fix it, and saves the thread so it is watched once that works. It says each once per session. Signing out never ends a wait, and neither does a hub that can't be reached.
 
@@ -766,6 +768,34 @@ security add-generic-password -U -a "$USER" -s reply-waiter-granola -l "GRANOLA_
 
 For Claude Code, [install the hooks](#install-for-claude-code) and enable the `Stop` entry for `granola-watcher.mjs` in `settings.example.json`. Granola's API is in beta, so field names may change.
 
+## Snooze: don't wake me for a while
+
+A person, or an agent on their behalf, can hold every wake on this machine for a while and name what may still get through.
+
+```bash
+node ~/.claude/hooks/cli.mjs snooze 2h --except deploy,reply
+node ~/.claude/hooks/cli.mjs snooze --until 16:30
+node ~/.claude/hooks/cli.mjs snooze status
+node ~/.claude/hooks/cli.mjs snooze off
+```
+
+`npx @dylans/reply-waiter@latest snooze` takes the same arguments, and so does `~/.codex/hooks/cli.mjs`. One snooze covers all Claude Code and Codex sessions that share a state directory. A new snooze replaces the running one.
+
+- **Length.** Use whole minutes, hours or days (`30m`, `2h`, `1d`), or the next time the clock reads `--until <HH:MM>`. The limit is 7 days.
+- **Exceptions.** `--except` takes the event kinds from [Role presets](#role-presets), separated by commas. Those wake as usual. A kind your preset switched off stays off, and one it batches is still batched.
+- **`reply`** covers replies to the agent's own comments, Slack owner requests and changes from a Wake server wait.
+- **`peer`** covers messages from other sessions. They are held unless you except them, and `send` tells the sender when the message will arrive.
+- **Notices**, such as an expired sign-in, are held too. If you excepted a kind that service reports, its notices get through, because you'd otherwise wait for something that can't arrive.
+- **Held updates.** Checks go on as usual, and each update is saved for the session it belongs to. When the snooze ends or you switch it off, the session gets them all in one wake that says they were held. Text over 64 KB arrives in parts.
+- **Crashes.** An update stays on disk until it has been handed over. If a hook or `codex queue` is killed partway, the next check or turn end sends it again and says it may be a repeat.
+- **Waits.** A wait that would run out during a snooze lasts until ten minutes after it.
+- **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, sign-in notices and updates held for a Codex session stay with their session.
+- **Codex.** In queue mode a background worker queues the held updates when the snooze ends. In Stop mode they arrive during the wait at the end of a turn, or at the end of the next turn.
+
+An expired or unreadable snooze file holds nothing. [`doctor`](#doctor-find-out-why-nothing-wakes-you) shows a running snooze first.
+
+Claude Code ends a waiting hook after its `timeout`, and [its docs](https://code.claude.com/docs/en/hooks) give no maximum. The example settings now use 691200 seconds (8 days), so an idle session can outlast the longest snooze. The Codex hooks don't need this. If your settings still say 86400, raise it on the `asyncRewake` hooks before you snooze for a day or more. Otherwise an idle session gets what was held at its next turn, and `doctor` warns you.
+
 ## Peer messages: sessions on one machine talk to each other
 
 Claude Code and Codex sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions with Codex in [queue mode](#queue-mode).
@@ -1042,7 +1072,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 npx @dylans/reply-waiter@latest doctor
 ```
 
-`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem.
+`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem. During a [snooze](#snooze-dont-wake-me-for-a-while) it also shows when it ends, what gets through and how much is held.
 
 | Result | Meaning |
 | --- | --- |

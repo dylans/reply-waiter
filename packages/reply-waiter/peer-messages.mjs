@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile } from './presets.mjs';
+import { activeSnooze, afterSnooze, clockTime, getsThrough, heldFor } from './snooze.mjs';
+import { admit, keepAlert, queueArgs, queueWake, runCodexQueue, textAlert, wakeGate } from './wake-gate.mjs';
 import {
   claimLock,
   withFileLock as locked,
@@ -18,7 +19,6 @@ import {
   safeName,
   sessionFor,
   touchSession,
-  wakeSession,
   writeJsonFile,
 } from './wake-engine/index.mjs';
 
@@ -134,24 +134,19 @@ export function peerStore(dir = peerStateDir()) {
     inbox,
     received,
     add,
-    takeReady: (session, now = new Date().toISOString()) => {
+    takeReady: (session, now = new Date().toISOString(), keep = () => {}) => {
       overdue(session, now);
       return locked(inboxFile(session), () => {
         const waiting = inbox(session);
         if (!waiting.some(message => !message.ack)) {
           return [];
         }
+        keep(waiting);
         fs.rmSync(inboxFile(session), { force: true });
         remember(session, waiting);
         return waiting;
       });
     },
-    restore: (session, messages) =>
-      locked(inboxFile(session), () => {
-        const ids = new Set(messages.map(message => message.id));
-        writeJsonFile(receivedFile(session), received(session).filter(entry => !ids.has(entry.id)));
-        writeJsonFile(inboxFile(session), [...messages, ...inbox(session)]);
-      }),
     humanTurn: session => locked(sentFile, () => {
       const pairs = readJsonFile(loopsFile, {});
       const keep = Object.entries(pairs).filter(([key]) => !JSON.parse(key).includes(session));
@@ -330,35 +325,15 @@ const forwardsReceived = (body, received, recipient) =>
     return entry.from !== recipient && probe.length >= 20 && body.includes(probe);
   });
 
-export const queueArgs = (sessionId, message, env = process.env) => [
-  'queue',
-  '--thread',
-  sessionId,
-  '--message',
-  message,
-  ...(env.REPLY_WAITER_CODEX_RESUME === '1' ? ['--resume'] : []),
-];
+const peerAlert = (messages, tool) => textAlert(messages.length > 0 && frameMessages(messages, tool), ['peer'], { personal: true });
 
-export const runCodexQueue = args => {
-  const result = spawnSync(process.env.REPLY_WAITER_CODEX_BIN ?? 'codex', args, { encoding: 'utf8' });
-  return { status: result.status ?? 1, stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
-};
+const keepReadyForCodex = (store, session) =>
+  store.takeReady(session, undefined, messages => keepAlert(peerAlert(messages, 'codex'), { session, source: 'peers', tool: 'codex' })).length > 0;
 
 function deliverCodexQueue({ session, store = peerStore(), runQueue = runCodexQueue, env = process.env }) {
-  const messages = store.takeReady(session);
-  if (messages.length === 0) {
-    return 'nothing';
-  }
-  let accepted = false;
-  try {
-    const { status } = runQueue(queueArgs(session, frameMessages(messages, 'codex'), env));
-    accepted = status === 0;
-    return accepted ? 'queued' : 'failed';
-  } finally {
-    if (!accepted) {
-      store.restore(session, messages);
-    }
-  }
+  if (!keepReadyForCodex(store, session) && !heldFor(session).some(({ fresh }) => fresh)) return 'nothing';
+  const { status } = queueWake(null, { session, source: 'peers', runQueue, env });
+  return status === 'sent' ? 'queued' : status;
 }
 
 export function codexPeerStop({ session, queue, polling = false, store = peerStore(), profile = readProfile(), runQueue = runCodexQueue, env = process.env }) {
@@ -370,8 +345,7 @@ export function codexPeerStop({ session, queue, polling = false, store = peerSto
     deliverCodexQueue({ session, store, runQueue, env });
     return null;
   }
-  const messages = store.takeReady(session);
-  return messages.length > 0 ? frameMessages(messages, 'codex') : null;
+  return keepReadyForCodex(store, session) ? admit(null, { session, source: 'peers', tool: 'codex' })?.text ?? null : null;
 }
 
 export function sendPeer({
@@ -500,7 +474,8 @@ function sendReport({ message, delivery, dryRun, text, queue, queued }) {
       text,
     ].join('\n');
   }
-  const how = queued === 'queued' ? 'queued with codex queue' : queued === 'failed' ? 'codex queue failed; kept for its next turn end' : 'delivered when it is idle or ends its turn';
+  const snooze = activeSnooze();
+  const how = !getsThrough(snooze, ['peer']) ? `a snooze is on, so it arrives after ${clockTime(snooze.until)}` : queued === 'queued' ? 'queued with codex queue' : queued === 'failed' ? 'codex queue failed; kept for its next turn end' : 'delivered when it is idle or ends its turn';
   return `Sent ${message.id} to ${where}: ${how}.`;
 }
 
@@ -530,8 +505,6 @@ export function openReplies(args, { store = peerStore(), env = process.env, now 
     [senderFor(item, sessions, now), item.recipient.session].includes(session))
     .map(([id, item]) => `${id} ${item.sender} -> ${item.recipient.session} by ${item.deadline} ${item.preview}`).join('\n');
 }
-
-const pauseFor = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 if (isMainModule(import.meta.url) && ['send', 'mute', 'open', 'register', 'list'].includes(process.argv[2])) {
   try {
@@ -566,10 +539,10 @@ if (isMainModule(import.meta.url)) {
     process.exit(0);
   }
   const ready = store.takeReady(session);
-  if (ready.length > 0) {
-    wakeSession(frameMessages(ready, 'claude'));
-  }
+  const gate = wakeGate({ session, source: 'peers' });
+  gate.wake(peerAlert(ready, 'claude'));
   if (mode === 'batch') {
+    await gate.settle();
     process.exit(0);
   }
   const own = path.join(store.dir, `peer-session-${safeName(session)}.lock`);
@@ -579,19 +552,16 @@ if (isMainModule(import.meta.url)) {
   const everyMs = positive(process.env.REPLY_WAITER_PEER_POLL_MS) ?? 5000;
   const giveUpAt = Date.now() + dayMs;
   try {
-    while (Date.now() < giveUpAt) {
-      await pauseFor(everyMs);
+    while (Date.now() < afterSnooze(giveUpAt)) {
+      await gate.pause(everyMs);
       if ((modeFor(readProfile(), 'peer') ?? 'wake') !== 'wake') {
         break;
       }
-      const arrived = store.takeReady(session);
-      if (arrived.length > 0) {
-        releaseLock(own);
-        wakeSession(frameMessages(arrived, 'claude'));
-      }
+      gate.wake(peerAlert(store.takeReady(session), 'claude'));
     }
   } finally {
     releaseLock(own);
   }
+  await gate.settle();
   process.exit(0);
 }

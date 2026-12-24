@@ -14,6 +14,7 @@ import { keyHelp, serviceCredential } from './reply-waiter.mjs';
 import { instanceToken, issuesUrl, readConfig as sentryConfig, tokenEnvName } from './sentry-watcher.mjs';
 import { readConfig as slackConfig, slackToken } from './slack-watcher.mjs';
 import { configPath, hookFeatures, stateDir, watches } from './watcher-runtime.mjs';
+import { snoozeReport, snoozeText } from './snooze.mjs';
 import { signInRefused } from './poll-failures.mjs';
 import { pollRecords } from './watcher-health.mjs';
 import { amadanProblem, amadanSignInProblem } from './amadan-source.mjs';
@@ -74,7 +75,7 @@ function hookEntries(settings, home = os.homedir()) {
         const args = match[4].trim().split(/\s+/).filter(Boolean);
         const mode = ['post', 'stop', 'human'].includes(args[0]) ? args.shift() : '';
         const env = Object.fromEntries([...hook.command.slice(0, match.index).matchAll(/\b(REPLY_WAITER_\w+)=(\S+)/g)].map(([, name, value]) => [name, value]));
-        entries.push({ event, matcher: group.matcher, name: path.basename(file, '.mjs'), file, mode, args, env });
+        entries.push({ event, matcher: group.matcher, name: path.basename(file, '.mjs'), file, mode, args, env, timeout: hook.asyncRewake ? hook.timeout : 0 });
       }
     }
   }
@@ -449,7 +450,7 @@ async function checkAgent({ agent, target, files, from, expectedHooks, home, ...
   const known = new Set(files.map(name => path.basename(name, '.mjs')));
   const settings = readObject(target);
   const entries = hookEntries(settings, home).filter(entry => known.has(entry.name));
-  const result = { agent, settings: target, installed: entries.length > 0, problems: [], providers: [] };
+  const result = { agent, settings: target, installed: entries.length > 0, waitSeconds: Math.max(0, ...entries.map(({ timeout }) => timeout ?? 0)), problems: [], providers: [] };
   if (problem) result.problems.push({ level: 'broken', text: `${target.replace(home, '~')} ${problem}`, fix: 'Correct the file. No hook in it can run.' });
   const install = `npx @dylans/reply-waiter@latest install${agent === 'codex' ? ' --codex' : ''}`;
   const copied = path.join(path.dirname(target), 'hooks', 'reply-waiter.mjs');
@@ -478,6 +479,13 @@ async function checkAgent({ agent, target, files, from, expectedHooks, home, ...
     if (hooks) result.providers.push(await checkProvider({ agent, provider, hooks, env, home, ...context }));
   }
   return result;
+}
+
+function snoozeStatus(dir, now, agents) {
+  const snooze = snoozeReport(dir, now);
+  if (!snooze) return null;
+  const { waitSeconds } = agents.find(({ agent }) => agent === 'claude');
+  return { ...snooze, ...(waitSeconds > 0 && Date.parse(snooze.until) - now > waitSeconds * 1000 && { hooksStopAfterHours: Math.round(waitSeconds / 3600) }) };
 }
 
 const packageVersion = from => readJsonFile(path.join(from, 'package.json'))?.version ?? null;
@@ -517,7 +525,7 @@ export async function doctor({ from, files, codexFiles, expectedHooks, online = 
   return {
     version: packageVersion(from), ok: count('broken') === 0, broken: count('broken'), warnings: count('warning'), online,
     unchecked: agents.flatMap(agent => agent.providers).filter(({ status }) => status === 'unchecked').length,
-    stateDir: dir, agents, proxy, locks: { running: running.length, leftover, unattended }, problems,
+    stateDir: dir, snooze: snoozeStatus(dir, now, agents), agents, proxy, locks: { running: running.length, leftover, unattended }, problems,
   };
 }
 
@@ -537,6 +545,11 @@ export function doctorText(report) {
   const home = os.homedir();
   const now = Date.now();
   const lines = [`reply-waiter doctor${report.version ? ` ${report.version}` : ''}`];
+  if (report.snooze) {
+    lines.push('', snoozeText(report.snooze), 'End it with `node ~/.claude/hooks/cli.mjs snooze off`.');
+    const { hooksStopAfterHours } = report.snooze;
+    if (hooksStopAfterHours) lines.push(`Claude Code stops your hooks after ${hooksStopAfterHours}h, before the snooze ends. An idle session then gets what was held at its next turn. Set \`timeout\` to 691200 on the waiting hooks to avoid that.`);
+  }
   for (const { agent, installed, hooks = [], problems, providers: list } of report.agents) {
     lines.push('', `${agentNames[agent]}${installed ? '' : ': not installed'}`);
     for (const { dir, state } of hooks) {

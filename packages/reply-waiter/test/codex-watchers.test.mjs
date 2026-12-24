@@ -198,7 +198,7 @@ test('a refused queue keeps the exact message on disk until the next worker acce
   assert.equal((await f.queue({ REFUSE: '1' })).code, 0);
   assert.deepEqual(f.queued(), []);
   assert.equal(fs.existsSync(f.file('deploy-pending-c.json')), false);
-  assert.match(f.read('codex-wakes/c/ready-deploy.json'), examples.deploy);
+  assert.match(f.read('codex-wakes/c/ready-deploy.json').text, examples.deploy);
   await Promise.all([f.queue(), f.queue()]);
   assert.equal(f.queued().length, 1);
   assert.match(f.queued()[0][4], examples.deploy);

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { proxyCredential, providerFetch } from './proxy-client.mjs';
-import { setTimeout as pauseFor } from 'node:timers/promises';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { usageRouter } from './usage-routing.mjs';
-import { agent, updateSessions, wakeWatcher, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs, waitForPending } from './watcher-runtime.mjs';
+import { agent, updateSessions, watches, schedulePoll, stateDir, configPath, expandHome, giveUpAfterMs } from './watcher-runtime.mjs';
+import { eventAlert, waitForPending, wakeGate } from './wake-gate.mjs';
+import { afterSnooze } from './snooze.mjs';
 import { modeFor, runMute, readProfile, recordOff } from './presets.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
@@ -254,18 +255,19 @@ if (isMainModule(import.meta.url)) {
   const store = granolaStore(stateDir());
   fs.mkdirSync(stateDir(), { recursive: true, mode: 0o700 });
   updateSessions(store, sessions => touchSession(sessions, session, { agent, at: new Date().toISOString(), cwd: path.resolve(input.cwd ?? process.cwd()) }));
-  const held = [...takeHeldMatches(store, session), ...(store.pending.take('pending', session)?.notes ?? [])];
-  if (held.length > 0) {
-    wakeWatcher(wakeWithHint(held, profile));
-  }
+  const gate = wakeGate({ session, source: 'granola' });
+  const alert = (events, notice) => eventAlert({
+    source: 'granola', notices: notice ? [notice] : [], events, kindsOf: () => ['meeting'], render: notes => wakeWithHint(notes, profile),
+  });
+  gate.wake(alert([...takeHeldMatches(store, session), ...(store.pending.take('pending', session)?.notes ?? [])]));
   const lock = path.join(stateDir(), 'granola-watcher.lock');
   const giveUpAt = Date.now() + giveUpAfterMs;
   const polling = claimLock(lock) || await waitForPending('granola', session, {
-    lock, giveUpAt, take: () => store.pending.take('pending', session), message: share => wakeWithHint(share.notes, profile),
+    gate, lock, giveUpAt, take: () => store.pending.take('pending', session), alert: share => alert(share.notes),
   });
   if (!polling) process.exit(0);
   try {
-    while (Date.now() < giveUpAt) {
+    while (Date.now() < afterSnooze(giveUpAt)) {
       let failure = null;
       const onError = error => reporter.reportOnce(`note:${error.message}`, error, { service: 'granola' });
       const result = await check({ config, key, state: readState(), onError }).catch(error => {
@@ -281,14 +283,10 @@ if (isMainModule(import.meta.url)) {
         recordPoll('granola');
         writeState(result.state);
       }
-      const message = notice ?? (result && wakeWithHint(routeMatches({ matches: result.matches, profile, store, session }), profile));
-      if (message) {
-        releaseLock(lock);
-        wakeWatcher(message);
-      }
+      gate.wake(alert(result ? routeMatches({ matches: result.matches, profile, store, session }) : [], notice));
       if (signInRefused(failure)) key = granolaKey() ?? key;
       if (schedulePoll(config.pollSeconds * 1000)) break;
-      await pauseFor(config.pollSeconds * 1000);
+      await gate.pause(config.pollSeconds * 1000);
     }
   } finally {
     releaseLock(lock);

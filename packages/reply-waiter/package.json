@@ -19,6 +19,8 @@
     "poll-failures.mjs",
     "keychain-save.mjs",
     "watcher-runtime.mjs",
+    "snooze.mjs",
+    "wake-gate.mjs",
     "usage-routing.mjs",
     "usage-actions.mjs",
     "watcher-ownership.mjs",

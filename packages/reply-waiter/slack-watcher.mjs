@@ -3,9 +3,10 @@ import { proxyCredential, providerFetch } from './proxy-client.mjs';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { setTimeout as pause } from 'node:timers/promises';
 import { registerSession, usageRouter } from './usage-routing.mjs';
-import { agent, wakeWatcher, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { agent, watches, schedulePoll, stateDir, configPath } from './watcher-runtime.mjs';
+import { textAlert, wakeGate } from './wake-gate.mjs';
+import { afterSnooze, kindsFrom } from './snooze.mjs';
 import { keychainSecret } from './reply-waiter.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { signInRefused } from './poll-failures.mjs';
@@ -276,6 +277,7 @@ if (isMainModule(import.meta.url)) {
     },
   };
   let identity = {};
+  const gate = wakeGate({ session, source: 'slack' });
   const end = Date.now() + 86400000;
   registerSession('slack', session, agent, { cwd: path.resolve(input.cwd ?? process.cwd()) });
   files.writeJson('session', session, {
@@ -285,7 +287,7 @@ if (isMainModule(import.meta.url)) {
     pid: process.pid,
   });
   try {
-    while (Date.now() < end && files.readJson('session', session)?.pid === process.pid) {
+    while (Date.now() < afterSnooze(end) && files.readJson('session', session)?.pid === process.pid) {
       called = false;
       failure = undefined;
       const message = await poll({ config, files, session, api, reporter: noted, identity });
@@ -294,16 +296,17 @@ if (isMainModule(import.meta.url)) {
         service: 'slack', key: `slack-${session}`, name: 'Slack requests', missing: 'Your Slack messages', session, error: failure,
         renew: 'set SLACK_TOKEN or save a new user token in Keychain as reply-waiter-slack',
       });
-      if (message || notice) {
+      const ready = gate.admit(textAlert(message || notice, kindsFrom('slack')));
+      if (ready) {
         if (files.readJson('session', session)?.pid === process.pid) files.remove('session', session);
-        wakeWatcher(message || notice);
+        gate.deliver(ready);
       }
       if (signInRefused(failure)) {
         request = slackApi(slackToken() ?? token, files);
         identity = {};
       }
       if (schedulePoll(config.pollSeconds * 1000)) break;
-      await pause(config.pollSeconds * 1000);
+      await gate.pause(config.pollSeconds * 1000);
     }
   } finally {
     if (files.readJson('session', session)?.pid === process.pid) files.remove('session', session);
