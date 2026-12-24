@@ -9,7 +9,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { liveThreads } from '../codex-reply-waiter.mjs';
 import { eventKinds } from '../presets.mjs';
-import { activeSnooze, afterSnooze, claimHeld, confirmSent, heldFor, holdWakes, kindsFrom, runSnooze } from '../snooze.mjs';
+import { activeSnooze, afterSnooze, claimAbandoned, claimHeld, confirmSent, heldFor, holdWakes, kindsFrom, returnUnsent, runSnooze } from '../snooze.mjs';
 import { nextThreadEvent, stopTracking, threadStore, trackAgain } from '../thread-routing.mjs';
 import { registerPeerSession, peerStore, sendPeer } from '../peer-messages.mjs';
 
@@ -501,6 +501,7 @@ test('held updates of a session that ended go to one other session, half an hour
   assert.equal(taken.left, 0);
   for (const [why, setUp, extra, hook] of [
     ['too early', m => m.ended(20 * minute)],
+    ['held moments ago, with no snooze on record', m => m.write('snooze-held-a.json', { session: 'a', items: [{ ...heldRecord('Change color'), queuedAt: new Date().toISOString() }] })],
     ['still snoozed', m => m.snooze('1h')],
     ['addressed to that session', m => m.ended(31 * minute), { personal: true }],
     ['held for Codex', m => m.ended(31 * minute), { tool: 'codex' }],
@@ -649,6 +650,96 @@ test('the end of a Codex turn starts a release worker again if the first one die
   await until(() => m.started(/wake-gate\.mjs release/) === 1, 'the worker');
   m.snooze('off');
   await until(() => m.queued().length === 1, 'the queued message');
+});
+
+test('a claimed update is offered once, and comes back only if it was not sent', t => {
+  const dir = folder(t);
+  const names = () => claimHeld('a', dir).map(({ text, interrupted }) => [text, interrupted]);
+  const locked = () => fs.readdirSync(dir).some(name => name.endsWith('.lock'));
+  holdWakes('a', [heldRecord('Change color')], dir);
+  assert.deepEqual(names(), [['Change color', undefined]]);
+  assert.deepEqual(names(), []);
+  assert.ok(locked());
+  returnUnsent();
+  assert.equal(locked(), false);
+  assert.deepEqual(names(), [['Change color', undefined]]);
+  confirmSent();
+  assert.equal(locked(), false);
+  assert.deepEqual(names(), []);
+});
+
+test('a session never treats its own held updates as those of an ended session', t => {
+  const dir = folder(t);
+  holdWakes('a', [heldRecord('Change color', { queuedAt: new Date(Date.now() - 3 * hour).toISOString() })], dir);
+  assert.deepEqual(claimAbandoned('a', () => true, dir), []);
+  assert.equal(claimAbandoned('b', () => true, dir).length, 1);
+  confirmSent();
+});
+
+test('only updates a snooze held are counted as held', t => {
+  const dir = folder(t);
+  runSnooze(['2h'], { dir });
+  holdWakes('c', [heldRecord('Change color'), heldRecord('The schema moved.', { fresh: true })], dir);
+  assert.match(runSnooze(['status'], { dir }), /Held so far: 1\./);
+});
+
+test('an ordinary handover keeps the time a reply first arrived', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  const ago = ms => new Date(Date.now() - ms).toISOString();
+  const thread = { service: 'linear', threadId: 'c1', commentId: 'c1', postedAt: ago(21 * hour) };
+  const firstQueuedAt = ago(20 * hour);
+  m.write('thread-pending-a.json', { session: 'a', replies: [{ id: 'linear:c1:r1:a:1', thread, reply: { id: 'r1', author: 'Sam', body: 'Blue, please.' }, owner: 'a', handovers: 1, queuedAt: ago(hour), firstQueuedAt }] });
+  const { code, stderr } = await m.start(['reply-waiter.mjs'], { session_id: 'b', hook_event_name: 'Stop' }).ended;
+  assert.equal(code, 2);
+  assert.match(stderr, /Blue, please/);
+  assert.equal(m.read('thread-pending-b.json').replies[0].firstQueuedAt, firstQueuedAt);
+});
+
+test('a refused reply is delivered once when the queue works again', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.write('refuse', '');
+  m.write('answer-graphql.json', linearAnswer('Blue, please.'));
+  await m.start(['codex-reply-waiter.mjs', 'post'], codexPost).ended;
+  await until(() => fs.existsSync(m.file('codex-sent-c.json')), 'the refusal');
+  assert.deepEqual(m.held('c'), []);
+  fs.rmSync(m.file('refuse'));
+  await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
+  await until(() => m.queued().length > 0, 'the queued reply');
+  await pause(800);
+  assert.equal(m.queued().filter(args => args[4].includes('Blue, please')).length, 1);
+});
+
+test('a refused peer message waits for the next turn end, then arrives once', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  const store = peerStore(m.dir);
+  registerPeerSession({ session: 'c', cwd: m.dir, tool: 'codex', mode: 'queue', store });
+  registerPeerSession({ session: 'z', cwd: '/z', tool: 'claude', store });
+  m.write('refuse', '');
+  assert.match((await m.start(['cli.mjs', 'send', '--to', 'c', '--from-session', 'z', 'The schema moved.']).ended).stdout, /kept for its next turn end/);
+  await pause(300);
+  assert.equal(m.started(/wake-gate\.mjs release/), 0);
+  fs.rmSync(m.file('refuse'));
+  for (let turn = 0; turn < 2; turn += 1) await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
+  await until(() => m.queued().length > 0, 'the queued message');
+  await pause(300);
+  assert.equal(m.queued().length, 1);
+  assert.doesNotMatch(m.queued()[0][4], /cut short|snooze/);
+});
+
+test('a release worker outlasts a long snooze but does not retry a refused queue forever', { timeout: 30000 }, async t => {
+  const aDayLater = async snoozed => {
+    const m = machine(t);
+    m.write('refuse', '');
+    holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+    if (snoozed) m.snooze('2d');
+    const worker = m.start(['wake-gate.mjs', 'release', 'c']);
+    await until(() => fs.existsSync(m.file('snooze-release-c.lock')), 'the worker');
+    m.write('ahead', String(25 * hour));
+    await Promise.race([worker.ended, pause(1500)]);
+    assert.equal(m.held('c').length, 1);
+    return worker.running();
+  };
+  assert.deepEqual([await aDayLater(true), await aDayLater(false)], [true, false]);
 });
 
 const repeatWarning = /An earlier delivery was cut short before it was confirmed/;
