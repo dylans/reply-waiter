@@ -366,6 +366,25 @@ test('a reply that comes through a Wake server is held once, and the wait goes o
   assert.match(stderr, /held 2 updates[\s\S]*Blue, please[\s\S]*Correction: green/);
 });
 
+test('a Wake server that repeats a change without an id has it held once', { timeout: 30000 }, async t => {
+  const m = machine(t, { WAKE_URL: 'https://wake.example' });
+  fs.writeFileSync(m.file('cloudflared'), '#!/bin/sh\necho token\n', { mode: 0o700 });
+  const fired = (at, summary) => m.write('answer-w1.json', { body: { status: 'fired', change: { at, summary } } });
+  const calls = () => hits(fs.readFileSync(m.file('calls'), 'utf8'), 'api/waits');
+  m.write('answer-waits.json', { body: { wait_id: 'w1' } });
+  fired('2026-01-01T00:00:00Z', 'Blue, please.');
+  m.snooze('2h');
+  const hook = m.start(['reply-waiter.mjs'], linearPost);
+  await until(() => m.held().length > 0, 'the first change');
+  const before = calls();
+  await until(() => calls() >= before + 3, 'more answers');
+  assert.equal(m.held().length, 1);
+  fired('2026-01-01T00:05:00Z', 'Blue, please.');
+  await until(() => m.held().length === 2, 'the later change');
+  m.snooze('off');
+  assert.match((await hook.ended).stderr, /held 2 updates/);
+});
+
 test('a change from a Wake watch is held as a reply', { timeout: 30000 }, async t => {
   const input = { hook_event_name: 'PostToolUse', tool_name: 'mcp__wake__watch', tool_input: {}, tool_response: { wait_id: 'w1', targets: ['github:acme/app'] } };
   const wake = (m, ...args) => {

@@ -1400,14 +1400,15 @@ if (isMainModule(import.meta.url)) {
       await reporter.report(error, { service: 'wake' });
       return 'unavailable';
     });
+    const replyKey = ({ id, createdAt, body }) => id ?? `${createdAt} ${body}`;
     for (let reply = await nextReply(); reply !== 'unavailable'; reply = await nextReply()) {
-      if (reply?.id && watch.thread.delivered?.includes(reply.id)) {
+      if (reply && watch.thread.delivered?.includes(replyKey(reply))) {
         await gate.pause(wakeRetryMs);
         continue;
       }
       if (reply) {
         const entry = queueDelivery(store, { session: sessionId, thread, reply, owner: sessionId, now: Date.now() });
-        if (reply.id) markDelivered(store, watch, [reply.id]);
+        markDelivered(store, watch, [replyKey(reply)]);
         gate.wake({ entries: [entry], kindsOf: () => ['reply'], render: () => wakeMessage(thread, reply), tracked: true });
         gate.settle();
         continue;
