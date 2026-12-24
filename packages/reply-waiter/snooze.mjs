@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { eventKinds, providers } from './presets.mjs';
 import { stateDir } from './watcher-runtime.mjs';
-import { mailbox, millis, readJsonFile, stateFiles, unreadAfterMs, writeJsonFile } from './wake-engine/index.mjs';
+import { ageOf, claimLock, mailbox, millis, readJsonFile, releaseLock, stateFiles, unreadAfterMs, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 
 const unitMs = { m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000 };
 const longestDays = 7;
@@ -48,7 +50,9 @@ export function afterSnooze(deadline, dir = stateDir(), now = Date.now()) {
   return saved.since <= deadline && deadline < extended ? extended : deadline;
 }
 
-const heldBox = dir => mailbox({ files: stateFiles({ dir, pattern: 'snooze-{kind}-{id}.json' }) });
+const heldFiles = dir => stateFiles({ dir, pattern: 'snooze-{kind}-{id}.json' });
+
+const heldBox = dir => mailbox({ files: heldFiles(dir) });
 
 export const holdWakes = (session, records, dir = stateDir()) => heldBox(dir).add('held', session, { items: records });
 
@@ -56,20 +60,58 @@ export const heldFor = (session, dir = stateDir()) => heldBox(dir).peek('held', 
 
 const overBudget = () => {
   let used = 0;
-  return (_, { text }) => {
+  return ({ text }) => {
     const before = used;
     used += Buffer.byteLength(text);
     return before > 0 && used > releaseBytes;
   };
 };
 
-export function takeHeld(session, dir = stateDir()) {
-  return activeSnooze(dir) ? [] : heldBox(dir).takeWhere('held', session, overBudget()).items;
+const sender = randomUUID();
+const claimed = new Set();
+const sendingLock = file => `${file}.sending.lock`;
+
+function claimFrom(file, choose) {
+  if (!fs.existsSync(file) || !claimLock(sendingLock(file))) return [];
+  const chosen = withFileLock(file, () => {
+    const { session, items = [] } = readJsonFile(file, {});
+    const picked = new Map(items.filter(item => item.sending !== sender && choose(item, session)).map(item =>
+      [item, { ...item, sending: sender, ...(item.sending && { interrupted: true }) }]));
+    if (picked.size > 0) writeJsonFile(file, { session, items: items.map(item => picked.get(item) ?? item) });
+    return [...picked.values()];
+  });
+  if (chosen.length > 0) claimed.add(file);
+  else if (!claimed.has(file)) releaseLock(sendingLock(file));
+  return chosen;
 }
 
-export function takeAbandoned(session, accepts, dir = stateDir(), now = Date.now()) {
+function settleClaims(settle) {
+  for (const file of claimed) {
+    withFileLock(file, () => {
+      const { session, items = [] } = readJsonFile(file, {});
+      const left = items.flatMap(item => (item.sending === sender ? settle(item) : [item]));
+      if (left.length > 0) writeJsonFile(file, { session, items: left });
+      else fs.rmSync(file, { force: true });
+    });
+    releaseLock(sendingLock(file));
+  }
+  claimed.clear();
+}
+
+export const confirmSent = () => settleClaims(() => []);
+
+export const returnUnsent = () => settleClaims(({ sending, ...item }) => [item]);
+
+export function claimHeld(session, dir = stateDir()) {
+  const snooze = activeSnooze(dir);
+  const tooMuch = overBudget();
+  return claimFrom(heldFiles(dir).fileFor('held', session), item => getsThrough(snooze, item.kinds) && !tooMuch(item));
+}
+
+export function claimAbandoned(session, accepts, dir = stateDir(), now = Date.now()) {
   if (now - (savedSnooze(dir, now)?.until ?? 0) <= unreadAfterMs) return [];
-  return heldBox(dir).takeUnread({ kinds: ['held'], except: session, now, accepts }).items;
+  return heldFiles(dir).filesOf('held').flatMap(file =>
+    claimFrom(file, (item, owner) => owner !== session && accepts(item) && ageOf(item.queuedAt, now) > unreadAfterMs));
 }
 
 export const clockTime = at => new Date(millis(at)).toLocaleString('en-US', { weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -77,8 +119,7 @@ export const clockTime = at => new Date(millis(at)).toLocaleString('en-US', { we
 const count = (number, noun) => `${number} ${noun}${number === 1 ? '' : 's'}`;
 
 function heldEverywhere(dir) {
-  const { filesOf } = stateFiles({ dir, pattern: 'snooze-{kind}-{id}.json' });
-  return filesOf('held').reduce((total, file) => total + (readJsonFile(file)?.items?.length ?? 0), 0);
+  return heldFiles(dir).filesOf('held').flatMap(file => readJsonFile(file)?.items ?? []).filter(({ fresh }) => !fresh).length;
 }
 
 export function snoozeReport(dir = stateDir(), now = Date.now()) {

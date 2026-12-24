@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { activeSnooze, afterSnooze, clockTime, getsThrough, heldFor, holdWakes, kindsFrom, takeAbandoned, takeHeld } from './snooze.mjs';
+import {
+  activeSnooze, afterSnooze, claimAbandoned, claimHeld, clockTime, confirmSent, getsThrough, heldFor, holdWakes, kindsFrom, returnUnsent,
+} from './snooze.mjs';
 import { stopTracking, threadStore, trackAgain } from './thread-routing.mjs';
 import { agent, codexPoll, giveUpAfterMs, schedulePoll, stateDir, watcherFiles } from './watcher-runtime.mjs';
 import {
@@ -15,8 +17,8 @@ const tickMs = 5 * 1000;
 const queueRetryMs = 30 * 1000;
 const startedBy = process.ppid;
 
-export const textAlert = (text, kinds, { personal = false } = {}) =>
-  ({ entries: text ? [text] : [], kindsOf: () => kinds, render: texts => texts.join('\n'), personal });
+export const textAlert = (text, kinds, { personal = false, keptByCaller = false } = {}) =>
+  ({ entries: text ? [text] : [], kindsOf: () => kinds, render: texts => texts.join('\n'), personal, keptByCaller });
 
 const nothing = textAlert(null, []);
 
@@ -33,23 +35,34 @@ const listHeld = records => records.map(({ queuedAt, text }) => `[held ${clockTi
 
 const howMany = records => `${records.length} ${records.length === 1 ? 'update' : 'updates'}`;
 
+const repeatWarning = records => records.some(({ interrupted }) => interrupted)
+  && 'An earlier delivery was cut short before it was confirmed, so you may have seen some of this already.';
+
 const heldMessage = records => records.length > 0 && [
-  `A snooze held ${howMany(records)} for this session. It is over, so here is everything together. Things may have moved on since, so check the current state before you act.`,
+  `A snooze held ${howMany(records)} for this session, so here is everything together. Things may have moved on since, so check the current state before you act.`,
   ...listHeld(records),
 ].join('\n\n');
 
+const claimedMessage = records => [
+  repeatWarning(records),
+  heldMessage(records.filter(({ fresh }) => !fresh)),
+  ...records.filter(({ fresh }) => fresh).map(({ text }) => text),
+].filter(Boolean).join('\n\n');
+
 const abandonedMessage = records => [
+  ...[repeatWarning(records) || []].flat(),
   `A snooze held ${howMany(records)} for a session that has ended or gone quiet. Carry on with what fits your work; otherwise tell the person.`,
   ...listHeld(records),
 ].join('\n\n');
 
-function hold(alert, blocked, { session, source, tool }) {
-  const text = alert.render(blocked);
+function hold(alert, entries, { session, source, tool, fresh }) {
+  const text = alert.render(entries);
   if (!text) return;
-  const threads = alert.tracked ? blocked : [];
+  const threads = alert.tracked ? entries : [];
   holdWakes(session, [{
     text, source, tool,
-    kinds: [...new Set(blocked.flatMap(alert.kindsOf))],
+    kinds: [...new Set(entries.flatMap(alert.kindsOf))],
+    ...(fresh && { fresh }),
     ...(alert.personal && { personal: true }),
     ...(threads.length > 0 && tool === 'claude' && { threads }),
   }]);
@@ -59,17 +72,23 @@ function hold(alert, blocked, { session, source, tool }) {
 const track = (session, records) =>
   trackAgain(threadStore(stateDir()), session, records.flatMap(({ threads = [] }) => threads), Date.now());
 
-export function admit(alert, { session, source, tool, release = true }) {
+export function keepAlert(alert, context) {
   const snooze = activeSnooze();
-  const { entries, kindsOf, render } = alert ?? nothing;
-  const { passing = [], blocked = [] } = Object.groupBy(entries, entry => (getsThrough(snooze, kindsOf(entry)) ? 'passing' : 'blocked'));
-  if (blocked.length > 0) hold(alert, blocked, { session, source, tool });
+  const { passing = [], blocked = [] } = Object.groupBy(alert.entries, entry => (getsThrough(snooze, alert.kindsOf(entry)) ? 'passing' : 'blocked'));
+  if (blocked.length > 0) hold(alert, blocked, context);
+  const journaled = context.tool === 'codex' && context.release !== false && !alert.keptByCaller;
+  if (!journaled) return passing;
+  if (passing.length > 0) hold(alert, passing, { ...context, fresh: true });
+  return [];
+}
+
+export function admit(alert, context) {
+  const { kindsOf, render } = alert ?? nothing;
+  const passing = keepAlert(alert ?? nothing, context);
   const fresh = passing.length > 0 && render(passing);
-  const held = release ? takeHeld(session) : [];
-  const text = [heldMessage(held), fresh].filter(Boolean).join('\n\n');
-  if (!text) return null;
-  track(session, held);
-  return { text, kinds: [...new Set(passing.flatMap(kindsOf))], undo: () => holdWakes(session, held) };
+  const records = context.release === false ? [] : claimHeld(context.session);
+  const text = [claimedMessage(records), fresh].filter(Boolean).join('\n\n');
+  return text ? { text, records, kinds: [...new Set(passing.flatMap(kindsOf))] } : null;
 }
 
 function keepLive(session, now = Date.now()) {
@@ -86,10 +105,14 @@ function keepLive(session, now = Date.now()) {
 
 export function wakeGate({ session, source, accepts = () => true }) {
   const attended = () => !codexPoll && process.ppid === startedBy;
-  const deliver = ({ text, kinds }) => {
+  const deliver = ({ text, kinds, records }) => {
     if (!codexPoll) {
-      releaseOwnLocks(stateDir());
-      return wakeSession(text);
+      return wakeSession(text, { exit: code => {
+        track(session, records);
+        confirmSent();
+        releaseOwnLocks(stateDir());
+        process.exit(code);
+      } });
     }
     const [, , , owner, name] = process.argv;
     watcherFiles(owner).writeJson('ready', name, { text, kinds });
@@ -101,11 +124,9 @@ export function wakeGate({ session, source, accepts = () => true }) {
     if (ready) deliver(ready);
   };
   const adopt = () => {
-    const records = takeAbandoned(session, record =>
+    const records = claimAbandoned(session, record =>
       record.tool === agent && record.source === source && !record.personal && accepts(record));
-    if (records.length === 0) return;
-    track(session, records);
-    deliver({ text: abandonedMessage(records) });
+    if (records.length > 0) deliver({ text: abandonedMessage(records), records });
   };
   const holding = () => attended() && heldFor(session).length > 0;
   const pause = async ms => {
@@ -176,16 +197,24 @@ export function startRelease(session) {
 
 export function queueWake(alert, { session, source, runQueue = runCodexQueue, env = process.env }) {
   const ready = admit(alert, { session, source, tool: 'codex' });
-  const { status, stderr = '' } = ready ? runQueue(queueArgs(session, ready.text, env)) : {};
-  if (ready && status !== 0) ready.undo();
-  startRelease(session);
+  let status;
+  let stderr = '';
+  try {
+    if (ready) ({ status, stderr = '' } = runQueue(queueArgs(session, ready.text, env)));
+  } finally {
+    if (status === 0) confirmSent();
+    else returnUnsent();
+  }
+  const waiting = heldFor(session);
+  if (!ready || status === 0 || waiting.some(({ fresh }) => !fresh)) startRelease(session);
   if (ready) return { status: status === 0 ? 'sent' : 'failed', stderr };
-  return { status: alert?.entries.length > 0 ? 'held' : 'nothing', stderr };
+  return { status: waiting.length > 0 ? 'held' : 'nothing', stderr };
 }
 
 async function releaseWhenOver(session) {
   const lock = releaseLockFile(session);
-  while (heldFor(session).length > 0 && claimLock(lock)) {
+  const giveUpAt = Date.now() + giveUpAfterMs;
+  while (heldFor(session).length > 0 && Date.now() < afterSnooze(giveUpAt) && claimLock(lock)) {
     keepLive(session);
     const { status } = queueWake(null, { session });
     await pauseFor(status === 'failed' ? queueRetryMs : tickMs);

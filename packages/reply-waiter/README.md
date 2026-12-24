@@ -787,13 +787,14 @@ node ~/.claude/hooks/cli.mjs snooze off
 - **`peer`** covers messages from other sessions. They are held unless you except them, and `send` tells the sender when the message will arrive.
 - **Notices**, such as an expired sign-in, are held too. If you excepted a kind that service reports, its notices get through, because you'd otherwise wait for something that can't arrive.
 - **Held updates.** Checks go on as usual, and each update is saved for the session it belongs to. When the snooze ends or you switch it off, the session gets them all in one wake that says they were held. Text over 64 KB arrives in parts.
+- **Crashes.** An update stays on disk until it has been handed over. If a hook or `codex queue` is killed partway, the next check or turn end sends it again and says it may be a repeat.
 - **Waits.** A wait that would run out during a snooze lasts until ten minutes after it.
 - **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, sign-in notices and updates held for a Codex session stay with their session.
 - **Codex.** In queue mode a background worker queues the held updates when the snooze ends. In Stop mode they arrive during the wait at the end of a turn, or at the end of the next turn.
 
 An expired or unreadable snooze file holds nothing. [`doctor`](#doctor-find-out-why-nothing-wakes-you) shows a running snooze first.
 
-Claude Code ends a waiting hook after its `timeout`. The example settings now use 691200 seconds (8 days), so an idle session can outlast the longest snooze. If your settings still say 86400, raise it on the `asyncRewake` hooks before you snooze for a day or more. Otherwise an idle session gets what was held at its next turn, and `doctor` warns you.
+Claude Code ends a waiting hook after its `timeout`, and [its docs](https://code.claude.com/docs/en/hooks) give no maximum. The example settings now use 691200 seconds (8 days), so an idle session can outlast the longest snooze. The Codex hooks don't need this. If your settings still say 86400, raise it on the `asyncRewake` hooks before you snooze for a day or more. Otherwise an idle session gets what was held at its next turn, and `doctor` warns you.
 
 ## Peer messages: sessions on one machine talk to each other
 

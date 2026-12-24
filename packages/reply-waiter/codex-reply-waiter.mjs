@@ -19,7 +19,7 @@ import {
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, registerPeerSession } from './peer-messages.mjs';
 import { admit, queueArgs, queueWake, runCodexQueue, startRelease, textAlert } from './wake-gate.mjs';
-import { afterSnooze, kindsFrom } from './snooze.mjs';
+import { afterSnooze, confirmSent, kindsFrom } from './snooze.mjs';
 
 export { queueArgs };
 
@@ -165,7 +165,7 @@ export function deliverReply({ sessionId, thread, reply, ids = [reply.id], runQu
     markAnswered(sessionId, thread, ids);
     return 'already-sent';
   }
-  const { status, stderr } = queueWake(textAlert(queueMessage(thread, reply), ['reply']), { session: sessionId, source: 'replies', runQueue });
+  const { status, stderr } = queueWake(textAlert(queueMessage(thread, reply), ['reply'], { keptByCaller: true }), { session: sessionId, source: 'replies', runQueue });
   if (status === 'failed') {
     recordSent({ accepted: false, at: new Date(now()).toISOString(), error: stderr.trim() });
     return 'failed';
@@ -181,9 +181,11 @@ const releaseWorker = sessionId => workerFiles().releaseLock('codex-worker', ses
 
 const mayTellIn = sessionId => service => tellOnceADay(jsonFiles(), sessionId, service, Date.now());
 
-function noticeFrom(sessionId, { thread, notice, lost }) {
+const noticeFrom = ({ thread, notice }) => textAlert(notice, kindsFrom(thread.service), { personal: true });
+
+function markHandled(sessionId, { thread, lost, ids }) {
   if (lost) removePending(sessionId, thread);
-  return textAlert(notice, kindsFrom(thread.service), { personal: true });
+  if (ids) markAnswered(sessionId, thread, ids);
 }
 
 const startWorker = (sessionId, args) => {
@@ -221,7 +223,8 @@ async function watch(sessionId, { peers, follows }) {
         mayTell: mayTellIn(sessionId),
       });
       if (found?.notice) {
-        queueWake(noticeFrom(sessionId, found), { session: sessionId, source: 'replies' });
+        queueWake(noticeFrom(found), { session: sessionId, source: 'replies' });
+        markHandled(sessionId, found);
         continue;
       }
       if (found && deliverReply({ sessionId, ...found }) === 'failed') {
@@ -258,10 +261,16 @@ async function onPostToolUse(input, sessionId, args) {
 
 const stopText = (sessionId, alert) => admit(alert, { session: sessionId, source: 'replies', tool: 'codex' })?.text;
 
-function alertFrom(sessionId, found) {
-  if (found.notice) return noticeFrom(sessionId, found);
-  markAnswered(sessionId, found.thread, found.ids);
-  return textAlert(wakeMessage(found.thread, found.reply), ['reply']);
+function textFrom(sessionId, found) {
+  if (found.other) return found.other;
+  const text = stopText(sessionId, found.notice ? noticeFrom(found) : textAlert(wakeMessage(found.thread, found.reply), ['reply']));
+  markHandled(sessionId, found);
+  return text;
+}
+
+function continueTurn(text) {
+  process.stdout.write(continueWith(text));
+  confirmSent();
 }
 
 async function onStop(sessionId, input, args) {
@@ -275,7 +284,7 @@ async function onStop(sessionId, input, args) {
   const interrupt = polling => () => (peers && codexPeerStop({ session: sessionId, queue, polling })) || (queue ? null : stopText(sessionId, null));
   const waiting = interrupt(false)();
   if (waiting) {
-    process.stdout.write(continueWith(waiting));
+    continueTurn(waiting);
     return;
   }
   const threads = pendingThreads(sessionId, follows);
@@ -290,7 +299,7 @@ async function onStop(sessionId, input, args) {
     const notices = textAlert(unannounced.map(({ notice }) => notice).join('\n'), unannounced.flatMap(({ kinds }) => kinds), { personal: true });
     const text = stopText(sessionId, notices);
     if (text) {
-      process.stdout.write(continueWith(text));
+      continueTurn(text);
       return;
     }
   }
@@ -322,12 +331,12 @@ async function onStop(sessionId, input, args) {
   let text;
   try {
     for (let found = await next(); found && !text; found = text ? null : await next()) {
-      text = found.other ?? stopText(sessionId, alertFrom(sessionId, found));
+      text = textFrom(sessionId, found);
     }
   } finally {
     watchers?.release();
   }
-  if (text) process.stdout.write(continueWith(text));
+  if (text) continueTurn(text);
 }
 
 if (isMainModule(import.meta.url)) {

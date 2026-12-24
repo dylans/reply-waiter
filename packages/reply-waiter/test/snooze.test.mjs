@@ -9,7 +9,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { test } from 'node:test';
 import { liveThreads } from '../codex-reply-waiter.mjs';
 import { eventKinds } from '../presets.mjs';
-import { activeSnooze, afterSnooze, heldFor, holdWakes, kindsFrom, runSnooze, takeHeld } from '../snooze.mjs';
+import { activeSnooze, afterSnooze, claimHeld, confirmSent, heldFor, holdWakes, kindsFrom, runSnooze } from '../snooze.mjs';
 import { nextThreadEvent, stopTracking, threadStore, trackAgain } from '../thread-routing.mjs';
 import { registerPeerSession, peerStore, sendPeer } from '../peer-messages.mjs';
 
@@ -36,7 +36,7 @@ const folder = t => {
 };
 
 const lockHolders = dir => fs.readdirSync(dir, { recursive: true })
-  .filter(name => /\.(lock|pid)$|worker-session\.json$/.test(name))
+  .filter(name => /\.(lock|pid)$|^codex-pid$|worker-session\.json$/.test(name))
   .map(name => { try { return Number(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return 0; } })
   .filter(pid => pid > 1 && pid !== process.pid);
 
@@ -69,6 +69,17 @@ import { syncBuiltinESMExports } from 'node:module';
 const pause = timers.setTimeout;
 timers.setTimeout = ms => pause(ms > 5000 && process.env.LONG_PAUSES ? ms : Math.min(ms, 40));
 syncBuiltinESMExports();
+for (const stream of [process.stdout, process.stderr]) {
+  const write = stream.write.bind(stream);
+  stream.write = text => {
+    const done = write(text);
+    if (fs.existsSync(${JSON.stringify(file('stop-writing'))})) {
+      fs.writeFileSync(${JSON.stringify(file('writing'))}, '');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000);
+    }
+    return done;
+  };
+}
 fs.appendFileSync(${JSON.stringify(file('started'))}, process.argv.slice(1, 3).join(' ') + '\\n');
 const realNow = Date.now;
 Date.now = () => realNow() + (fs.existsSync(${JSON.stringify(file('ahead'))}) ? Number(fs.readFileSync(${JSON.stringify(file('ahead'))}, 'utf8')) : 0);
@@ -85,6 +96,12 @@ globalThis.fetch = async url => {
   fs.writeFileSync(file('codex'), `#!${process.execPath}
 const fs = require('node:fs');
 if (fs.existsSync(${JSON.stringify(file('refuse'))})) process.exit(1);
+if (fs.existsSync(${JSON.stringify(file('stuck'))})) {
+  fs.writeFileSync(${JSON.stringify(file('codex-pid'))}, String(process.pid));
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000);
+  process.exit(1);
+}
+if (fs.existsSync(${JSON.stringify(file('slow'))})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
 fs.appendFileSync(${JSON.stringify(file('queued'))}, JSON.stringify(process.argv.slice(2)) + '\\n');
 `, { mode: 0o700 });
   const env = {
@@ -634,6 +651,123 @@ test('the end of a Codex turn starts a release worker again if the first one die
   await until(() => m.queued().length === 1, 'the queued message');
 });
 
+const repeatWarning = /An earlier delivery was cut short before it was confirmed/;
+
+async function killWhileQueueing(m, child) {
+  await until(() => fs.existsSync(m.file('codex-pid')), 'the queue command');
+  assert.equal(m.held('c').length, 1);
+  const codex = Number(fs.readFileSync(m.file('codex-pid'), 'utf8'));
+  process.kill(child, 'SIGKILL');
+  process.kill(codex, 'SIGKILL');
+  fs.rmSync(m.file('stuck'));
+  assert.deepEqual(m.queued(), []);
+}
+
+test('a release worker killed while codex queue runs loses nothing', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.write('stuck', '');
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  const worker = m.start(['wake-gate.mjs', 'release', 'c']);
+  await killWhileQueueing(m, worker.child.pid);
+  await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
+  await until(() => m.queued().length === 1, 'the queued message');
+  assert.match(m.queued()[0][4], repeatWarning);
+  assert.equal(hits(m.queued()[0][4], /Change color/), 1);
+  await pause(300);
+  assert.equal(m.queued().length, 1);
+  assert.deepEqual(m.held('c'), []);
+});
+
+test('a running Codex watcher notices that its release worker was killed', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.gitlab();
+  m.snooze('2h');
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  m.start(['codex-watchers.mjs', 'c', m.dir]);
+  await until(() => m.started(/wake-gate\.mjs release/) === 1, 'the worker');
+  const lock = m.file('snooze-release-c.lock');
+  const worker = await until(() => fs.existsSync(lock) && Number(fs.readFileSync(lock, 'utf8')), 'its lock');
+  process.kill(worker, 'SIGKILL');
+  await until(() => m.started(/wake-gate\.mjs release/) === 2, 'another worker');
+});
+
+test('a peer send killed while codex queue runs keeps the message', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  const store = peerStore(m.dir);
+  registerPeerSession({ session: 'c', cwd: m.dir, tool: 'codex', mode: 'queue', store });
+  registerPeerSession({ session: 'z', cwd: '/z', tool: 'claude', store });
+  m.write('stuck', '');
+  const send = m.start(['cli.mjs', 'send', '--to', 'c', '--from-session', 'z', 'The schema moved.']);
+  await killWhileQueueing(m, send.child.pid);
+  await m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' }).ended;
+  await until(() => m.queued().length === 1, 'the queued message');
+  assert.match(m.queued()[0][4], repeatWarning);
+  assert.match(m.queued()[0][4], /The schema moved/);
+  assert.doesNotMatch(m.queued()[0][4], /snooze/);
+});
+
+for (const [who, session, setUp] of [
+  ['of its own session', 'a', () => {}],
+  ['taken over from an ended session', 'b', m => m.ended(31 * minute)],
+]) {
+  test(`a Claude hook killed while it writes held updates ${who} loses nothing`, { timeout: 30000 }, async t => {
+    const m = machine(t);
+    m.gitlab();
+    m.holdFor('a', heldRecord('Change color'));
+    setUp(m);
+    m.write('stop-writing', '');
+    const hook = m.start(['gitlab-watcher.mjs'], { session_id: session });
+    await until(() => fs.existsSync(m.file('writing')), 'the hook to start writing');
+    assert.equal(m.held().length, 1);
+    hook.child.kill('SIGKILL');
+    await hook.ended;
+    fs.rmSync(m.file('stop-writing'));
+    const { code, stderr } = await m.start(['gitlab-watcher.mjs'], { session_id: session }).ended;
+    assert.equal(code, 2);
+    assert.match(stderr, repeatWarning);
+    assert.equal(hits(stderr, /Change color/), 1);
+    assert.deepEqual(m.held(), []);
+  });
+}
+
+test('a Codex Stop hook killed before its output is confirmed hands everything over again', { timeout: 30000 }, async t => {
+  const m = machine(t, { REPLY_WAITER_CODEX_MODE: 'stop' });
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  m.peer('c', 'The schema moved.');
+  const stop = () => m.start(['codex-reply-waiter.mjs', 'stop'], { session_id: 'c' });
+  m.write('stop-writing', '');
+  const hook = stop();
+  await until(() => fs.existsSync(m.file('writing')), 'the hook to start writing');
+  assert.equal(m.held('c').length, 2);
+  hook.child.kill('SIGKILL');
+  await hook.ended;
+  fs.rmSync(m.file('stop-writing'));
+  const { reason } = JSON.parse((await stop().ended).stdout);
+  for (const text of [/Change color/, /The schema moved/, repeatWarning]) assert.equal(hits(reason, text), 1);
+  assert.equal((await stop().ended).stdout, '');
+});
+
+test('processes that release at the same moment deliver once', { timeout: 60000 }, async t => {
+  const m = machine(t);
+  m.gitlab();
+  for (let round = 1; round <= 5; round += 1) {
+    holdWakes('a', [heldRecord(`Change ${round}`)], m.dir);
+    const hooks = ['gitlab-watcher.mjs', 'peer-messages.mjs', 'reply-waiter.mjs'].map(name => m.start([name], { hook_event_name: 'Stop' }));
+    await until(() => m.held().length === 0, 'the release');
+    await pause(200);
+    for (const { child } of hooks.filter(hook => hook.running())) child.kill('SIGKILL');
+    const results = await Promise.all(hooks.map(hook => hook.ended));
+    assert.equal(results.filter(({ stderr }) => stderr.includes(`Change ${round}`)).length, 1);
+  }
+  holdWakes('c', [heldRecord('Change color', { tool: 'codex' })], m.dir);
+  m.write('slow', '');
+  const workers = [1, 2, 3].map(() => m.start(['-e', `import(${JSON.stringify(path.join(root, 'wake-gate.mjs'))}).then(({ queueWake }) => queueWake(null, { session: 'c' }))`]));
+  await Promise.all(workers.map(({ ended }) => ended));
+  await until(() => m.held('c').length === 0, 'the queue');
+  await pause(300);
+  assert.equal(m.queued().length, 1);
+});
+
 test('a hook whose session is gone leaves held updates alone', { timeout: 30000 }, async t => {
   const m = machine(t);
   m.snooze('2h');
@@ -657,11 +791,16 @@ test('a hook whose session is gone leaves held updates alone', { timeout: 30000 
 
 test('a large backlog arrives in parts instead of failing, and loses nothing', t => {
   const dir = folder(t);
+  const nextPart = () => {
+    const records = claimHeld('a', dir);
+    confirmSent();
+    return records;
+  };
   holdWakes('a', ['1', '2', '3'].map(text => heldRecord(text.repeat(40 * 1024))), dir);
-  assert.deepEqual(takeHeld('a', dir).map(({ text }) => text[0]), ['1']);
-  assert.deepEqual(takeHeld('a', dir).map(({ text }) => text[0]), ['2']);
-  assert.deepEqual(takeHeld('a', dir).map(({ text }) => text[0]), ['3']);
-  assert.deepEqual(takeHeld('a', dir), []);
+  assert.deepEqual(nextPart().map(({ text }) => text[0]), ['1']);
+  assert.deepEqual(nextPart().map(({ text }) => text[0]), ['2']);
+  assert.deepEqual(nextPart().map(({ text }) => text[0]), ['3']);
+  assert.deepEqual(nextPart(), []);
 });
 
 test('deadlines that fall inside a snooze move past its end, and others stay', async t => {

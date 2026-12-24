@@ -244,8 +244,15 @@ test('Codex default mode: the Stop hook registers the session and continues the 
   assert.equal(again.stdout, '');
 });
 
-test('Codex queue mode: sending runs codex queue on the exact thread, and a refused queue keeps the message for the next turn end', async () => {
+function keepStateIn(t, dir) {
+  const previous = process.env.REPLY_WAITER_STATE_DIR;
+  process.env.REPLY_WAITER_STATE_DIR = dir;
+  t.after(() => (previous === undefined ? delete process.env.REPLY_WAITER_STATE_DIR : (process.env.REPLY_WAITER_STATE_DIR = previous)));
+}
+
+test('Codex queue mode: sending runs codex queue on the exact thread, and a refused queue keeps the message for the next turn end', async t => {
   const store = fixture({ a: { cwd: '/a', tool: 'claude' }, q: { cwd: '/q', tool: 'codex', mode: 'queue' } });
+  keepStateIn(t, store.dir);
   const queue = recordingQueue();
   assert.equal(send(store, { fromSession: 'a', to: 'q', body: 'Tests on main are green.', runQueue: queue.runQueue }).queued, 'queued');
   assert.deepEqual(queue.calls[0].slice(0, 4), ['queue', '--thread', 'q', '--message']);
@@ -253,7 +260,10 @@ test('Codex queue mode: sending runs codex queue on the exact thread, and a refu
   assert.deepEqual(store.inbox('q'), []);
   const refused = recordingQueue(1);
   assert.equal(send(store, { fromSession: 'a', to: 'q', body: 'Second note.', runQueue: refused.runQueue }).queued, 'failed');
-  assert.deepEqual(store.inbox('q').map(message => message.body), ['Second note.']);
+  const retried = recordingQueue();
+  for (let turn = 0; turn < 2; turn += 1) codexPeerStop({ session: 'q', queue: true, store, profile: null, runQueue: retried.runQueue });
+  assert.equal(retried.calls.length, 1);
+  assert.match(retried.calls[0][4], /^Message from another agent session[\s\S]*Second note\./);
   const live = fixture({ a: { cwd: '/a', tool: 'claude', at: new Date().toISOString() } });
   const bin = path.join(live.dir, 'fake-codex');
   const record = path.join(live.dir, 'codex-args.json');
@@ -316,18 +326,22 @@ test('an idle Claude hook respects a new mute before draining its inbox', async 
   assert.equal(store.inbox('b').length, 1);
 });
 
-test('a queue exception leaves the entire batch available for retry', () => {
+test('a queue exception leaves the entire batch available for retry', t => {
   const store = fixture({ q: { cwd: '/q', tool: 'codex', mode: 'queue' } });
+  keepStateIn(t, store.dir);
   const options = { fromSession: 'a', to: 'q' };
   send(store, { ...options, body: 'thanks' });
   const runQueue = () => { throw new Error('queue unavailable'); };
   assert.throws(() => send(store, { ...options, body: 'Build finished.', runQueue }), /queue unavailable/);
-  assert.deepEqual(store.inbox('q').map(message => message.body), ['thanks', 'Build finished.']);
-  assert.deepEqual(store.received('q'), []);
+  const retried = recordingQueue();
+  codexPeerStop({ session: 'q', queue: true, store, profile: null, runQueue: retried.runQueue });
+  assert.equal(retried.calls.length, 1);
+  assert.match(retried.calls[0][4], /thanks[\s\S]*Build finished\./);
 });
 
-test('batched peer messages wait for the next Codex Stop instead of interrupting a reply wait', () => {
+test('batched peer messages wait for the next Codex Stop instead of interrupting a reply wait', t => {
   const store = fixture({ q: { cwd: '/q', tool: 'codex', mode: 'block' } });
+  keepStateIn(t, store.dir);
   const profile = { overrides: { peer: 'batch' } };
   const options = { session: 'q', store, profile, queue: false };
   send(store, { fromSession: 'a', to: 'q', body: 'Build finished.', profile });
