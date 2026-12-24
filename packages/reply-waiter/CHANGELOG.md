@@ -1,5 +1,18 @@
 # @dylans/reply-waiter
 
+## 0.22.0
+
+### Minor Changes
+
+- 9ddeda3: - `reply-waiter snooze 2h --except deploy` holds every other wake on this machine, for Claude Code and Codex, and delivers what it held as one wake when it ends. `--until 16:30`, `snooze status` and `snooze off` work too, for up to 7 days.
+  - Checks and waits go on during a snooze, held updates stay with their session, and `doctor` shows when the snooze ends and what gets through.
+  - The example settings give waiting hooks a `timeout` of 691200 seconds (8 days). Raise it in your own settings if you snooze for a day or more, or an idle session gets held updates only at its next turn.
+
+### Patch Changes
+
+- 2b21062: - A GitHub check that is rerun on the same commit and fails again now gives a second alert, even if it was green in between. After upgrading, a pull request that is already failing may be reported once more.
+  - With `holdReviewRequests` on, a GitHub review request sent to you by name arrives while another reviewer is asking for changes. Only reminders are held, as GitLab already did.
+
 ## 0.21.1
 
 ### Patch Changes
