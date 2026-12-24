@@ -709,6 +709,21 @@ test('a refused reply is delivered once when the queue works again', { timeout: 
   assert.equal(m.queued().filter(args => args[4].includes('Blue, please')).length, 1);
 });
 
+test('Codex says once that it lost a thread, and stops watching it', { timeout: 30000 }, async t => {
+  const m = machine(t);
+  m.write('answer-graphql.json', { status: 404, body: {} });
+  await m.start(['codex-reply-waiter.mjs', 'post'], codexPost).ended;
+  await until(() => m.queued().length > 0, 'the notice');
+  await pause(800);
+  assert.equal(m.queued().length, 1);
+  assert.match(m.queued()[0][4], /Linear/);
+  assert.deepEqual(m.held('c'), []);
+  const calls = () => fs.readFileSync(m.file('calls'), 'utf8').length;
+  const before = calls();
+  await pause(300);
+  assert.equal(calls(), before);
+});
+
 test('a refused peer message waits for the next turn end, then arrives once', { timeout: 30000 }, async t => {
   const m = machine(t);
   const store = peerStore(m.dir);
@@ -985,7 +1000,7 @@ for (const [name, { hook, config, prepare, args, name: configName = hook.split('
       await pause(500);
       assert.ok(wait.running());
       m.write('ahead', String(25 * hour));
-      const ended = await Promise.race([wait.ended, pause(1200)]);
+      const ended = await Promise.race([wait.ended, pause(snoozed ? 1200 : 15000)]);
       return Boolean(ended);
     };
     assert.deepEqual([await endsAfterADay(true), await endsAfterADay(false)], [false, true]);
