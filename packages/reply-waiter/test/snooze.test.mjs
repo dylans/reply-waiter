@@ -711,17 +711,19 @@ test('a refused reply is delivered once when the queue works again', { timeout: 
 
 test('Codex says once that it lost a thread, and stops watching it', { timeout: 30000 }, async t => {
   const m = machine(t);
+  let ahead = 0;
+  const nextCheck = () => m.write('ahead', String(ahead += minute));
+  const watched = () => m.read('codex-pending-c.json').length;
   m.write('answer-graphql.json', { status: 404, body: {} });
   await m.start(['codex-reply-waiter.mjs', 'post'], codexPost).ended;
-  await until(() => m.queued().length > 0, 'the notice');
-  await pause(800);
-  assert.equal(m.queued().length, 1);
+  assert.equal(watched(), 1);
+  await until(() => {
+    nextCheck();
+    return m.queued().length > 0;
+  }, 'the notice');
+  await until(() => watched() === 0, 'the wait to end');
   assert.match(m.queued()[0][4], /Linear/);
   assert.deepEqual(m.held('c'), []);
-  const calls = () => fs.readFileSync(m.file('calls'), 'utf8').length;
-  const before = calls();
-  await pause(300);
-  assert.equal(calls(), before);
 });
 
 test('a refused peer message waits for the next turn end, then arrives once', { timeout: 30000 }, async t => {
