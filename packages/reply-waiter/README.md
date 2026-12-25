@@ -832,7 +832,7 @@ Claude Code ends a waiting hook after its `timeout`, and [its docs](https://code
 
 ## Peer messages: sessions on one machine talk to each other
 
-Claude Code, Codex and opencode sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions between Claude Code and Codex in [queue mode](#queue-mode). opencode has test coverage only.
+Claude Code, Codex and opencode sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions between Claude Code and Codex in [queue mode](#queue-mode). A live run on opencode 2.6.7 confirmed delivery between two opencode sessions.
 
 Run `reply-waiter register build` in the receiving session. From another session, run `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use `reply-waiter register build --from-session <id>` to select the caller explicitly.
 
@@ -1144,13 +1144,10 @@ See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) 
 - Codex still needs a live check of optional `block` delivery and of the tool input and response fields for a real comment thread.
 - The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
 
-- opencode: a live test on version 2.6.7 confirmed three things. A plugin in a `plugins` folder loads and sees each finished shell command. A synthetic message wakes an idle session. A busy session answers it right after its current reply. The rest follows opencode's source and passes tests with a stand-in for opencode, and still needs a live run:
-  - this plugin and its wakes, from install to a real reply
-  - `opencode api` reaching the shared server, and starting it when it's stopped
-  - telling the shared server from a private one, and `REPLY_WAITER_OPENCODE_SERVER`
-  - the turn-end events, the prompt hook, subagent sessions and MCP tool names
-  - wakes for a session that opencode has unloaded after an hour without use
-  - `OPENCODE_SESSION_ID` as the sender of a peer message
+- opencode: a live run of this plugin on version 2.6.7, with a stand-in model, confirmed installing it, noticing shell commands and turn ends, peer messages between two sessions, starting a stopped server, subagents and private servers. These still need a live run:
+  - a reply from a connected service, and a real model
+  - MCP tool names
+  - a session that opencode unloaded after an hour without use
 
 ## License
 
