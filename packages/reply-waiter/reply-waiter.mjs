@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hintFolder } from './agents.mjs';
 import { proxyCredential, providerFetch, proxyEnabled } from './proxy-client.mjs';
 import { setTimeout as pauseFor } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
@@ -1057,7 +1058,7 @@ function eventsMessage(entries, { handedOver = false } = {}) {
 function muteLine(entries) {
   const kinds = [...new Set(entries.map(entry => entry.reply.kind).filter(Boolean))];
   return kinds.length > 0
-    ? `Not worth a wake? Run node ~/.claude/hooks/reply-waiter.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
+    ? `Not worth a wake? Run node ${hintFolder}/reply-waiter.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
     : null;
 }
 

@@ -5,6 +5,7 @@ import {
   mailbox, readJsonFile, safeName, sessionFor, stateFiles, withFileLock, writeJsonFile,
 } from './wake-engine/index.mjs';
 import { installGroups, providers } from './presets.mjs';
+import { queueAgent } from './agents.mjs';
 
 export const giveUpAfterMs = 24 * 60 * 60 * 1000;
 export const failedPollsBeforeNotice = 3;
@@ -40,7 +41,7 @@ export function hookFeatures(args) {
 
 export const recordsToolUse = name => ['github', 'gitlab', 'amadan', 'deploy', 'sentry', 'granola'].includes(name);
 export const codexPoll = process.argv[2] === 'codex-poll';
-export const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? 'codex' : 'claude';
+export const agent = codexPoll || (process.argv[2] === 'post' && process.argv[3] === 'codex') ? queueAgent : 'claude';
 
 export function watches(name, tool = agent, home) {
   const agents = readJsonFile(configPath(name, home))?.agents;

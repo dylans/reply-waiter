@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { hintFolder } from './agents.mjs';
 import { proxyEnabled } from './proxy-client.mjs';
 import { rememberPush } from './watcher-ownership.mjs';
 import { registerSession } from './usage-routing.mjs';
@@ -461,7 +462,7 @@ const deployLine = event => {
   return `- ${event.environment ? `${event.environment} ` : ''}deploy of ${event.ref} ${verb}${event.detail && event.outcome !== 'gave-up' ? `: ${event.detail}` : ''} (${where})`;
 };
 
-const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/deploy-watcher.mjs mute deploy. Failed deploys still wake unless deploy is off.';
+const muteHint = `Not worth a wake? Run node ${hintFolder}/deploy-watcher.mjs mute deploy. Failed deploys still wake unless deploy is off.`;
 
 export function wakeMessage(events, profile = null) {
   if (events.length === 0) {

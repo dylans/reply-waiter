@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { agents, currentSession, hooksFolder } from './agents.mjs';
 import { loginItem, proxyCommand } from './credential-proxy.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,24 +18,24 @@ import { openAttachment, peerAddress, runSend, sendUsage } from './peer-messages
 
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 
-export const hookFiles = ['cli.mjs', 'credential-proxy.mjs', 'proxy-client.mjs', 'proxy-providers.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'outside-text.mjs', 'poll-failures.mjs', 'keychain-save.mjs', 'watcher-runtime.mjs', 'snooze.mjs', 'wake-gate.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs', 'watcher-health.mjs', 'doctor.mjs'];
+export const hookFiles = ['cli.mjs', 'agents.mjs', 'credential-proxy.mjs', 'proxy-client.mjs', 'proxy-providers.mjs', 'reply-waiter.mjs', 'thread-routing.mjs', 'hook-input.mjs', 'outside-text.mjs', 'poll-failures.mjs', 'keychain-save.mjs', 'watcher-runtime.mjs', 'snooze.mjs', 'wake-gate.mjs', 'usage-routing.mjs', 'usage-actions.mjs', 'watcher-ownership.mjs', 'error-report.mjs', 'github-watcher.mjs', 'github-quiet.mjs', 'github-adapter.mjs', 'github-tabs.mjs', 'github-threads.mjs', 'watcher-defaults.mjs', 'merge-queue.mjs', 'github-routing.mjs', 'review-policy.mjs', 'review-claims.mjs', 'review-poll.mjs', 'review-features.mjs', 'review-ci.mjs', 'review-cancellations.mjs', 'review-holds.mjs', 'review-commits.mjs', 'review-readiness.mjs', 'presets.mjs', 'granola-watcher.mjs', 'slack-watcher.mjs', 'sentry-watcher.mjs', 'gitlab-watcher.mjs', 'gitlab-adapter.mjs', 'gitlab-issues.mjs', 'gitlab-review.mjs', 'gitlab-fetch.mjs', 'google-sign-in.mjs', 'deploy-watcher.mjs', 'deploy-commands.mjs', 'deploy-providers.mjs', 'atlassian.mjs', 'drive-comments.mjs', 'discord-source.mjs', 'microsoft-graph.mjs', 'microsoft-sign-in.mjs', 'amadan-source.mjs', 'amadan-adapter.mjs', 'amadan-landings.mjs', 'amadan-handoff.mjs', 'amadan-assignments.mjs', 'amadan-dependencies.mjs', 'peer-messages.mjs', 'watcher-health.mjs', 'doctor.mjs'];
 const hookExamples = ['settings.example.json', 'codex-hooks.example.json'];
 const codexFiles = ['codex-reply-waiter.mjs', 'codex-watchers.mjs'];
+const opencodeFiles = [...codexFiles, 'opencode-plugin.mjs', 'index.js'];
 
 const followUsage = 'usage: reply-waiter follow <PR or MR URL> [--session <id>]';
 
 function follow(args) {
   const [url, flag, id] = args;
   const target = parseTarget(url);
-  const { CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID } = process.env;
-  const session = id ?? (CLAUDE_CODE_SESSION_ID || CODEX_THREAD_ID);
+  const session = id ?? currentSession()?.session;
   const validArgs = args.length === 1 || (args.length === 3 && flag === '--session');
   if (!validArgs || !target || !/^[\w][\w.-]*$/.test(session ?? '')) {
     throw new Error(followUsage);
   }
   const dir = stateDir();
   const at = new Date().toISOString();
-  const agent = session === CLAUDE_CODE_SESSION_ID ? 'claude' : session === CODEX_THREAD_ID ? 'codex' : undefined;
+  const agent = Object.keys(agents).find(name => process.env[agents[name].sessionEnv] === session);
   if (target.service === 'github') {
     const key = pullKey(target.repo, target.number);
     const previous = followPull(routingStore(dir), key, { session, agent, at });
@@ -46,9 +47,9 @@ function follow(args) {
   return `${project}${ref}: ${previous ?? 'unowned'} -> ${session}`;
 }
 
-const usage = 'usage: reply-waiter install [--codex] [--only <name,...>] [--profile <role>] [--dir <path>] [--proxy-login] [--dry-run]\nusage: reply-waiter proxy start|stop|status\nusage: reply-waiter quiet-report [--since 24h]\nusage: reply-waiter doctor [--online] [--json]\nusage: reply-waiter routing';
+const usage = 'usage: reply-waiter install [--codex | --opencode] [--only <name,...>] [--profile <role>] [--dir <path>] [--proxy-login] [--dry-run]\nusage: reply-waiter proxy start|stop|status\nusage: reply-waiter quiet-report [--since 24h]\nusage: reply-waiter doctor [--online] [--json]\nusage: reply-waiter routing';
 
-export const defaultHooksDir = (home = os.homedir()) => path.join(home, '.claude', 'hooks');
+export const defaultHooksDir = home => hooksFolder('claude', home);
 
 const engineFiles = (from = packageDir) =>
   fs
@@ -168,6 +169,24 @@ function mergeHooks(profile, requested) {
   return changes;
 }
 
+const addHooks = requested => data => {
+  const hooks = mergeHooks(data, requested);
+  return { changed: Object.keys(hooks).length > 0, shown: { hooks } };
+};
+
+const savedProviders = ({ only }) => {
+  if (only !== undefined && !Array.isArray(only)) throw new Error('Expected a list of provider names in "only".');
+  return only;
+};
+
+const addProviders = (only, installed) => data => {
+  const saved = savedProviders(data) ?? (installed ? installGroups.all : []);
+  const names = selection([...saved, ...only].join(','));
+  const changed = names.length > saved.length;
+  if (changed) data.only = names;
+  return { changed, shown: { only: names } };
+};
+
 function readSettings(file) {
   const text = fs.readFileSync(file, 'utf8');
   try {
@@ -195,11 +214,10 @@ function settingsFile(target) {
   return { file, data, exists, save };
 }
 
-function installSelected({ target, requested, dryRun, copy, profile, profileFile }) {
+function installSelected({ target, merge, dryRun, copy, profile, profileFile }) {
   const update = role => {
     const config = settingsFile(target);
-    const hooks = mergeHooks(config.data, requested);
-    const changed = Object.keys(hooks).length > 0;
+    const { changed, shown } = merge(config.data);
     if (role && role.file === config.file) throw new Error('Choose different files for the profile and hooks.');
     const profileChanged = role && role.data.preset !== profile;
     if (profileChanged) {
@@ -212,7 +230,7 @@ function installSelected({ target, requested, dryRun, copy, profile, profileFile
       if (changed) config.save();
     }
     return {
-      target, changed, created: !config.exists && !dryRun, settings: JSON.stringify({ hooks }, null, 2),
+      target, changed, created: !config.exists && !dryRun, settings: JSON.stringify(shown, null, 2),
       ...(profile && { profile, profileFile, profileChanged }),
     };
   };
@@ -229,11 +247,14 @@ export function parseInstallArgs(args, home = os.homedir()) {
   const names = [];
   let profile;
   let codex = false;
+  let opencode = false;
   let dryRun = false;
   let proxyLogin = false;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--codex') {
       codex = true;
+    } else if (args[index] === '--opencode') {
+      opencode = true;
     } else if (args[index] === '--only') {
       names.push(args[++index] ?? '');
     } else if (args[index] === '--profile') {
@@ -251,10 +272,12 @@ export function parseInstallArgs(args, home = os.homedir()) {
       throw new Error(usage);
     }
   }
+  if (codex && opencode) throw new Error('Choose --codex or --opencode. Run install once for each.');
   const options = { dryRun, ...(proxyLogin && { proxyLogin }), ...(names.length && { only: selection(names.join(',')) }), ...(profile && { profile }) };
+  if (opencode) return { dir: dir ?? hooksFolder('opencode', home), ...options, opencode: true };
   if (!codex) return { dir: dir ?? defaultHooksDir(home), ...options };
-  const root = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'));
-  return { dir: dir ?? path.join(root, 'hooks'), ...options, codex: true, configFile: path.join(root, 'hooks.json') };
+  const standard = hooksFolder('codex', home);
+  return { dir: dir ?? standard, ...options, codex: true, configFile: path.join(path.dirname(standard), 'hooks.json') };
 }
 
 export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, codex = false, only } = {}) {
@@ -286,20 +309,37 @@ export function settingsSnippet(dir, { home = os.homedir(), from = packageDir, c
   return JSON.stringify(config, null, 2);
 }
 
-export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, configFile, only, profile }) {
+const copyHooks = ({ agent, dir, files, from, home, only }) => () => recordInstall({ home, agent, dir, only }, () => {
+  fs.mkdirSync(path.join(dir, 'wake-engine'), { recursive: true });
+  for (const file of files) {
+    fs.copyFileSync(path.join(from, file), path.join(dir, file));
+  }
+});
+
+function installOpencode({ dir, dryRun, home, from, only, profile }) {
+  const files = [...hookFiles, ...engineFiles(from), ...hookExamples, ...opencodeFiles];
+  const target = path.join(dir, 'providers.json');
+  const installed = fs.existsSync(path.join(dir, 'index.js'));
+  const copy = copyHooks({ agent: 'opencode', dir, files, from, home, only });
+  const result = { dir, files, copied: !dryRun, opencode: true, standard: dir === hooksFolder('opencode', home) };
+  if (only) {
+    return { ...result, ...installSelected({ target, merge: addProviders(only, installed), dryRun, copy, profile, profileFile: profilePath(home) }) };
+  }
+  const kept = savedProviders(settingsFile(target).data);
+  if (!dryRun) copy();
+  return { ...result, target, kept };
+}
+
+export function install({ dir, dryRun = false, home = os.homedir(), from = packageDir, codex = false, opencode = false, configFile, only, profile }) {
+  if (opencode) return installOpencode({ dir, dryRun, home, from, only, profile });
   const files = [...hookFiles, ...engineFiles(from), ...hookExamples];
   if (codex) files.push(...codexFiles);
   const settings = settingsSnippet(dir, { home, from, codex, only });
-  const copy = () => recordInstall({ home, codex, dir, only }, () => {
-    fs.mkdirSync(path.join(dir, 'wake-engine'), { recursive: true });
-    for (const file of files) {
-      fs.copyFileSync(path.join(from, file), path.join(dir, file));
-    }
-  });
+  const copy = copyHooks({ agent: codex ? 'codex' : 'claude', dir, files, from, home, only });
   const result = { dir, files, copied: !dryRun, settings, codex };
   if (only) {
     const target = configFile ?? path.join(home, ...(codex ? ['.codex', 'hooks.json'] : ['.claude', 'settings.json']));
-    const selected = installSelected({ target, requested: JSON.parse(settings).hooks, dryRun, copy, profile, profileFile: profilePath(home) });
+    const selected = installSelected({ target, merge: addHooks(JSON.parse(settings).hooks), dryRun, copy, profile, profileFile: profilePath(home) });
     return { ...result, ...selected };
   }
   if (!dryRun) copy();
@@ -317,7 +357,14 @@ export function install({ dir, dryRun = false, home = os.homedir(), from = packa
   return { ...result, target, created: false };
 }
 
-function installReport({ dir, files, copied, settings, target, created, codex, changed, profile, profileFile, profileChanged }) {
+function opencodeSteps({ dir, copied, standard }) {
+  const steps = ['The plugin needs opencode version 2 (@opencode/cli).'];
+  if (!standard) steps.push(`Add ${JSON.stringify(dir)} to "plugins" in opencode.json, because opencode only looks in ${hooksFolder('opencode')} by itself.`);
+  if (copied) steps.push('Run `opencode service restart` to load it.');
+  return steps;
+}
+
+function installReport({ dir, files, copied, settings, target, created, codex, opencode, standard, kept, changed, profile, profileFile, profileChanged }) {
   const lines = [`${copied ? 'Copied' : 'Would copy'} to ${dir}:`, ...files.map(file => `  ${file}`), ''];
   if (codex) {
     const mode = process.env.REPLY_WAITER_CODEX_MODE;
@@ -329,9 +376,12 @@ function installReport({ dir, files, copied, settings, target, created, codex, c
       const verb = profileChanged ? (copied ? 'Set' : 'Would set') : 'Kept';
       lines.push(`${verb} preset "${profile}" in ${profileFile}.`);
     }
-    lines.push(changed ? `${copied ? 'Updated' : 'Would update'} ${target}.` : `No hook changes for ${target}.`);
-    if (copied) lines.push(codex ? 'In Codex, run /hooks to review and trust the hooks.' : 'Restart Claude Code and check /hooks.');
+    lines.push(changed ? `${copied ? 'Updated' : 'Would update'} ${target}.` : `No ${opencode ? 'provider' : 'hook'} changes for ${target}.`);
+    if (opencode) lines.push(...opencodeSteps({ dir, copied, standard }));
+    else if (copied) lines.push(codex ? 'In Codex, run /hooks to review and trust the hooks.' : 'Restart Claude Code and check /hooks.');
     lines.push(settings);
+  } else if (opencode) {
+    lines.push(kept ? `Kept the providers in ${target}: ${kept.join(', ')}.` : 'Every provider is on.', ...opencodeSteps({ dir, copied, standard }));
   } else if (!target) {
     lines.push('Merge the hooks below into ~/.claude/settings.json yourself, then restart Claude Code. This installer never edits your settings.', settings);
   } else {
@@ -363,8 +413,8 @@ if (isMainModule(import.meta.url)) {
       if (hookExamples.some(name => !fs.existsSync(path.join(packageDir, name)))) throw new Error('This copy lacks the hook examples to check against. Run npx @dylans/reply-waiter@latest doctor instead.');
       const { doctor, doctorText } = await import('./doctor.mjs');
       const report = await doctor({
-        from: packageDir, files: [...hookFiles, ...engineFiles(), ...hookExamples], codexFiles, online: args.includes('--online'),
-        expectedHooks: ({ codex, only }) => settingsSnippet(path.join(os.homedir(), codex ? '.codex' : '.claude', 'hooks'), { codex, only }),
+        from: packageDir, files: [...hookFiles, ...engineFiles(), ...hookExamples], codexFiles, opencodeFiles, online: args.includes('--online'),
+        expectedHooks: ({ agent, only }) => settingsSnippet(hooksFolder(agent), { codex: agent !== 'claude', only }),
       });
       process.stdout.write((args.includes('--json') ? JSON.stringify(report, null, 2) : doctorText(report)) + '\n');
       if (!report.ok) process.exitCode = 1;

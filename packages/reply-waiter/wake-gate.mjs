@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   activeSnooze, afterSnooze, claimAbandoned, claimHeld, clockTime, confirmSent, getsThrough, heldFor, holdWakes, kindsFrom, returnUnsent,
 } from './snooze.mjs';
+import { agents, queueAgent, queueArgs } from './agents.mjs';
 import { stopTracking, threadStore, trackAgain } from './thread-routing.mjs';
 import { agent, codexPoll, giveUpAfterMs, schedulePoll, stateDir, watcherFiles } from './watcher-runtime.mjs';
 import {
@@ -76,7 +77,7 @@ export function keepAlert(alert, context) {
   const snooze = activeSnooze();
   const { passing = [], blocked = [] } = Object.groupBy(alert.entries, entry => (getsThrough(snooze, alert.kindsOf(entry)) ? 'passing' : 'blocked'));
   if (blocked.length > 0) hold(alert, blocked, context);
-  const journaled = context.tool === 'codex' && context.release !== false && !alert.keptByCaller;
+  const journaled = context.tool !== 'claude' && context.release !== false && !alert.keptByCaller;
   if (!journaled) return passing;
   if (passing.length > 0) hold(alert, passing, { ...context, fresh: true });
   return [];
@@ -173,55 +174,48 @@ export async function waitForPending(name, session, { gate, lock, take, alert, g
   }
 }
 
-export const queueArgs = (sessionId, message, env = process.env) => [
-  'queue',
-  '--thread',
-  sessionId,
-  '--message',
-  message,
-  ...(env.REPLY_WAITER_CODEX_RESUME === '1' ? ['--resume'] : []),
-];
-
-export const runCodexQueue = args => {
-  const result = spawnSync(process.env.REPLY_WAITER_CODEX_BIN ?? 'codex', args, { encoding: 'utf8' });
+export const runQueueCommand = (args, tool = queueAgent) => {
+  const { binEnv, timeoutMs } = agents[tool].queue;
+  const { REPLY_WAITER_AGENT, ...env } = process.env;
+  const result = spawnSync(env[binEnv] ?? tool, args, { encoding: 'utf8', env, timeout: timeoutMs, killSignal: 'SIGKILL' });
   return { status: result.status ?? 1, stderr: `${result.stderr ?? ''}${result.error?.message ?? ''}` };
 };
 
 const releaseLockFile = session => path.join(stateDir(), `snooze-release-${safeName(session)}.lock`);
 
-export function startRelease(session) {
+export function startRelease(session, tool = queueAgent) {
   const lock = releaseLockFile(session);
   if (heldFor(session).length === 0 || stillHolds(lock, readHolder(lock))) return;
-  spawn(process.execPath, [fileURLToPath(import.meta.url), 'release', session], { detached: true, stdio: 'ignore' }).unref();
+  spawn(process.execPath, [fileURLToPath(import.meta.url), 'release', session, tool], { detached: true, stdio: 'ignore' }).unref();
 }
 
-export function queueWake(alert, { session, source, runQueue = runCodexQueue, env = process.env }) {
-  const ready = admit(alert, { session, source, tool: 'codex' });
+export function queueWake(alert, { session, source, tool = queueAgent, runQueue = runQueueCommand, env = process.env }) {
+  const ready = admit(alert, { session, source, tool });
   let status;
   let stderr = '';
   try {
-    if (ready) ({ status, stderr = '' } = runQueue(queueArgs(session, ready.text, env)));
+    if (ready) ({ status, stderr = '' } = runQueue(queueArgs(session, ready.text, env, tool), tool));
   } finally {
     if (status === 0) confirmSent();
     else returnUnsent();
   }
   const waiting = heldFor(session);
-  if (!ready || status === 0 || waiting.some(({ fresh }) => !fresh)) startRelease(session);
+  if (!ready || status === 0 || waiting.some(({ fresh }) => !fresh)) startRelease(session, tool);
   if (ready) return { status: status === 0 ? 'sent' : 'failed', stderr };
   return { status: waiting.length > 0 ? 'held' : 'nothing', stderr };
 }
 
-async function releaseWhenOver(session) {
+async function releaseWhenOver(session, tool) {
   const lock = releaseLockFile(session);
   const giveUpAt = Date.now() + giveUpAfterMs;
   while (heldFor(session).length > 0 && Date.now() < afterSnooze(giveUpAt) && claimLock(lock)) {
     keepLive(session);
-    const { status } = queueWake(null, { session });
+    const { status } = queueWake(null, { session, tool });
     await pauseFor(status === 'failed' ? queueRetryMs : tickMs);
     releaseLock(lock);
   }
 }
 
 if (isMainModule(import.meta.url) && process.argv[2] === 'release') {
-  await releaseWhenOver(process.argv[3]);
+  await releaseWhenOver(process.argv[3], process.argv[4]);
 }

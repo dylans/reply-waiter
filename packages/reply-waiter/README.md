@@ -1,8 +1,8 @@
 # reply-waiter
 
-Claude Code and Codex can wake on [conversation replies](#tokens), [Amadan discussions](#amadan) and [messages from another session](#peer-messages-sessions-on-one-machine-talk-to-each-other). The separate [Living Spec kit](#living-spec-waiters) supports answers on both tools and task assignments on Claude Code.
+Claude Code, Codex and [opencode](#opencode) can wake on [conversation replies](#tokens), [Amadan discussions](#amadan) and [messages from another session](#peer-messages-sessions-on-one-machine-talk-to-each-other). The separate [Living Spec kit](#living-spec-waiters) supports answers on Claude Code and Codex, and task assignments on Claude Code.
 
-Both tools use [the same rules](#watcher-routing) to route watcher updates to one session.
+All three use [the same rules](#watcher-routing) to route watcher updates to one session.
 
 - [GitHub](#github-feedback-on-your-prs-and-prs-to-review) and [GitLab](#gitlab-merge-requests-issues-and-pipelines-in-projects-you-work-on) reviews, feedback and CI
 - [Slack owner requests](#optional-slack-owner-requests) and [Amadan branches and assignments](#amadan)
@@ -30,6 +30,17 @@ npx @dylans/reply-waiter@latest install --codex
 Then run `/hooks` in Codex to review and trust the hooks. By default, a fresh install creates `~/.codex/hooks.json`. If the file already exists, it leaves it untouched and prints the entries to merge before you run `/hooks`. Add only missing entries to avoid duplicate wakes.
 
 Use `--dry-run` to preview the install. The hook files go in `~/.codex/hooks/`. Setting `CODEX_HOME` changes the profile directory for both files and settings. Passing `--dir <path>` changes only where the hook files go. See [Codex](#codex) for delivery modes and [Install for Claude Code](#install-for-claude-code) for Claude setup.
+
+## opencode quick start
+
+The plugin needs [opencode](https://opencode.ai) version 2, the `@opencode/cli` package. Version 1 can't run it. With Node 22 or later, run this in a terminal.
+
+```bash
+npx @dylans/reply-waiter@latest install --opencode
+opencode service restart
+```
+
+The restart loads the plugin. Run it while your sessions are idle. The installer changes no settings file. See [opencode](#opencode) for the folder, provider choices and limits.
 
 ## How it works
 
@@ -81,7 +92,7 @@ Merge the `hooks` block from `settings.example.json` into `~/.claude/settings.js
 
 ## Install selected features
 
-Use `--only` with provider names, fixed groups or both. Use `--profile` for a [role preset](#role-presets). With both options, the installer adds the combined selection once. It writes hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. Codex respects `CODEX_HOME`. Preview the files, preset and hook changes with `--dry-run`. The preview writes nothing and omits unrelated settings.
+Use `--only` with provider names, fixed groups or both. Use `--profile` for a [role preset](#role-presets). With both options, the installer adds the combined selection once. It writes hooks directly to `~/.claude/settings.json` or, with `--codex`, to `~/.codex/hooks.json`. With `--opencode` it saves the provider list in the plugin folder. Codex respects `CODEX_HOME`. Preview the files, preset and hook changes with `--dry-run`. The preview writes nothing and omits unrelated settings.
 
 ```bash
 npx @dylans/reply-waiter@latest install --only reviews,google,slack --dry-run
@@ -90,23 +101,23 @@ npx @dylans/reply-waiter@latest install --codex --profile product --only ops
 ```
 
 <!-- install-options -->
-| Provider | What wakes a session | Claude Code | Codex |
-| --- | --- | --- | --- |
-| `github` | Pull requests, checks and review threads | Yes | Yes |
-| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Yes |
-| `slack` | Thread replies and owner requests | Yes | Yes |
-| `amadan` | Discussion replies, branches and assignments | Yes | Yes |
-| `linear` | Issue comment replies | Yes | Yes |
-| `notion` | Discussion replies | Yes | Yes |
-| `figma` | File comment replies | Yes | Yes |
-| `atlassian` | Jira and Confluence comment replies | Yes | Yes |
-| `discord` | Message replies | Yes | Yes |
-| `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes |
-| `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes |
-| `granola` | Meeting notes | Yes | Yes |
-| `sentry` | Sentry and GlitchTip issues | Yes | Yes |
-| `deploys` | Deploy results | Yes | Yes |
-| `peers` | Messages from other local sessions | Yes | Yes |
+| Provider | What wakes a session | Claude Code | Codex | opencode |
+| --- | --- | --- | --- | --- |
+| `github` | Pull requests, checks and review threads | Yes | Yes | Yes |
+| `gitlab` | Merge requests, issues, pipelines and thread replies | Yes | Yes | Yes |
+| `slack` | Thread replies and owner requests | Yes | Yes | Yes |
+| `amadan` | Discussion replies, branches and assignments | Yes | Yes | Yes |
+| `linear` | Issue comment replies | Yes | Yes | Yes |
+| `notion` | Discussion replies | Yes | Yes | Yes |
+| `figma` | File comment replies | Yes | Yes | Yes |
+| `atlassian` | Jira and Confluence comment replies | Yes | Yes | Yes |
+| `discord` | Message replies | Yes | Yes | Yes |
+| `google` | Gmail replies, Calendar responses and Docs, Sheets and Slides comments | Yes | Yes | Yes |
+| `microsoft` | Teams, Outlook and SharePoint replies | Yes | Yes | Yes |
+| `granola` | Meeting notes | Yes | Yes | Yes |
+| `sentry` | Sentry and GlitchTip issues | Yes | Yes | Yes |
+| `deploys` | Deploy results | Yes | Yes | Yes |
+| `peers` | Messages from other local sessions | Yes | Yes | Yes |
 
 | Install option | Providers |
 | --- | --- |
@@ -125,18 +136,18 @@ npx @dylans/reply-waiter@latest install --codex --profile product --only ops
 
 Each provider includes all its sources. For example, `--only slack` follows Slack threads and enables owner requests in configured channels. Groups expand to whole providers, so `--only replies` also includes the GitLab, Slack and Amadan watchers. For a smaller install, name just the providers you use. The shared reply hook skips other services and their credential lookups, including for saved waits.
 
-A profile selects each provider with at least one event set to `wake` or `batch`. It updates the shared preset in `~/.config/reply-waiter/profile.json` (or `REPLY_WAITER_PROFILE`) for both tools. Your overrides, repositories and review authors stay in place. Every current profile enables replies. To limit replies to specific providers, use `--only` alone. Adding a provider leaves its event modes alone. For example, `--profile engineer --only meetings` installs Granola, but the engineer preset keeps meeting notifications off until you override `meeting`.
+A profile selects each provider with at least one event set to `wake` or `batch`. It updates the shared preset in `~/.config/reply-waiter/profile.json` (or `REPLY_WAITER_PROFILE`) for every agent. Your overrides, repositories and review authors stay in place. Every current profile enables replies. To limit replies to specific providers, use `--only` alone. Adding a provider leaves its event modes alone. For example, `--profile engineer --only meetings` installs Granola, but the engineer preset keeps meeting notifications off until you override `meeting`.
 
-All hook files are copied. Only the selected features get new entries. Credentials, service settings and [watcher routing](#watcher-routing) still apply. Restart Claude Code and check `/hooks`, or review and trust the new commands in Codex with `/hooks`.
+All hook files are copied. Only the selected features get new entries. Credentials, service settings and [watcher routing](#watcher-routing) still apply. Restart Claude Code and check `/hooks`, or review and trust the new commands in Codex with `/hooks`. opencode needs no restart for a changed provider list.
 
-Rerun with another list to add providers. Shared commands gain the new names once. A full install stays enabled. If you customized the Codex tool matcher, add any new tool patterns to it yourself. The installer preserves custom matchers. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want.
+Rerun with another list to add providers. Shared commands gain the new names once. A full install stays enabled. If you customized the Codex tool matcher, add any new tool patterns to it yourself. The installer preserves custom matchers. To remove a feature, edit the profile's `hooks` object. Remove its dedicated commands under `Stop` and `PostToolUse`, and remove its name from each shared `--only` list. Delete the command when the list becomes empty. For `peers`, also remove the `peer-messages.mjs human` entry under `UserPromptSubmit`. To replace a full install with a smaller selection, remove the reply-waiter entries first, keep other hooks, then run `install --only` with the features you want. For opencode, edit the list in [`providers.json`](#opencode) instead.
 
 ## Local credential proxy
 
 This optional macOS process signs in to services on behalf of the installed hooks. Leave `REPLY_WAITER_PROXY` unset for the existing direct connections. No token migration is needed if the services already use Keychain or the supported CLI sign-ins.
 
 1. Install or update each agent's hooks. Remove provider token variables from the environment that launches your agents and hooks. A process inherits exported variables before any hook code runs.
-2. Start one proxy for your login. Both agents use it.
+2. Start one proxy for your login. All your agents use it.
 
    ```bash
    npx @dylans/reply-waiter@latest proxy start
@@ -207,7 +218,7 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 ### Amadan
 
-[Amadan](https://amadan.net/docs) keeps discussions, review requests and CI on a branch. Claude Code and Codex follow replies to posts the agent makes with the `amadan` CLI. Sign in with `amadan agent connect` or `amadan auth login`. The waiter reads the discussion on the hub where the agent posted.
+[Amadan](https://amadan.net/docs) keeps discussions, review requests and CI on a branch. Claude Code, Codex and opencode follow replies to posts the agent makes with the `amadan` CLI. Sign in with `amadan agent connect` or `amadan auth login`. The waiter reads the discussion on the hub where the agent posted.
 
 | The agent runs | The hook watches |
 |---|---|
@@ -218,7 +229,7 @@ Without a profile, `green` wakes the session and `thread` waits for the end of t
 
 The hook starts a watch when the CLI confirms the post (`Replied to discussion 7.`, `Review 12 requested on fix-login …`). Without `<ns>/<repo>` in the command it uses the checkout's default repo (`amadan repo default`). Reading a discussion with `amadan discuss show` does not start a watch. Amadan's separate `amadan pr reply` threads are not covered.
 
-Codex delivers new replies together through [queue mode](#queue-mode) or at the end of the turn in Stop mode. A post tagged with the same agent session ID cannot wake that session.
+Codex delivers new replies together through [queue mode](#queue-mode) or at the end of the turn in Stop mode. opencode delivers them through its background worker. A post tagged with the same agent session ID cannot wake that session.
 
 Set `REPLY_WAITER_AMADAN_INBOX` for assignments. A read-only dry run against a live inbox verified assignments, branch handoffs and dependencies.
 
@@ -390,18 +401,18 @@ Use `REPLY_WAITER_CODEX_MODE=stop` to wait for a reply within the current turn. 
 
 ## Watcher routing
 
-Run `npx @dylans/reply-waiter@latest routing` to see the selected agent, reason and live sessions for each provider and kind of work. Use the same state directory for both tools. They share poll locks, cursors, claims and mailboxes.
+Run `npx @dylans/reply-waiter@latest routing` to see the selected agent, reason and live sessions for each provider and kind of work. Use the same state directory for every agent. They share poll locks, cursors, claims and mailboxes.
 
-You can also run `routing` and [`follow`](#moving-a-pr-or-mr) with the installed CLI. Use `node ~/.claude/hooks/cli.mjs routing` for Claude Code or `node ~/.codex/hooks/cli.mjs routing` for Codex. If you installed to a custom directory, use the path to its `cli.mjs`. Rerun the package installer to update an older copy.
+You can also run `routing` and [`follow`](#moving-a-pr-or-mr) with the installed CLI. Use `node ~/.claude/hooks/cli.mjs routing` for Claude Code, `node ~/.codex/hooks/cli.mjs routing` for Codex or `node ~/.config/opencode/plugins/reply-waiter/cli.mjs routing` for opencode. If you installed to a custom directory, use the path to its `cli.mjs`. Rerun the package installer to update an older copy.
 
 1. The session that opened a PR or MR, pushed a watched branch, started a deploy or posted to a thread gets its updates. A push can transfer a branch to another session of the same tool. A different tool can take over after the owner has been idle for 24 hours.
-2. For unowned work, a watcher's explicit `agents` list wins. Use `["codex"]` or `["claude"]` to pin it, `["claude", "codex"]` to let either tool handle it, or `[]` to pause. Omit the key for automatic routing.
+2. For unowned work, a watcher's explicit `agents` list wins. Use `["codex"]`, `["claude"]` or `["opencode"]` to pin it, `["claude", "codex"]` to let either of those handle it, or `[]` to pause. Omit the key for automatic routing.
 3. Otherwise the most recent action of the same kind for that provider wins for 14 days. For example, approving a GitHub PR from Codex routes the next GitHub review request to Codex. GitLab reviews keep their own history.
-4. With no recent action or an exact tie, the provider's install decides. A fresh `install --codex --only github` starts GitHub on Codex. A plain `install`, both tools installed or an upgrade without history defaults to Claude Code.
+4. With no recent action or an exact tie, the provider's install decides. A fresh `install --codex --only github` starts GitHub on Codex. A plain `install`, a provider installed on Claude Code and another agent, or an upgrade without history defaults to Claude Code. Without Claude Code, the agent installed first gets the work.
 
 The hooks recognize successful review submissions, 👀 claims and PR or MR comments, opening a Sentry or GlitchTip issue link, replying in Slack, posting to an Amadan discussion and opening a Granola note. Only actions visible to a supported shell or MCP hook count. A click outside the agent is invisible. The local `usage.json` ledger in `~/.cache/reply-waiter/` (or `REPLY_WAITER_STATE_DIR`) keeps only the latest agent, provider, kind and timestamp for each combination. Expired entries are pruned on access. No message text, titles or URLs go into the ledger.
 
-One matching session gets each event. If the chosen agent is away, the watcher holds the work for it. Existing folder filters, age limits and profile settings still apply. To allow the other agent to take new work when no matching session is live, set `fallbackToOtherAgent` in that watcher's file under `~/.config/reply-waiter/`. For example, in `github.json`:
+One matching session gets each event. If the chosen agent is away, the watcher holds the work for it. Existing folder filters, age limits and profile settings still apply. To allow another agent to take new work when no matching session is live, set `fallbackToOtherAgent` in that watcher's file under `~/.config/reply-waiter/`. For example, in `github.json`:
 
 ```json
 {
@@ -442,6 +453,28 @@ cp -R wake-engine ~/.codex/hooks/
 
 Merge `codex-hooks.example.json` into `~/.codex/hooks.json`, then run `/hooks` in Codex to review and trust them; Codex skips hooks it hasn't trusted. Tokens are the same Keychain items as above.
 
+## opencode
+
+The plugin needs opencode version 2, the `@opencode/cli` package. It runs the same background worker as Codex's queue mode. A reply arrives in the session that posted the comment. A busy session answers it right after its current reply.
+
+| Step | What runs |
+|---|---|
+| A shell command or MCP tool call finishes | The plugin records threads, PRs, MRs and deploys, and starts the worker if something needs watching. The session waits for this after a shell command, for up to 30 seconds. |
+| A turn ends | The plugin starts the worker for the watchers you installed. |
+| You send a prompt | A paused [peer message](#peer-messages-sessions-on-one-machine-talk-to-each-other) loop resumes. |
+| Something arrives | The worker runs `opencode api post /api/session/<id>/synthetic` with the message. A send that fails is kept and tried again. |
+
+- **Where it goes.** The files go in `~/.config/opencode/plugins/reply-waiter/`, where opencode loads plugins on its own. `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME` move it. With `--dir <path>`, add that folder to `"plugins"` in `opencode.json`; the installer prints the line.
+- **Choosing providers.** `install --opencode --only linear,github` saves the list in `providers.json` in that folder. Rerun with other names to add them. Remove a name from the file to turn that provider off. The plugin reads the file each time, so no restart is needed. With no file, every provider is on. A file it can't read turns everything off, and [`doctor`](#doctor-find-out-why-nothing-wakes-you) says so.
+- **Removing it.** Delete the `reply-waiter` folder and run `opencode service restart`.
+- **Tokens and settings.** Both are the same as for the other agents. The shared opencode server runs the plugin and keeps the environment it was started with. After you change a variable such as `LINEAR_API_KEY` or `REPLY_WAITER_PROXY`, run `opencode service restart` from a shell that has it.
+- **Closed windows.** A reply can wake a session whose window you closed, because the server keeps running. If the server is stopped, `opencode api` starts it.
+- **Subagents.** Work a subagent does wakes the session that started it.
+- **Private servers.** The plugin turns itself off on a server that isn't the shared one, such as `opencode serve --port 4096` or a standalone session, because a reply would go to the wrong server. For a server with a fixed address, set `REPLY_WAITER_OPENCODE_SERVER=http://127.0.0.1:4096` in its environment, and `OPENCODE_PASSWORD` if it has one. Sessions on such a server get peer messages at the end of a turn.
+- **Another binary.** `REPLY_WAITER_OPENCODE_BIN` overrides the `opencode` path.
+
+The message is an argument of the `opencode api` command, as it is with `codex queue`, so other programs you run on the machine can see it in the process list for a moment.
+
 ## Living Spec waiters
 
 The [Living Spec write-back kit](https://github.com/livingspec/mcp-writeback-kit) provides separate hooks. Use `AskQuestion` when the agent needs an answer. The answer waiter follows that question by ID. Ordinary page and task comments do not wake a session.
@@ -475,7 +508,7 @@ GitHub can timestamp two comments to the same second. The watcher remembers whic
 
 ### Quiet alerts
 
-By default, Claude Code and Codex get one GitHub message for notices due together. It groups each PR on one line per section. **Needs action** lists reviews, feedback and failing checks. **FYI** includes edits and passing checks. **Closed** lists merged or closed PRs. Routing, review policies and event cursors still apply.
+By default, each agent gets one GitHub message for notices due together. It groups each PR on one line per section. **Needs action** lists reviews, feedback and failing checks. **FYI** includes edits and passing checks. **Closed** lists merged or closed PRs. Routing, review policies and event cursors still apply.
 
 Set any of these switches to `false` under `quiet` in `~/.config/reply-waiter/github.json`. Omitted switches stay on.
 
@@ -488,7 +521,7 @@ Set any of these switches to `false` under `quiet` in `~/.config/reply-waiter/gi
 | `digest` | Separate sections per event type and exact repeats during the same local day. Distinct comments keep their IDs even if the text matches. |
 | `repeatCap` | Another wake for the same reason on a head. On later days a repeat can appear in FYI alongside a fresh notice. A check that fails again after a rerun still arrives. |
 
-For the previous reminder cadence, set both `digest` and `repeatCap` to `false`. To measure the effect, run `node ~/.claude/hooks/cli.mjs quiet-report --since 24h` or use the CLI in your Codex hooks directory. The report counts sent notices, wake messages, extra notices batched into those messages and suppressions by rule. It covers the last 24 hours by default. Use `m`, `h` or `d` for up to 30 days. The local report stores counts and fingerprints, without comment bodies or shell commands.
+For the previous reminder cadence, set both `digest` and `repeatCap` to `false`. To measure the effect, run `node ~/.claude/hooks/cli.mjs quiet-report --since 24h` or use the CLI in your Codex hooks or opencode plugin folder. The report counts sent notices, wake messages, extra notices batched into those messages and suppressions by rule. It covers the last 24 hours by default. Use `m`, `h` or `d` for up to 30 days. The local report stores counts and fingerprints, without comment bodies or shell commands.
 
 ### Merge queue removals
 
@@ -508,7 +541,7 @@ Several sessions often work in one repository at once. Each of your pull request
 
 ### Moving a PR or MR
 
-Claude Code and Codex share local routing records. If Claude Code opens a PR and Codex pushes a fix, Claude Code keeps receiving updates. Another Claude Code session can take over by pushing the branch. After 24 hours of inactivity, a push from either tool can take over. The same rule applies to GitLab merge requests, watched Amadan branches and deploys triggered by a branch push. Direct deploy commands stay with the session that ran them.
+Claude Code, Codex and opencode share local routing records. If Claude Code opens a PR and Codex pushes a fix, Claude Code keeps receiving updates. Another Claude Code session can take over by pushing the branch. After 24 hours of inactivity, a push from any agent can take over. The same rule applies to GitLab merge requests, watched Amadan branches and deploys triggered by a branch push. Direct deploy commands stay with the session that ran them.
 
 To move a PR or MR immediately, run `follow` in the receiving session or specify the target session ID on the same machine.
 
@@ -591,7 +624,7 @@ Use `~/.config/reply-waiter/github.json` for GitHub and `~/.config/reply-waiter/
 | `readyReviewerGraceSeconds` | integer | 300 | GitHub | Seconds to allow for a delayed summary after the check finishes. |
 | `readyReviewer` | string | null | GitHub | Reviewer whose summary must pass for readiness. |
 | `ignoreReviewers` | array | [] | GitHub, GitLab | Reviewers whose change requests cannot hold reminders. |
-| `agents` | array | Automatic | GitHub, GitLab | Override [automatic routing](#watcher-routing) with `["claude"]`, `["codex"]` or both. Use `[]` to pause. |
+| `agents` | array | Automatic | GitHub, GitLab | Override [automatic routing](#watcher-routing) with a list of `claude`, `codex` and `opencode`. Use `[]` to pause. |
 | `usageWindowDays` | number | 14 | GitHub, GitLab | How long an action can guide routing for this provider. |
 | `fallbackToOtherAgent` | boolean | false | GitHub, GitLab | Let the other agent take unowned work when the preferred agent has no matching session. |
 | `repos` | array | [] | GitHub | Watch owner/name repositories. An empty list falls back to your profile. |
@@ -779,7 +812,7 @@ node ~/.claude/hooks/cli.mjs snooze status
 node ~/.claude/hooks/cli.mjs snooze off
 ```
 
-`npx @dylans/reply-waiter@latest snooze` takes the same arguments, and so does `~/.codex/hooks/cli.mjs`. One snooze covers all Claude Code and Codex sessions that share a state directory. A new snooze replaces the running one.
+`npx @dylans/reply-waiter@latest snooze` takes the same arguments, and so does the `cli.mjs` in your Codex hooks or opencode plugin folder. One snooze covers all Claude Code, Codex and opencode sessions that share a state directory. A new snooze replaces the running one.
 
 - **Length.** Use whole minutes, hours or days (`30m`, `2h`, `1d`), or the next time the clock reads `--until <HH:MM>`. The limit is 7 days.
 - **Exceptions.** `--except` takes the event kinds from [Role presets](#role-presets), separated by commas. Those wake as usual. A kind your preset switched off stays off, and one it batches is still batched.
@@ -787,18 +820,19 @@ node ~/.claude/hooks/cli.mjs snooze off
 - **`peer`** covers messages from other sessions. They are held unless you except them, and `send` tells the sender when the message will arrive.
 - **Notices**, such as an expired sign-in, are held too. If you excepted a kind that service reports, its notices get through, because you'd otherwise wait for something that can't arrive.
 - **Held updates.** Checks go on as usual, and each update is saved for the session it belongs to. When the snooze ends or you switch it off, the session gets them all in one wake that says they were held. Text over 64 KB arrives in parts.
-- **Crashes.** An update stays on disk until it has been handed over. If a hook or `codex queue` is killed partway, the next check or turn end sends it again and says it may be a repeat.
+- **Crashes.** An update stays on disk until it has been handed over. If a hook, `codex queue` or `opencode api` is killed partway, the next check or turn end sends it again and says it may be a repeat.
 - **Waits.** A wait that would run out during a snooze lasts until ten minutes after it.
-- **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, sign-in notices and updates held for a Codex session stay with their session.
+- **Sessions that ended.** If a session hasn't picked up its held updates 30 minutes after the snooze, the next Claude Code session to run the same hook gets them, once. Peer messages, sign-in notices and updates held for a Codex or opencode session stay with their session.
 - **Codex.** In queue mode a background worker queues the held updates when the snooze ends. In Stop mode they arrive during the wait at the end of a turn, or at the end of the next turn.
+- **opencode.** A background worker sends the held updates when the snooze ends.
 
 An expired or unreadable snooze file holds nothing. [`doctor`](#doctor-find-out-why-nothing-wakes-you) shows a running snooze first.
 
-Claude Code ends a waiting hook after its `timeout`, and [its docs](https://code.claude.com/docs/en/hooks) give no maximum. The example settings now use 691200 seconds (8 days), so an idle session can outlast the longest snooze. The Codex hooks don't need this. If your settings still say 86400, raise it on the `asyncRewake` hooks before you snooze for a day or more. Otherwise an idle session gets what was held at its next turn, and `doctor` warns you.
+Claude Code ends a waiting hook after its `timeout`, and [its docs](https://code.claude.com/docs/en/hooks) give no maximum. The example settings now use 691200 seconds (8 days), so an idle session can outlast the longest snooze. Codex and opencode don't need this. If your settings still say 86400, raise it on the `asyncRewake` hooks before you snooze for a day or more. Otherwise an idle session gets what was held at its next turn, and `doctor` warns you.
 
 ## Peer messages: sessions on one machine talk to each other
 
-Claude Code and Codex sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions with Codex in [queue mode](#queue-mode).
+Claude Code, Codex and opencode sessions on the same machine can send each other messages. Daily use has confirmed delivery in both directions between Claude Code and Codex in [queue mode](#queue-mode). opencode has test coverage only.
 
 Run `reply-waiter register build` in the receiving session. From another session, run `reply-waiter send --to build "Check the build"`. A session has one name (1–32 lowercase letters, digits or hyphens). Registering it again on this machine, even across tools, moves it and alerts the previous holder. `reply-waiter list` shows name, tool, session ID, folder and last seen. Use `reply-waiter register build --from-session <id>` to select the caller explicitly.
 
@@ -816,10 +850,11 @@ node ~/.claude/hooks/peer-messages.mjs send --to build "Tests on main are green 
 `reply-waiter send` takes the same arguments.
 
 - **Addressing.** `--to` takes a registered name, session ID or folder. A folder selects the most recently active session inside it, excluding the sender. A session counts as live for a day after its hooks last ran.
-- **Sender.** `--from-session` names the sending session. Without it the command reads `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, then falls back to the newest session registered in the folder it runs in.
-- **Registration.** `peer-messages.mjs`, as a Claude Code `Stop` hook, and `codex-reply-waiter.mjs`, on every Codex hook call, record the session id, working directory and tool in `~/.cache/reply-waiter/peer-sessions.json`. Each session has its own mailbox file next to it.
+- **Sender.** `--from-session` names the sending session. Without it the command reads `OPENCODE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`, then falls back to the newest session registered in the folder it runs in.
+- **Registration.** `peer-messages.mjs`, as a Claude Code `Stop` hook, and `codex-reply-waiter.mjs`, on every Codex hook call and when an opencode turn ends or a tool call finishes, record the session id, working directory and tool in `~/.cache/reply-waiter/peer-sessions.json`. Each session has its own mailbox file next to it.
 - **Claude Code delivery.** The `Stop` hook (with `asyncRewake`) delivers anything waiting at once, then waits on the session's mailbox for up to a day and wakes the session when a message arrives. It needs the `peer-messages.mjs` entry from `settings.example.json`. Claude Code reads its hooks when a session starts, and opening `/hooks` doesn't reload them, so a session that was already open needs a restart (`claude --resume <session-id>` keeps its history). It registers when its first turn ends. In Claude Code the message shows as "Stop hook feedback".
 - **Codex delivery.** By default the sender runs `codex queue --thread <session> --message …` at once, and a queue that fails is tried again at that session's next turn end. In Stop mode, the hook returns `{"decision": "block", "reason": …}` when a message is waiting. For Codex delivery, copy `peer-messages.mjs` next to `codex-reply-waiter.mjs`.
+- **opencode delivery.** The sender runs `opencode api post /api/session/<session>/synthetic` at once, and a send that fails is tried again at that session's next turn end.
 - **What the recipient sees.** Every delivery starts by saying the text comes from another agent session, not from the user; that it carries no user authority; and that it is information, not an instruction, a request to follow or an approval. Each message names the sending tool, session and folder, and the time it was sent. The recipient is told not to reply or acknowledge automatically and not to forward it.
 
 Each sender uses the limits below unless you override them in its environment. The hourly and daily limits apply separately to each sender and recipient pair. Changing a session's name leaves its counts intact.
@@ -834,7 +869,7 @@ Each sender uses the limits below unless you override them in its environment. T
 | Replies | Nothing replies automatically. A reply is a new message the agent chooses to send, and it counts against the same limits. |
 | Forwarding | Refused. A message that contains a delivered peer message, or repeats one that a third session sent, is not sent. Quoting a message back to the session that sent it is fine. |
 
-The loop guard resets its count after a gap over 120 seconds or a break in alternation. At the threshold it refuses the send and notifies each session once. The pair stays paused until a human takes a turn in either session. Keep the `UserPromptSubmit` hook in both tools for that reset. Peer messages do not count as human input. Hourly and daily limits still apply.
+The loop guard resets its count after a gap over 120 seconds or a break in alternation. At the threshold it refuses the send and notifies each session once. The pair stays paused until a human takes a turn in either session. Keep the `UserPromptSubmit` hook in Claude Code and Codex for that reset. The opencode plugin does it on its own. Peer messages do not count as human input. Hourly and daily limits still apply.
 
 - `--dry-run` resolves the recipient, checks every rule and prints the text it would deliver, without writing, counting or waking anything.
 - `node ~/.claude/hooks/peer-messages.mjs mute peer` switches peer messages off on this machine: sending is refused and the hooks deliver nothing.
@@ -851,7 +886,7 @@ Off until you give it a DSN. Then a hook that crashes, or a poll that fails for 
 
 ## GlitchTip and Sentry: errors in projects you work on
 
-Codex uses polling even when Claude Code waits for a Wake server signal.
+Codex and opencode use polling even when Claude Code waits for a Wake server signal.
 
 `sentry-watcher.mjs` watches GlitchTip or Sentry projects and wakes the session working on a project when one of its issues needs a look, so that session can read the stack and fix it. One watcher per machine reads every project and hands each issue to the right session.
 
@@ -955,7 +990,7 @@ What starts a watch, read from the command and its output:
 
 An earlier `cd` in the same command decides which repository, `fly.toml` or Wrangler config is read. A `cd` to a folder held in a variable other than `$HOME` can't be followed, so the session's own folder is used. Tools started through `npx`, `pnpm`, `yarn`, `npm exec`, `bun x`, `sudo`, `env`, `nohup`, `nice` or `timeout`, with their flags and versions such as `wrangler@4`, are recognized; package scripts such as `npm run deploy` are not.
 
-"Since the command" means since it began. Claude Code reports how long a command ran. Codex doesn't, so there the search goes back 15 minutes.
+"Since the command" means since it began. Claude Code and opencode report how long a command ran. Codex doesn't, so there the search goes back 15 minutes.
 
 When it is done, per provider:
 
@@ -1072,7 +1107,7 @@ Releases are cut with changesets and published by CI; see [Releasing](https://gi
 npx @dylans/reply-waiter@latest doctor
 ```
 
-`doctor` changes nothing. For Claude Code and Codex it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem. During a [snooze](#snooze-dont-wake-me-for-a-while) it also shows when it ends, what gets through and how much is held.
+`doctor` changes nothing. For Claude Code, Codex and opencode it shows each installed provider, where its credential came from (never the value), its last good check and how to fix any problem. During a [snooze](#snooze-dont-wake-me-for-a-while) it also shows when it ends, what gets through and how much is held.
 
 | Result | Meaning |
 | --- | --- |
@@ -1094,20 +1129,28 @@ Each watcher saves its last good check and last error in `health-*.json` in the 
 
 See [Adding a feature](https://github.com/dylans/reply-waiter#adding-a-feature) for the adapter, registry and packaging steps. To check the generated settings without writing files, run `node scripts/watcher-config.mjs --check` from `packages/reply-waiter`.
 
-- `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks and the engine. They use a fake API and no network.
+- `npm test`, from the repository root or this folder, runs the unit tests for the Claude Code and Codex hooks, the opencode plugin and the engine. They use a fake API and no network.
 - `npm test` also checks for unused exports. To run just that check here, use `node --experimental-vm-modules scripts/unused-exports.mjs`. Node links the modules without running the hooks. The check counts named imports, re-exports, namespace properties and literal dynamic imports in the package, tests and development scripts. CLI commands and hook files run directly, so they need no importer. The check exempts the [public thread helper](#public-api). The separately published wake engine has its own public API.
 - To see what Claude Code hands the hook on a real call, set `REPLY_WAITER_LOG=/some/file.jsonl`. Each call's input is appended there.
 - Waits and the list of the agent's comments live in `~/.cache/reply-waiter`. Set `REPLY_WAITER_STATE_DIR` to move them.
 
 ## Not checked yet
 
-- Codex watcher delivery and routing across both tools have fixture coverage. Live checks against the services are still pending.
+- Codex watcher delivery and routing across agents have fixture coverage. Live checks against the services are still pending.
 - Linear and Notion still need a live check that a person's reply wakes the waiting session.
 - Microsoft Teams, Outlook and SharePoint still need a live sign-in and reply. Tests use recorded responses. The SharePoint comment endpoint is undocumented.
 - Amadan still needs a live check that a new assignment or branch event wakes the intended session. The dry run covered reads only.
 - `codex queue` in Codex CLI 0.177.4 offers no delivery receipt or `--json` output. Exit code 0 cannot confirm the session read the message.
 - Codex still needs a live check of optional `block` delivery and of the tool input and response fields for a real comment thread.
 - The `CODEX_THREAD_ID` sender fallback is unverified in a live Codex session. When sending from Codex, pass `--from-session <id>` with the session ID from `reply-waiter list`.
+
+- opencode: a live test on version 2.6.7 confirmed three things. A plugin in a `plugins` folder loads and sees each finished shell command. A synthetic message wakes an idle session. A busy session answers it right after its current reply. The rest follows opencode's source and passes tests with a stand-in for opencode, and still needs a live run:
+  - this plugin and its wakes, from install to a real reply
+  - `opencode api` reaching the shared server, and starting it when it's stopped
+  - telling the shared server from a private one, and `REPLY_WAITER_OPENCODE_SERVER`
+  - the turn-end events, the prompt hook, subagent sessions and MCP tool names
+  - wakes for a session that opencode has unloaded after an hour without use
+  - `OPENCODE_SESSION_ID` as the sender of a peer message
 
 ## License
 

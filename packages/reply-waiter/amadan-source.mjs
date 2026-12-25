@@ -222,7 +222,7 @@ export const amadanCiKey = thread =>
 const amadanHelp = {
   missing: {
     text: "amadan isn't on the PATH this hook runs with",
-    fix: 'Install it with `go install amadan.net/amadan/amadan/cmd/amadan@latest`. If it already works in your terminal, add its folder to the PATH that Claude Code or Codex starts with. Then restart the session.',
+    fix: 'Install it with `go install amadan.net/amadan/amadan/cmd/amadan@latest`. If it already works in your terminal, add its folder to the PATH that Claude Code, Codex or opencode starts with. Then restart the session.',
   },
   'signed-out': {
     text: 'amadan is installed but not signed in',

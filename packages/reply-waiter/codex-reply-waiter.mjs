@@ -3,6 +3,7 @@ import { setTimeout as pauseFor } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { queueAgent, queueArgs } from './agents.mjs';
 import { proxyEnabled } from './proxy-client.mjs';
 import { recordUsage } from './usage-routing.mjs';
 import { postWatchers, startQueue, watcherPolls } from './codex-watchers.mjs';
@@ -18,7 +19,7 @@ import {
   threadCredential, wakeMessage,
 } from './reply-waiter.mjs';
 import { peerStore, codexPeerStop, registerPeerSession } from './peer-messages.mjs';
-import { admit, queueArgs, queueWake, runCodexQueue, startRelease, textAlert } from './wake-gate.mjs';
+import { admit, queueWake, runQueueCommand, startRelease, textAlert } from './wake-gate.mjs';
 import { afterSnooze, confirmSent, kindsFrom } from './snooze.mjs';
 
 export { queueArgs };
@@ -31,7 +32,12 @@ const answeredWaitSeconds = 8;
 const workerPassMs = 5 * 60 * 1000;
 const scriptPath = fileURLToPath(import.meta.url);
 
-export const queueMode = (env = process.env) => (env.REPLY_WAITER_CODEX_MODE || 'queue') === 'queue';
+export const queueMode = (env = process.env) => queueAgent !== 'codex' || (env.REPLY_WAITER_CODEX_MODE || 'queue') === 'queue';
+
+const peerMode = () => {
+  if (!queueMode()) return 'block';
+  return queueAgent === 'opencode' && process.env.REPLY_WAITER_OPENCODE_SERVER ? 'own-server' : 'queue';
+};
 
 const jsonFiles = () => stateFiles({ dir: stateDir(), pattern: '{kind}-{id}.json' });
 
@@ -156,7 +162,7 @@ const writeSent = (sessionId, sent) => jsonFiles().writeJson('codex-sent', sessi
 const queueMessage = (thread, reply) =>
   [wakeMessage(thread, reply), `(${thread.service} reply ${reply.id} on thread ${thread.threadId})`].join('\n');
 
-export function deliverReply({ sessionId, thread, reply, ids = [reply.id], runQueue = runCodexQueue, now = Date.now }) {
+export function deliverReply({ sessionId, thread, reply, ids = [reply.id], runQueue = runQueueCommand, now = Date.now }) {
   const keys = ids.map(id => `${thread.service}:${thread.threadId}:${id}`);
   const recordSent = entry => withFileLock(jsonFiles().fileFor('codex-sent', sessionId), () =>
     writeSent(sessionId, { ...readSent(sessionId), ...Object.fromEntries(keys.map(key => [key, entry])) }));
@@ -238,18 +244,18 @@ async function watch(sessionId, { peers, follows }) {
 
 async function onPostToolUse(input, sessionId, args) {
   const { follows, names, restricted } = hookFeatures(args);
-  recordUsage(input, 'codex', { names: restricted ? names : undefined });
+  recordUsage(input, queueAgent, { names: restricted ? names : undefined });
   if (input.session_id && shellTools.test(input.tool_name ?? '')) {
     input = { ...input, cwd: argsOf(input).workdir ?? input.cwd };
     await postWatchers(input, restricted ? names : undefined);
   }
   const thread = postedComment(input, follows);
   if (!thread) return;
-  const branch = thread.service === 'amadan' && thread.branch && watches('amadan', 'codex');
+  const branch = thread.service === 'amadan' && thread.branch && watches('amadan', queueAgent);
   rememberAgentComment(sessionId, thread.commentId);
   if (branch) {
     const store = threadStore(stateDir());
-    const watch = startWatch(store, { session: sessionId, thread, agent: 'codex', now: Date.now() });
+    const watch = startWatch(store, { session: sessionId, thread, agent: queueAgent, now: Date.now() });
     if (watch) letGo(store, watch);
     return;
   }
@@ -259,7 +265,7 @@ async function onPostToolUse(input, sessionId, args) {
   }
 }
 
-const stopText = (sessionId, alert) => admit(alert, { session: sessionId, source: 'replies', tool: 'codex' })?.text;
+const stopText = (sessionId, alert) => admit(alert, { session: sessionId, source: 'replies', tool: queueAgent })?.text;
 
 function textFrom(sessionId, found) {
   if (found.other) return found.other;
@@ -297,10 +303,14 @@ async function onStop(sessionId, input, args) {
   const unannounced = [...missing].filter(([id]) => claimNotice(sessionId, id)).map(([, entry]) => entry);
   if (unannounced.length > 0) {
     const notices = textAlert(unannounced.map(({ notice }) => notice).join('\n'), unannounced.flatMap(({ kinds }) => kinds), { personal: true });
-    const text = stopText(sessionId, notices);
-    if (text) {
-      continueTurn(text);
-      return;
+    if (queueAgent === 'codex') {
+      const text = stopText(sessionId, notices);
+      if (text) {
+        continueTurn(text);
+        return;
+      }
+    } else {
+      queueWake(notices, { session: sessionId, source: 'replies' });
     }
   }
   if (queue) {
@@ -355,7 +365,7 @@ if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(3);
   if (hookFeatures(args).peers) {
     try {
-      registerPeerSession({ session: input.session_id, cwd: input.cwd, tool: 'codex', mode: queueMode() ? 'queue' : 'block' });
+      registerPeerSession({ session: input.session_id, cwd: input.cwd, tool: queueAgent, mode: peerMode() });
     } catch (error) {
       reporter.reportOnce(`peer-register:${error.message}`, error, { service: 'peer' });
     }

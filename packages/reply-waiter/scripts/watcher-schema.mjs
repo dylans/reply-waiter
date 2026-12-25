@@ -36,7 +36,7 @@ const projectExamples = [
 ];
 
 const core = [
-  ['agents', both, 'array', null, 'Override [automatic routing](#watcher-routing) with `["claude"]`, `["codex"]` or both. Use `[]` to pause.', { omit: true, label: 'Automatic' }],
+  ['agents', both, 'array', null, 'Override [automatic routing](#watcher-routing) with a list of `claude`, `codex` and `opencode`. Use `[]` to pause.', { omit: true, label: 'Automatic' }],
   ['usageWindowDays', both, 'number', 14, 'How long an action can guide routing for this provider.', { omit: true }],
   ['fallbackToOtherAgent', both, 'boolean', false, 'Let the other agent take unowned work when the preferred agent has no matching session.', { omit: true }],
   ['repos', github, 'array', [], 'Watch owner/name repositories. An empty list falls back to your profile.', { example: ['your-org/your-repo'] }],

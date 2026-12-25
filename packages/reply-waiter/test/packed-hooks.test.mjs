@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 test('the packed CLI and documented manual installs run outside the workspace', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'packed-hooks-'));
@@ -25,6 +26,7 @@ test('the packed CLI and documented manual installs run outside the workspace', 
   run(path.join(source, 'cli.mjs'), ['install', '--dir', installed]);
   const profile = path.join(home, 'codex profile');
   run(path.join(source, 'cli.mjs'), ['install', '--codex'], {}, { CODEX_HOME: profile });
+  run(path.join(source, 'cli.mjs'), ['install', '--opencode']);
   const manual = tool => {
     const dir = path.join(home, '.' + tool, 'hooks');
     fs.mkdirSync(dir, { recursive: true });
@@ -63,6 +65,10 @@ test('the packed CLI and documented manual installs run outside the workspace', 
         input: JSON.stringify({ hook_event_name: event, session_id: 'packed', prompt: 'test' }),
       }), '');
     }
+  });
+  await t.test('installed opencode plugin loads from its folder', async () => {
+    const { default: plugin } = await import(pathToFileURL(path.join(home, '.config/opencode/plugins/reply-waiter/index.js')).href);
+    assert.deepEqual([plugin.id, typeof plugin.setup], ['reply-waiter', 'function']);
   });
   await t.test('manual Claude hook', () => {
     assert.equal(run(path.join(claude, 'reply-waiter.mjs'), [], { hook_event_name: 'PostToolUse', session_id: 'claude' }), '');

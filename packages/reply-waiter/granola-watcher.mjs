@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hintFolder } from './agents.mjs';
 import { proxyCredential, providerFetch } from './proxy-client.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -230,7 +231,7 @@ export function takeHeldMatches(store, session = 'session') {
     ...(store.box.take('batch', 'granola')?.notes ?? [])];
 }
 
-export const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/granola-watcher.mjs mute meeting.';
+export const muteHint = `Not worth a wake? Run node ${hintFolder}/granola-watcher.mjs mute meeting.`;
 
 export function wakeWithHint(matches, profile) {
   const message = wakeMessage(matches);
