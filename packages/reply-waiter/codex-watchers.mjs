@@ -3,10 +3,11 @@ import { execFile, spawn } from 'node:child_process';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { readProfile } from './presets.mjs';
-import { commandOf } from './hook-input.mjs';
+import { queueAgent } from './agents.mjs';
+import { commandOf, parsed } from './hook-input.mjs';
 import { rememberOwner } from './watcher-ownership.mjs';
 import { admit, queueWake, startRelease, textAlert } from './wake-gate.mjs';
-import { afterSnooze } from './snooze.mjs';
+import { afterSnooze, kindsFrom } from './snooze.mjs';
 import { exitWhenCodeChanges, isMainModule, readJsonFile, releaseOwnLocks, stateFiles } from './wake-engine/index.mjs';
 import { configPath, giveUpAfterMs, stateDir, watcherFiles, watcherNames, watches } from './watcher-runtime.mjs';
 
@@ -14,7 +15,7 @@ const script = fileURLToPath(import.meta.url);
 const pollBudget = 8000;
 const retryMs = 15000;
 const backgroundBudget = 5 * 60 * 1000;
-const permitted = (name, names) => (!names?.length || names.includes(name)) && watches(name, 'codex');
+const permitted = (name, names) => (!names?.length || names.includes(name)) && watches(name, queueAgent);
 function enabled(names) {
   const files = stateFiles({ dir: stateDir() });
   return watcherNames.filter(name => {
@@ -42,13 +43,22 @@ function runHook(name, input, args, timeout) {
   });
 }
 
+function showNotice(output, session) {
+  if (queueAgent === 'codex') {
+    process.stdout.write(output);
+    return;
+  }
+  const notice = parsed(output)?.hookSpecificOutput?.additionalContext;
+  if (notice) queueWake(textAlert(notice, kindsFrom('deploy')), { session, source: 'deploy' });
+}
+
 export async function postWatchers(input, names) {
-  rememberOwner(input, 'codex', names?.length ? names : undefined);
+  rememberOwner(input, queueAgent, names?.length ? names : undefined);
   const command = commandOf(input);
   const posts = ['github', 'deploy'].filter(name => permitted(name, names) && (fs.existsSync(configPath(name)) ||
     (name === 'github' ? /\bgh\s+pr\s+create\b/.test(command) : /\b(vercel|netlify|fly|flyctl|railway|render|wrangler|kubectl|kargo|flux|glab)\b/.test(command))));
   const output = await Promise.all(posts.map(name => runHook(name, input, ['post', 'codex'], pollBudget)));
-  for (const text of output) if (text) process.stdout.write(text);
+  for (const text of output.filter(Boolean)) showNotice(text, input.session_id);
 }
 
 const longestWait = session =>
@@ -83,7 +93,7 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false,
     const messages = [];
     const due = [...active].filter(([, at]) => at <= Date.now()).map(([name]) => name);
     await Promise.all(due.map(async name => {
-      if (!watches(name, 'codex')) {
+      if (!watches(name, queueAgent)) {
         active.delete(name);
         return;
       }
@@ -104,7 +114,7 @@ export function watcherPolls({ session_id: session, cwd }, names, queue = false,
       if (!waiting) return;
       const alert = textAlert(waiting.text ?? waiting, waiting.kinds ?? [], { keptByCaller: queue });
       if (queue && queueWake(alert, { session, source: name }).status === 'failed') return;
-      if (!queue) messages.push(admit(alert, { session, source: name, tool: 'codex' })?.text);
+      if (!queue) messages.push(admit(alert, { session, source: name, tool: queueAgent })?.text);
       files.remove('ready', name);
     }));
     if (queue) startRelease(session);

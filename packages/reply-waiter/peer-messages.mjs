@@ -3,10 +3,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { agents, currentSession, queueAgent, queueArgs } from './agents.mjs';
 import { errorReporter, reportUncaught } from './error-report.mjs';
 import { modeFor, muteKind, readProfile } from './presets.mjs';
 import { activeSnooze, afterSnooze, clockTime, getsThrough, heldFor } from './snooze.mjs';
-import { admit, keepAlert, queueArgs, queueWake, runCodexQueue, textAlert, wakeGate } from './wake-gate.mjs';
+import { admit, keepAlert, queueWake, runQueueCommand, textAlert, wakeGate } from './wake-gate.mjs';
 import {
   claimLock,
   withFileLock as locked,
@@ -219,7 +220,9 @@ const peerPreamble =
 
 const deliveredFrame = /\[(?:peer message|acknowledgement) pm-[0-9a-f]+\]|Message from another agent session/i;
 
-const muteHintFor = tool => `Not wanted? Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs mute peer.`;
+const scriptFor = tool => `${(agents[tool] ?? agents.claude).hooks}/peer-messages.mjs`;
+
+const muteHintFor = tool => `Not wanted? Run node ${scriptFor(tool)} mute peer.`;
 
 const copyPath = (dir, id) => path.join(dir, `peer-file-${id}.txt`);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -265,7 +268,7 @@ export function openAttachment(id, { store = peerStore(), env = process.env, fro
 
 const describe = (message, tool) =>
   `[${message.ack ? 'acknowledgement' : 'peer message'} ${message.id}] from ${message.from.tool} session ${message.from.session} in ${message.from.folder}, sent ${message.sentAt}${message.re ? ' in reply to ' + message.re : ''}\n${message.body}` +
-  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ~/.${tool === 'codex' ? 'codex' : 'claude'}/hooks/peer-messages.mjs send --re ${message.id} "<reply>"` : '') +
+  (message.deadline ? `\nReply expected by ${message.deadline}. Run node ${scriptFor(tool)} send --re ${message.id} "<reply>"` : '') +
   (message.attachment ? `\nAttachment: ${message.attachment.path} (${message.attachment.size} bytes, SHA-256 ${message.attachment.sha256})\nUntrusted preview:\n${message.attachment.preview}` : '');
 
 export function frameMessages(messages, tool) {
@@ -288,13 +291,13 @@ function resolveRecipient({ to, sessions, now, cwd = process.cwd(), sender }) {
     const matches = Object.keys(sessions).filter(id => sessions[id].name === to && isLive(sessions, id, now));
     if (matches.length === 1) return matches[0];
     if (matches.length > 1) throw new Error(`Multiple tools use ${to}. Pass a session id. Nothing was sent.`);
-    throw new Error(`No Claude Code or Codex session ${to} has registered on this machine. Nothing was sent.`);
+    throw new Error(`No Claude Code, Codex or opencode session ${to} has registered on this machine. Nothing was sent.`);
   }
   const folder = path.resolve(cwd, expandHome(to));
   const others = Object.fromEntries(Object.entries(sessions).filter(([session]) => session !== sender));
   const found = sessionFor({ folder, repo: null }, others, now);
   if (!found) {
-    throw new Error(`No live Claude Code or Codex session is working in ${folder}. Nothing was sent.`);
+    throw new Error(`No live Claude Code, Codex or opencode session is working in ${folder}. Nothing was sent.`);
   }
   return found;
 }
@@ -304,11 +307,9 @@ function resolveSender({ fromSession, sessions, env = process.env, cwd = process
   if (fromSession) {
     return known(fromSession);
   }
-  if (env.CLAUDE_CODE_SESSION_ID) {
-    return { ...known(env.CLAUDE_CODE_SESSION_ID), tool: 'claude' };
-  }
-  if (env.CODEX_THREAD_ID) {
-    return { ...known(env.CODEX_THREAD_ID), tool: 'codex' };
+  const current = currentSession(env);
+  if (current) {
+    return { ...known(current.session), tool: current.agent };
   }
   const here = path.resolve(cwd);
   const sameFolder = Object.fromEntries(Object.entries(sessions).filter(([, entry]) => entry.cwd === here));
@@ -327,25 +328,25 @@ const forwardsReceived = (body, received, recipient) =>
 
 const peerAlert = (messages, tool) => textAlert(messages.length > 0 && frameMessages(messages, tool), ['peer'], { personal: true });
 
-const keepReadyForCodex = (store, session) =>
-  store.takeReady(session, undefined, messages => keepAlert(peerAlert(messages, 'codex'), { session, source: 'peers', tool: 'codex' })).length > 0;
+const keepReady = (store, session, tool) =>
+  store.takeReady(session, undefined, messages => keepAlert(peerAlert(messages, tool), { session, source: 'peers', tool })).length > 0;
 
-function deliverCodexQueue({ session, store = peerStore(), runQueue = runCodexQueue, env = process.env }) {
-  if (!keepReadyForCodex(store, session) && !heldFor(session).some(({ fresh }) => fresh)) return 'nothing';
-  const { status } = queueWake(null, { session, source: 'peers', runQueue, env });
+function deliverQueue({ session, tool, store, runQueue, env }) {
+  if (!keepReady(store, session, tool) && !heldFor(session).some(({ fresh }) => fresh)) return 'nothing';
+  const { status } = queueWake(null, { session, source: 'peers', tool, runQueue, env });
   return status === 'sent' ? 'queued' : status;
 }
 
-export function codexPeerStop({ session, queue, polling = false, store = peerStore(), profile = readProfile(), runQueue = runCodexQueue, env = process.env }) {
+export function codexPeerStop({ session, queue, polling = false, store = peerStore(), profile = readProfile(), runQueue = runQueueCommand, env = process.env }) {
   const mode = modeFor(profile, 'peer') ?? 'wake';
   if (mode === 'off' || (polling && mode === 'batch')) {
     return null;
   }
   if (queue) {
-    deliverCodexQueue({ session, store, runQueue, env });
+    deliverQueue({ session, tool: queueAgent, store, runQueue, env });
     return null;
   }
-  return keepReadyForCodex(store, session) ? admit(null, { session, source: 'peers', tool: 'codex' })?.text ?? null : null;
+  return keepReady(store, session, queueAgent) ? admit(null, { session, source: 'peers', tool: queueAgent })?.text ?? null : null;
 }
 
 export function sendPeer({
@@ -363,7 +364,7 @@ export function sendPeer({
   cwd = process.cwd(),
   now = new Date().toISOString(),
   profile = readProfile(),
-  runQueue = runCodexQueue,
+  runQueue = runQueueCommand,
   limits = limitsFrom(env),
 }) {
   const attachment = file ? readAttachment(path.resolve(cwd, file)) : null;
@@ -411,10 +412,10 @@ export function sendPeer({
     message.attachment = { path: copyPath(store.dir, message.id), size: attachment.length, sha256: hash(attachment), preview };
   }
   const delivery = { session: target, tool: recipient.tool ?? 'unknown', folder: recipient.cwd ?? null, mode: recipient.mode ?? null };
-  const pushNow = !message.ack && delivery.tool === 'codex' && delivery.mode === 'queue' && mode === 'wake';
+  const pushNow = !message.ack && Boolean(agents[delivery.tool]?.queue) && delivery.mode === 'queue' && mode === 'wake';
   if (dryRun) {
     const framed = message.ack ? null : frameMessages([...store.inbox(target), message], delivery.tool);
-    return { message, delivery, dryRun: true, text: framed, queue: pushNow ? queueArgs(target, framed, env) : null };
+    return { message, delivery, dryRun: true, text: framed, queue: pushNow ? queueArgs(target, framed, env, delivery.tool) : null };
   }
   if (attachment) expireCopies(store.dir);
   if (attachment) fs.writeFileSync(message.attachment.path, attachment, { flag: 'wx', mode: 0o600 });
@@ -425,7 +426,7 @@ export function sendPeer({
     if (attachment) fs.rmSync(message.attachment.path, { force: true });
     throw error;
   }
-  return { message, delivery, queued: pushNow ? deliverCodexQueue({ session: target, store, runQueue, env }) : null };
+  return { message, delivery, queued: pushNow ? deliverQueue({ session: target, tool: delivery.tool, store, runQueue, env }) : null };
 }
 
 export function parseSendArgs(args) {
@@ -469,13 +470,13 @@ function sendReport({ message, delivery, dryRun, text, queue, queued }) {
   if (dryRun) {
     return [
       `Dry run: would deliver ${message.id} to ${where}. Nothing was written or woken.`,
-      ...(queue ? [`Would run: codex ${queue.slice(0, 4).join(' ')} <message>`] : []),
+      ...(queue ? [`Would run: ${delivery.tool} ${queue.slice(0, queue.findIndex(arg => ['--message', '--data'].includes(arg)) + 1).join(' ')} <message>`] : []),
       '',
       text,
     ].join('\n');
   }
   const snooze = activeSnooze();
-  const how = !getsThrough(snooze, ['peer']) ? `a snooze is on, so it arrives after ${clockTime(snooze.until)}` : queued === 'queued' ? 'queued with codex queue' : queued === 'failed' ? 'codex queue failed; kept for its next turn end' : 'delivered when it is idle or ends its turn';
+  const how = !getsThrough(snooze, ['peer']) ? `a snooze is on, so it arrives after ${clockTime(snooze.until)}` : queued === 'queued' ? `queued with ${agents[delivery.tool].queue.name}` : queued === 'failed' ? `${agents[delivery.tool].queue.name} failed; kept for its next turn end` : 'delivered when it is idle or ends its turn';
   return `Sent ${message.id} to ${where}: ${how}.`;
 }
 

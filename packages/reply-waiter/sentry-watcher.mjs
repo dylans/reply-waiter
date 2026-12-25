@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hintFolder } from './agents.mjs';
 import { proxyCredential, providerFetch, proxyEnabled } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -261,7 +262,7 @@ export function wakeMessage(events) {
   ].join('\n');
 }
 
-const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/sentry-watcher.mjs mute issue.';
+const muteHint = `Not worth a wake? Run node ${hintFolder}/sentry-watcher.mjs mute issue.`;
 
 export const sentryStore = dir => projectStore(dir, 'sentry', 'issues');
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { agents as knownAgents, hooksFolder } from './agents.mjs';
 import { proxyCommand } from './credential-proxy.mjs';
 import { driveAccessToken } from './drive-comments.mjs';
 import { makeGh, readConfig as githubConfig } from './github-watcher.mjs';
@@ -23,7 +24,7 @@ import { ageOf, readHolder, readJsonFile, scrub, stillHolds } from './wake-engin
 const dayMs = 24 * 60 * 60 * 1000;
 const keptMs = 7 * dayMs;
 const failuresBeforeBroken = 3;
-const agentNames = { claude: 'Claude Code', codex: 'Codex' };
+const installCommand = agent => `npx @dylans/reply-waiter@latest install${agent === 'claude' ? '' : ` --${agent}`}`;
 const samples = {
   gitlab: ['Bash'], amadan: ['Bash'],
   slack: ['mcp__slack__slack_send_message'], linear: ['mcp__linear__save_comment'], notion: ['mcp__notion__notion-create-comment'],
@@ -126,7 +127,7 @@ function providerHooks({ agent, provider, entries, expected }) {
       missing.push(...wants.filter(want => !present.includes(want)));
     }
   }
-  const main = agent === 'codex' ? 'codex-reply-waiter' : null;
+  const main = agent === 'claude' ? null : 'codex-reply-waiter';
   if (!found.length || (main && absent.includes(main))) return null;
   return { found, missing, absent, chosen: found.some(entry => named(entry, provider)) };
 }
@@ -392,7 +393,7 @@ async function checkProvider({ agent, provider, hooks, env, online, records, run
   const add = (level, text, fix) => problems.push({ level, text, fix });
   const { config, problem, file, exists } = configState(provider);
   const poll = pollHealth({ provider, records, config, running, now });
-  const only = `npx @dylans/reply-waiter@latest install${agent === 'codex' ? ' --codex' : ''} --only ${provider}`;
+  const only = `${installCommand(agent)} --only ${provider}`;
   for (const { event, name, mode } of hooks.missing) {
     add(event === 'Stop' ? 'broken' : 'warning', `the ${event} entry for ${name}.mjs${mode ? ` ${mode}` : ''} is missing`, `Run \`${only}\`.`);
   }
@@ -441,19 +442,61 @@ function compareFiles(from, dir, names) {
   const lost = [...new Set(needed)].filter(name => !fs.existsSync(path.join(dir, name)));
   if (lost.length) return { state: 'incomplete', files: lost };
   if (fs.existsSync(dir) && fs.realpathSync(from) === fs.realpathSync(dir)) return { state: 'not compared', files: [] };
-  const different = present.filter(name => !read(path.join(from, name))?.equals(read(path.join(dir, name)) ?? Buffer.alloc(0)));
+  const shipped = present.filter(name => fs.existsSync(path.join(from, name)));
+  const different = shipped.filter(name => !read(path.join(from, name))?.equals(read(path.join(dir, name)) ?? Buffer.alloc(0)));
   return missing.length || different.length ? { state: 'different', files: [...missing, ...different] } : { state: 'match', files: [] };
 }
 
-async function checkAgent({ agent, target, files, from, expectedHooks, home, ...context }) {
-  const problem = jsonProblem(target);
+function versionProblem(env) {
+  const command = env.REPLY_WAITER_OPENCODE_BIN ?? 'opencode';
+  let answer;
+  try {
+    answer = execFileSync(command, ['--version'], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+  } catch {
+    return { text: `\`${command} --version\` doesn't run, so nothing can wake a session`, fix: 'Install opencode version 2 (@opencode/cli), or set REPLY_WAITER_OPENCODE_BIN to its path.' };
+  }
+  const [version, major] = /(\d+)\.\d+\.\d+/.exec(answer) ?? [];
+  return Number(major) < 2 ? { text: `opencode ${version} is installed, but the plugin needs version 2`, fix: 'Install @opencode/cli.' } : null;
+}
+
+function chosenProviders(file) {
+  const { only = Object.keys(providers) } = readObject(file);
+  const asked = only.flatMap(name => (Object.hasOwn(installGroups, name) ? installGroups[name] : name));
+  const { names = [], unknown = [] } = Object.groupBy(asked, name => (Object.hasOwn(providers, name) ? 'names' : 'unknown'));
+  return { names, unknown };
+}
+
+function pluginProblems({ target, folder, env }) {
+  const { unknown } = chosenProviders(target);
+  const unloadable = !fs.existsSync(path.join(folder, 'index.js'));
+  return [
+    unloadable && { text: 'index.js is missing, so opencode loads nothing', fix: `Run \`${installCommand('opencode')}\`.` },
+    unknown.length > 0 && { text: `providers.json names unknown providers: ${unknown.join(', ')}`, fix: 'Correct the names.' },
+    versionProblem(env),
+  ].filter(Boolean).map(entry => ({ level: 'broken', ...entry }));
+}
+
+const listProblem = file => {
+  const { only = [] } = readObject(file);
+  return Array.isArray(only) && only.every(name => typeof name === 'string') ? null : 'needs a list of provider names in "only"';
+};
+
+function pluginHooks({ target, folder, expectedHooks, home }) {
+  if (!fs.existsSync(path.join(folder, 'reply-waiter.mjs'))) return [];
+  return hookEntries(JSON.parse(expectedHooks({ agent: 'opencode', only: chosenProviders(target).names })), home);
+}
+
+async function checkAgent({ agent, target, folder, files, from, expectedHooks, home, ...context }) {
+  const plugin = agent === 'opencode';
+  const problem = jsonProblem(target) ?? (plugin ? listProblem(target) : null);
   const known = new Set(files.map(name => path.basename(name, '.mjs')));
   const settings = readObject(target);
-  const entries = hookEntries(settings, home).filter(entry => known.has(entry.name));
+  const installed = plugin && !problem ? pluginHooks({ target, folder, expectedHooks, home }) : hookEntries(settings, home);
+  const entries = installed.filter(entry => known.has(entry.name));
   const result = { agent, settings: target, installed: entries.length > 0, waitSeconds: Math.max(0, ...entries.map(({ timeout }) => timeout ?? 0)), problems: [], providers: [] };
   if (problem) result.problems.push({ level: 'broken', text: `${target.replace(home, '~')} ${problem}`, fix: 'Correct the file. No hook in it can run.' });
-  const install = `npx @dylans/reply-waiter@latest install${agent === 'codex' ? ' --codex' : ''}`;
-  const copied = path.join(path.dirname(target), 'hooks', 'reply-waiter.mjs');
+  const install = installCommand(agent);
+  const copied = path.join(folder, 'reply-waiter.mjs');
   if (!entries.length) {
     if (!problem && fs.existsSync(copied)) {
       result.problems.push({ level: 'broken', text: `the hook files are installed, but ${target.replace(home, '~')} doesn't run them`, fix: `Run \`${install} --only all\`, or name the providers you want.` });
@@ -467,14 +510,15 @@ async function checkAgent({ agent, target, files, from, expectedHooks, home, ...
     result.problems.push({ level: 'broken', text: 'the PostToolUse entry that notices your comments is missing', fix: `Run \`${install} --only all\`.` });
   }
   for (const { dir, state, files: names } of result.hooks) {
-    const flag = dir === path.join(path.dirname(target), 'hooks') ? '' : ` --dir ${dir.replace(home, '~')}`;
+    const flag = dir === folder ? '' : ` --dir ${dir.replace(home, '~')}`;
     if (state === 'incomplete') result.problems.push({ level: 'broken', text: `hooks in ${dir.replace(home, '~')} need missing files: ${names.join(', ')}`, fix: `Run \`${install}${flag}\`.` });
     if (state === 'different') result.problems.push({ level: 'warning', text: `${names.length} hook files in ${dir.replace(home, '~')} differ from this version`, fix: `Run \`${install}${flag}\` to update them.` });
   }
   const env = Object.assign({}, process.env, agent === 'claude' && settings.env, ...entries.map(entry => entry.env));
   result.proxy = proxyEnabled(env);
+  if (plugin) result.problems.push(...pluginProblems({ target, folder, env }));
   for (const provider of Object.keys(providers)) {
-    const expected = hookEntries(JSON.parse(expectedHooks({ codex: agent === 'codex', only: [provider] })), home);
+    const expected = hookEntries(JSON.parse(expectedHooks({ agent, only: [provider] })), home);
     const hooks = providerHooks({ agent, provider, entries, expected });
     if (hooks) result.providers.push(await checkProvider({ agent, provider, hooks, env, home, ...context }));
   }
@@ -496,24 +540,25 @@ function applySharedPaths(home) {
   }
 }
 
-export async function doctor({ from, files, codexFiles, expectedHooks, online = false }) {
+export async function doctor({ from, files, codexFiles, opencodeFiles, expectedHooks, online = false }) {
   const home = os.homedir();
   const now = Date.now();
   applySharedPaths(home);
   const dir = stateDir();
   const { running, leftover, unattended } = lockReport(dir);
   const context = { from, expectedHooks, home, online, now, records: pollRecords(dir), running };
-  const codexHome = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'));
+  const [claude, codex, opencode] = ['claude', 'codex', 'opencode'].map(agent => hooksFolder(agent, home));
   const agents = [
-    await checkAgent({ agent: 'claude', target: path.join(home, '.claude', 'settings.json'), files, ...context }),
-    await checkAgent({ agent: 'codex', target: path.join(codexHome, 'hooks.json'), files: [...files, ...codexFiles], ...context }),
+    await checkAgent({ agent: 'claude', target: path.join(home, '.claude', 'settings.json'), folder: claude, files, ...context }),
+    await checkAgent({ agent: 'codex', target: path.join(path.dirname(codex), 'hooks.json'), folder: codex, files: [...files, ...codexFiles], ...context }),
+    await checkAgent({ agent: 'opencode', target: path.join(opencode, 'providers.json'), folder: opencode, files: [...files, ...opencodeFiles], ...context }),
   ];
   const problems = [];
   const profile = profilePath(home);
   const profileProblem = jsonProblem(profile);
   if (profileProblem) problems.push({ level: 'broken', text: `${profile.replace(home, '~')} ${profileProblem}`, fix: 'Correct the file. Until then your role preset is ignored.' });
   if (!agents.some(agent => agent.installed || agent.problems.length)) {
-    problems.push({ level: 'broken', text: 'no hooks are installed', fix: 'Run `npx @dylans/reply-waiter@latest install --only all`, or add --codex for Codex.' });
+    problems.push({ level: 'broken', text: 'no hooks are installed', fix: 'Run `npx @dylans/reply-waiter@latest install --only all`, or add --codex for Codex or --opencode for opencode.' });
   }
   const proxy = { enabled: agents.some(agent => agent.proxy) };
   if (proxy.enabled) {
@@ -546,12 +591,13 @@ export function doctorText(report) {
   const now = Date.now();
   const lines = [`reply-waiter doctor${report.version ? ` ${report.version}` : ''}`];
   if (report.snooze) {
-    lines.push('', snoozeText(report.snooze), 'End it with `node ~/.claude/hooks/cli.mjs snooze off`.');
+    const { agent } = report.agents.find(({ installed }) => installed) ?? report.agents[0];
+    lines.push('', snoozeText(report.snooze), `End it with \`node ${knownAgents[agent].hooks}/cli.mjs snooze off\`.`);
     const { hooksStopAfterHours } = report.snooze;
     if (hooksStopAfterHours) lines.push(`Claude Code stops your hooks after ${hooksStopAfterHours}h, before the snooze ends. An idle session then gets what was held at its next turn. Set \`timeout\` to 691200 on the waiting hooks to avoid that.`);
   }
   for (const { agent, installed, hooks = [], problems, providers: list } of report.agents) {
-    lines.push('', `${agentNames[agent]}${installed ? '' : ': not installed'}`);
+    lines.push('', `${knownAgents[agent].label}${installed ? '' : ': not installed'}`);
     for (const { dir, state } of hooks) {
       const files = { match: 'match this version', different: 'differ from this version', incomplete: 'are incomplete', 'not compared': 'not compared, run doctor through npx to compare' }[state];
       lines.push(`  hook files in ${dir.replace(home, '~')}: ${files}`);

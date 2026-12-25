@@ -1,26 +1,24 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { agents as knownAgents, hooksFolder } from './agents.mjs';
 import { kinds, usageActions } from './usage-actions.mjs';
 import { configPath, stateDir } from './watcher-runtime.mjs';
 import { isLive, mailbox, sessionFor, millis, readJsonFile, stateFiles, touchSession, withFileLock, writeJsonFile } from './wake-engine/index.mjs';
 
-const tools = ['claude', 'codex'];
+const tools = Object.keys(knownAgents);
 const settings = (provider, home) => readJsonFile(configPath(provider, home), {});
 const installedFile = dir => path.join(dir, 'routing-installs.json');
 const sessionsFile = (dir, provider) => path.join(dir, provider + '-sessions.json');
 
-export function recordInstall({ home, codex, dir, only }, copy) {
-  const claudeDir = path.join(home, '.claude/hooks');
-  const codexDir = path.resolve(process.env.CODEX_HOME || path.join(home, '.codex'), 'hooks');
-  if (dir !== (codex ? codexDir : claudeDir)) return copy();
+export function recordInstall({ home, agent, dir, only }, copy) {
+  if (dir !== hooksFolder(agent, home)) return copy();
   const file = installedFile(home === os.homedir() ? stateDir() : path.join(home, '.cache/reply-waiter'));
   withFileLock(file, () => {
     const installed = readJsonFile(file);
-    const legacy = !installed && (fs.existsSync(path.join(claudeDir, 'reply-waiter.mjs')) ||
-      fs.existsSync(path.join(codexDir, 'codex-reply-waiter.mjs')));
+    const legacy = !installed && (fs.existsSync(path.join(hooksFolder('claude', home), 'reply-waiter.mjs')) ||
+      fs.existsSync(path.join(hooksFolder('codex', home), 'codex-reply-waiter.mjs')));
     copy();
-    const agent = codex ? 'codex' : 'claude';
     const next = installed ?? {};
     for (const provider of Object.keys(kinds)) {
       if (legacy) next[provider] = ['claude'];
@@ -82,7 +80,8 @@ function preference(provider, kind, config, history, installed) {
   if (last && last.timestamp !== previous?.timestamp) {
     return { agents: [last.agent], why: `learned from ${kind} on ${new Date(last.timestamp).toISOString().slice(0, 10)}` };
   }
-  return { agents: [installed?.length === 1 ? installed[0] : 'claude'], why: 'install default' };
+  const byDefault = !installed?.length || installed.includes('claude') ? 'claude' : installed[0];
+  return { agents: [byDefault], why: 'install default' };
 }
 
 export function usageRouter(provider, { dir = stateDir(), home, now = Date.now(), sessions, kind = kinds[provider] } = {}) {

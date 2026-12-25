@@ -45,9 +45,9 @@ function output(name, contents) {
 }
 
 function installTable() {
-  const rows = ['| Provider | What wakes a session | Claude Code | Codex |', '| --- | --- | --- | --- |'];
+  const rows = ['| Provider | What wakes a session | Claude Code | Codex | opencode |', '| --- | --- | --- | --- | --- |'];
   for (const [name, { wakes }] of Object.entries(providers)) {
-    rows.push('| `' + name + '` | ' + wakes + ' | Yes | Yes |');
+    rows.push('| `' + name + '` | ' + wakes + ' | Yes | Yes | Yes |');
   }
   rows.push('', '| Install option | Providers |', '| --- | --- |');
   const add = (option, names) => rows.push('| `' + option + '` | ' + names.map(name => '`' + name + '`').join(', ') + ' |');

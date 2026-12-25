@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hintFolder } from './agents.mjs';
 import { proxyEnabled, proxyGithub } from './proxy-client.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -822,7 +823,7 @@ export function muteLine(share) {
     ...new Set(Object.keys(fieldKinds).flatMap(field => (share[field] ?? []).map(entry => kindOf(field, entry)))),
   ];
   return kinds.length > 0
-    ? `Not worth a wake? Run node ~/.claude/hooks/github-watcher.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
+    ? `Not worth a wake? Run node ${hintFolder}/github-watcher.mjs mute ${kinds[0]}${kinds.length > 1 ? ` (or ${kinds.slice(1).join(', ')})` : ''}.`
     : null;
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hintFolder } from './agents.mjs';
 import { configuredOrigin, proxyEnabled } from './proxy-client.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -345,7 +346,7 @@ export function wakeMessage(events) {
   ].join('\n');
 }
 
-const muteHint = 'Not worth a wake? Run node ~/.claude/hooks/gitlab-watcher.mjs mute opened (or feedback, attention).';
+const muteHint = `Not worth a wake? Run node ${hintFolder}/gitlab-watcher.mjs mute opened (or feedback, attention).`;
 
 function wakeWithHint(events, profile) {
   const message = wakeMessage(events);

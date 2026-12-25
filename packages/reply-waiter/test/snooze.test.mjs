@@ -1154,7 +1154,7 @@ test('only the wake gate can wake a session', () => {
   const sources = fs.readdirSync(root).filter(name => name.endsWith('.mjs'));
   const using = pattern => sources.filter(name => pattern.test(fs.readFileSync(path.join(root, name), 'utf8')));
   assert.deepEqual(using(/\bwakeSession\b|asyncRewakeExitCode|process\.exit\(2\)/), ['wake-gate.mjs']);
-  assert.deepEqual(using(/spawnSync\(process\.env\.REPLY_WAITER_CODEX_BIN/), ['wake-gate.mjs']);
+  assert.deepEqual(using(/spawnSync\(env\[binEnv\]/), ['wake-gate.mjs']);
   assert.deepEqual(using(/\brunQueue\(/), ['wake-gate.mjs']);
   assert.ok(Object.keys(eventKinds).includes('reply'));
 });
