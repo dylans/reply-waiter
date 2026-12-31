@@ -69,7 +69,11 @@ function cancellationJobs(runs, sha, repo) {
   return { jobs, approval: approvalNotice(currentRuns) };
 }
 
-async function retryJob(gh, client, root, pull, job, reserve) {
+const hasLiveSibling = (gh, root, run, restarted) =>
+  gh(`${root}/actions/runs?head_sha=${run.head_sha}&per_page=100`, { fresh: true }).flatMap(page => page.workflow_runs)
+    .some(other => other.workflow_id === run.workflow_id && other.id !== run.id && (other.status !== 'completed' || restarted.has(other.id)));
+
+async function retryJob(gh, client, root, pull, restarted, job, reserve) {
   const { sha, ref } = pull.head;
   const url = `${root}/actions/runs/${job.id}`;
   const [run] = gh(url);
@@ -81,8 +85,10 @@ async function retryJob(gh, client, root, pull, job, reserve) {
   const jobs = gh(`${url}/jobs?filter=latest&per_page=100`).flatMap(page => page.jobs);
   if (!jobs.some(item => String(item.id) === job.jobId && String(item.run_id) === job.id && item.head_sha === sha &&
       item.name === job.name && item.conclusion === job.result)) return;
+  if (hasLiveSibling(gh, root, run, restarted)) return;
   const [current] = gh(`${root}/pulls/${pull.number}`, { fresh: true });
   if (current?.state !== 'open' || current.draft || current.head?.sha !== sha || current.head.ref !== ref || !reserve()) return;
+  restarted.add(run.id);
   await client.retryJob(`${root}/actions/jobs/${job.jobId}/rerun`);
   return job.runUrl;
 }
@@ -140,6 +146,7 @@ export function githubAdapter(client, repo) {
     reviewEvidence(pull, reviews, me) {
       const { number, head: { sha } } = pull;
       const mine = reviews.filter(review => review.user?.login === me);
+      const restarted = new Set();
       return {
         sha, ref: `#${number}`, target: { service: 'github', repo, number },
         holdEvidence(isHuman) {
@@ -155,7 +162,7 @@ export function githubAdapter(client, repo) {
         reviewer: mine.some(review => review.commit_id === sha),
         reviewed: () => mine.some(review => review.commit_id === sha && ['PENDING', 'COMMENTED', 'APPROVED', 'CHANGES_REQUESTED'].includes(review.state)),
         cancellationJobs: () => cancellationJobs(this.checks(sha), sha, repo),
-        retryJob: client.retryJob && ((job, reserve) => retryJob(gh, client, root, pull, job, reserve)),
+        retryJob: client.retryJob && ((job, reserve) => retryJob(gh, client, root, pull, restarted, job, reserve)),
         reviewing: mine.some(review => review.commit_id === sha && ['PENDING', 'COMMENTED'].includes(review.state)),
         approvedSince: time => mine.some(review => review.state === 'APPROVED' && Date.parse(review.submitted_at) >= time),
         reactions: () => this.reactions(number),
