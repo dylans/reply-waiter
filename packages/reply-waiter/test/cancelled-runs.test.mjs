@@ -17,7 +17,9 @@ function fixture() {
   const mr = { iid: 1, sha, author: { username: 'author' }, reviewers: [{ username: me }], title: 'Change', created_at: now };
   const routes = { 'pulls/1': [pull], 'merge_requests/1': mr };
   const calls = [];
+  const urls = [];
   const lookup = (url) => {
+    urls.push(url);
     const route = decodeURIComponent(url)
       .split(repo + '/')
       .at(-1)
@@ -54,7 +56,7 @@ function fixture() {
       events: { review: true, opened: true, ready: true, pipeline: true },
       ...options,
     });
-  return { pull, mr, routes, calls, github, gitlab, lookup };
+  return { pull, mr, routes, calls, urls, github, gitlab, lookup };
 }
 
 const restriction = 'Retry commands are for the user only. Never rerun automatically.';
@@ -77,7 +79,7 @@ function retryFixture(t) {
   mr.author.username = me;
   mr.state = 'opened';
   mr.source_branch = 'feature';
-  const run = { id: 10, head_sha: sha, head_branch: 'feature', head_repository: { id: 32 }, event: 'pull_request', status: 'completed' };
+  const run = { id: 10, workflow_id: 5, head_sha: sha, head_branch: 'feature', head_repository: { id: 32 }, event: 'pull_request', status: 'completed' };
   const jobs = [];
   routes['actions/runs/10'] = [run];
   routes['actions/runs/10/jobs'] = [{ jobs }];
@@ -203,6 +205,64 @@ test('GitHub reports running duplicates and retries the cancellation only after 
   const next = await github(result.state, { autoRerun });
   assert.match(githubWake(next, {}), /requested rerun of C/);
   assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/13/rerun']);
+});
+
+test('GitHub holds a rerun without spending it while another run of the same workflow is live on the head', async t => {
+  const { github, posts, addJob, routes, run, urls } = retryFixture(t);
+  addJob(11, 'Review', 'cancelled');
+  addJob(12, 'Review', 'success');
+  addJob(13, 'Unit Tests', 'failure');
+  const sibling = { id: 20, workflow_id: 5, head_sha: sha };
+  routes['actions/runs'] = [{ workflow_runs: [run] }, { workflow_runs: [sibling] }];
+  let state = {};
+  for (const status of ['in_progress', 'queued', 'waiting', 'pending', 'requested']) {
+    sibling.status = status;
+    const result = await github(state, { autoRerun });
+    assert.deepEqual(posts, [], status);
+    assert.doesNotMatch(githubWake(result, {}) ?? '', /requested rerun/);
+    state = result.state;
+  }
+  assert.ok(urls.includes(`repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`));
+  sibling.status = 'completed';
+  const finished = await github(state, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/13/rerun']);
+  assert.match(githubWake(finished, {}), /requested rerun of Review/);
+});
+
+test('GitHub looks for a live sibling run again before every rerun', async t => {
+  const { github, lookup, post, posts, addJob, routes, run } = retryFixture(t);
+  addJob(11, 'Unit A', 'failure');
+  addJob(12, 'Unit B', 'failure');
+  routes['actions/runs'] = [{ workflow_runs: [run] }];
+  lookup.retryJob = url => {
+    post(url);
+    routes['actions/runs'] = [{ workflow_runs: [run, { id: 20, workflow_id: 5, head_sha: sha, status: 'queued' }] }];
+  };
+  await github({}, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('a live run of another workflow does not hold a rerun', async t => {
+  const { github, posts, addJob, routes, run } = retryFixture(t);
+  addJob(11, 'Unit Tests', 'failure');
+  routes['actions/runs'] = [{ workflow_runs: [run, { id: 20, workflow_id: 6, head_sha: sha, status: 'in_progress' }] }];
+  await github({}, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+});
+
+test('GitHub reruns one of two sibling runs per poll, even before the first shows as live', async t => {
+  const { github, posts, addJob, routes, run, checks } = retryFixture(t);
+  addJob(11, 'Unit A', 'failure');
+  const sibling = { ...run, id: 20 };
+  const siblingJob = { id: 21, name: 'Unit B', conclusion: 'failure', run_id: 20, head_sha: sha };
+  checks.push({ ...checks[0], name: 'Unit B', details_url: `https://github.com/${repo}/actions/runs/20/job/21` });
+  routes['actions/runs'] = [{ workflow_runs: [run, sibling] }];
+  routes['actions/runs/20'] = [sibling];
+  routes['actions/runs/20/jobs'] = [{ jobs: [siblingJob] }];
+  const first = await github({}, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun']);
+  await github(first.state, { autoRerun });
+  assert.deepEqual(posts, ['repos/example/app/actions/jobs/11/rerun', 'repos/example/app/actions/jobs/21/rerun']);
 });
 
 test('GitHub refuses moved heads, queue runs, stale jobs, unrelated branches and inactive settings', async t => {
